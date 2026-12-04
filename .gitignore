@@ -17,3 +17,6 @@ kubeconfig
 .kube/
 *.tfstate
 *.tfstate.*
+
+# Local git worktrees (e.g. nightly-review).
+.worktrees/
