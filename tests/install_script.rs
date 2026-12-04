@@ -360,7 +360,7 @@ fn logged_out_gh_does_not_install_and_names_the_private_repo() {
     let curl_log = fs::read_to_string(root.join("curl.log")).unwrap_or_default();
     let _ = fs::remove_dir_all(&root);
     assert!(!out.status.success(), "{err}");
-    assert!(err.contains("private") || err.contains("gh auth login"), "{err}");
+    assert!(err.contains("couldn't download") && err.contains("github.com/hey-starling/starling"), "{err}");
     assert!(curl_log.contains("github.com"), "{curl_log}");
     assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "reason-network 1.0.0");
 }

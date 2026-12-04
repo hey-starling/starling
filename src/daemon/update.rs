@@ -340,9 +340,19 @@ struct Updated {
 /// says which release, from before its install script replaces the binary (a client of it may run from then on) until
 /// the daemon restarts on it; cleared if it didn't install.
 async fn check(gh: &Path, status: &Path, updating: &Updates) -> (Duration, Option<String>) {
+    let url = public_release_api_url();
+    check_with(gh, status, updating, Some(&url)).await
+}
+
+async fn check_with(
+    gh: &Path,
+    status: &Path,
+    updating: &Updates,
+    public_api_url: Option<&str>,
+) -> (Duration, Option<String>) {
     let mut s = Status::load_from(status);
     s.at = util::now_ms();
-    let (next, installed, found) = match query_release(gh).await {
+    let (next, installed, found) = match query_release_with(gh, public_api_url).await {
         Ok(Release::Skip(reason)) => {
             note_skip(reason);
             s.result = format!("skipped: {reason}");
@@ -656,21 +666,77 @@ enum Release {
     Latest(Latest),
 }
 
-/// The latest release, via `gh release view --repo <REPO>`. A missing or logged-out `gh` is [`Release::Skip`].
-/// Logged in or not, from gh's own store (`gh auth token`, which asks nobody): `gh auth status` checks the token with
-/// GitHub, and offline it says the token is invalid. `--hostname github.com` so a bad login for some other host gh
-/// knows about does not look like "not logged in". (The token it prints stays here.)
+pub(crate) async fn gh_logged_in(gh: &Path) -> bool {
+    matches!(
+        gh_output(gh, &["auth", "token", "--hostname", "github.com"]).await,
+        Ok(out) if out.status.success()
+    )
+}
+
+fn public_release_api_url() -> String {
+    format!("https://api.github.com/repos/{}/releases/latest", crate::REPO)
+}
+
+async fn query_public_release(url: &str) -> Result<Latest> {
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let out = tokio::process::Command::new(curl)
+        .args([
+            "-q",
+            "-fsSL",
+            "--max-time",
+            "30",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: starling",
+            url,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let out = match tokio::time::timeout(Duration::from_secs(35), out).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => bail!("couldn't run curl to check releases ({e})"),
+        Err(_) => bail!("timed out checking releases on GitHub"),
+    };
+    if !out.status.success() {
+        let err = first_line(&out.stderr);
+        bail!("no release found ({})", if err.is_empty() { "GitHub release check failed".into() } else { err });
+    }
+    latest_from_json(&out.stdout)
+}
+
+/// The latest release: uses `gh release view --repo <REPO>` when `gh` is logged in (higher rate limit), otherwise
+/// falls back to the public GitHub Releases REST API so users without `gh` still receive automatic updates.
 async fn query_release(gh: &Path) -> Result<Release> {
-    match gh_output(gh, &["auth", "token", "--hostname", "github.com"]).await {
-        Err(GhFail::Missing) => return Ok(Release::Skip("gh is not installed")),
+    let url = public_release_api_url();
+    query_release_with(gh, Some(&url)).await
+}
+
+async fn query_release_with(gh: &Path, public_api_url: Option<&str>) -> Result<Release> {
+    let skip_reason = match gh_output(gh, &["auth", "token", "--hostname", "github.com"]).await {
+        Err(GhFail::Missing) => Some("gh is not installed"),
         Err(GhFail::Other(e)) => return Err(e),
-        Ok(out) if !out.status.success() => return Ok(Release::Skip("gh is not logged in")),
-        Ok(_) => {}
+        Ok(out) if !out.status.success() => Some("gh is not logged in"),
+        Ok(_) => None,
+    };
+    if let Some(reason) = skip_reason {
+        if let Some(url) = public_api_url {
+            return Ok(Release::Latest(query_public_release(url).await?));
+        }
+        return Ok(Release::Skip(reason));
     }
     let view = ["release", "view", "--repo", crate::REPO, "--json", "tagName,isDraft,isPrerelease,assets"];
     let out = match gh_output(gh, &view).await {
         Ok(out) => out,
-        Err(GhFail::Missing) => return Ok(Release::Skip("gh is not installed")),
+        Err(GhFail::Missing) => {
+            if let Some(url) = public_api_url {
+                return Ok(Release::Latest(query_public_release(url).await?));
+            }
+            return Ok(Release::Skip("gh is not installed"));
+        }
         Err(GhFail::Other(e)) => return Err(e),
     };
     if !out.status.success() {
@@ -712,7 +778,7 @@ fn first_line(bytes: &[u8]) -> String {
 /// should it say otherwise).
 fn latest_from_json(stdout: &[u8]) -> Result<Latest> {
     let v: serde_json::Value = serde_json::from_slice(stdout)?;
-    let tag = v.get("tagName").and_then(|t| t.as_str()).unwrap_or("");
+    let tag = v.get("tagName").or_else(|| v.get("tag_name")).and_then(|t| t.as_str()).unwrap_or("");
     let ver = tag.strip_prefix('v').unwrap_or(tag);
     let plain = !ver.is_empty()
         && ver.split('.').count() == 3
@@ -720,8 +786,8 @@ fn latest_from_json(stdout: &[u8]) -> Result<Latest> {
     if !plain {
         bail!("release tag {tag:?} is not major.minor.patch");
     }
-    for (field, what) in [("isDraft", "a draft"), ("isPrerelease", "a prerelease")] {
-        if v.get(field).and_then(|f| f.as_bool()) == Some(true) {
+    for (fields, what) in [(["isDraft", "draft"], "a draft"), (["isPrerelease", "prerelease"], "a prerelease")] {
+        if fields.iter().any(|field| v.get(field).and_then(|f| f.as_bool()) == Some(true)) {
             bail!("the latest release, {tag}, is {what}: not installing it");
         }
     }
@@ -942,10 +1008,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_gh_skips() {
+    async fn missing_gh_skips_when_public_api_disabled_and_uses_public_api_by_default() {
         let dir = Scratch::new("missing");
-        let got = query_release(&dir.0.join("no-such-gh")).await.unwrap();
+        let missing = dir.0.join("no-such-gh");
+        let got = query_release_with(&missing, None).await.unwrap();
         assert_eq!(got, Release::Skip("gh is not installed"));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body =
+            r#"{"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"Starling.zip","size":42}]}"#;
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let url = format!("http://{addr}/repos/hey-starling/starling/releases/latest");
+        let got = query_release_with(&missing, Some(&url)).await.unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            got,
+            Release::Latest(Latest {
+                tag: "v1.2.3".into(),
+                version: "1.2.3".into(),
+                assets: vec![("Starling.zip".into(), 42)],
+            })
+        );
     }
 
     /// A shell stand-in. Windows can't execute a script as `gh` the way `Command` spawns it, and CI's Windows job
@@ -969,7 +1064,7 @@ mod tests {
             r#"echo "not logged in" >&2
 exit 1"#,
         );
-        let got = query_release(&gh).await.unwrap();
+        let got = query_release_with(&gh, None).await.unwrap();
         assert_eq!(got, Release::Skip("gh is not logged in"));
     }
 
@@ -1074,7 +1169,7 @@ exit 1"#,
         assert!(failed.result.starts_with("failed: no release found (error connecting"), "{failed:?}");
         assert_eq!(failed.failed_at, Some(failed.at));
         let logged_out = gh("logged-out", "exit 1");
-        assert_eq!(check(&logged_out, &status, &updating).await, (RETRY, None));
+        assert_eq!(check_with(&logged_out, &status, &updating, None).await, (RETRY, None));
         assert_eq!(updating.target(), None);
         let s = Status::load_from(&status);
         assert_eq!(s.result, "skipped: gh is not logged in");
