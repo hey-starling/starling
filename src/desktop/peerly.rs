@@ -191,12 +191,26 @@ pub async fn install(
     let result: Result<String> = async {
         let zip = asset(version);
         let gh = crate::daemon::update::gh_exe();
-        let mut download = Command::new(&gh);
-        download
-            .args(["release", "download", tag, "--repo", crate::REPO, "--pattern", &zip])
-            .args(["--pattern", &format!("{zip}.sha256"), "--dir"])
-            .arg(&stage)
-            .env("GH_PROMPT_DISABLED", "1");
+        let mut download = if crate::daemon::update::gh_logged_in(&gh).await {
+            let mut cmd = Command::new(&gh);
+            cmd.args(["release", "download", tag, "--repo", crate::REPO, "--pattern", &zip])
+                .args(["--pattern", &format!("{zip}.sha256"), "--dir"])
+                .arg(&stage)
+                .env("GH_PROMPT_DISABLED", "1");
+            cmd
+        } else {
+            let base = format!("https://github.com/{}/releases/download/{tag}", crate::REPO);
+            let mut cmd = Command::new("sh");
+            cmd.args([
+                "-c",
+                "curl -fsSL \"$1/$2\" -o \"$3/$2\" && curl -fsSL \"$1/$2.sha256\" -o \"$3/$2.sha256\"",
+                "download",
+                &base,
+                &zip,
+            ])
+            .arg(&stage);
+            cmd
+        };
         let total = expected_bytes.filter(|&n| n > 0);
         on_stage(InstallStage::Downloading(total.map(|_| 0)));
         download_with_progress(&mut download, &stage, &zip, total, &on_stage).await?;

@@ -142,7 +142,7 @@ else
     base="https://github.com/$repo/releases/download/$version"
   fi
   curl -fsSL "$base/$asset" -o "$tmp/reason-network.tar.gz" \
-    || die "couldn't download $repo (it is private). Run 'gh auth login', or set REASON_NETWORK_ARCHIVE to an archive you downloaded."
+    || die "couldn't download $base/$asset. Check your network, or set REASON_NETWORK_ARCHIVE to an archive you downloaded."
   curl -fsSL "$base/$asset.sha256" -o "$tmp/sum" || die "checksum download failed; not installing"
 fi
 want="$(cut -d' ' -f1 < "$tmp/sum")"

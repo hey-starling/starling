@@ -118,7 +118,7 @@ fn windows_installer_command(gh_display: &str, tag: &str) -> String {
     let q = gh_display.replace('\'', "''");
     let tag = tag.replace('\'', "''");
     format!(
-        "$s = (& '{q}' release download '{tag}' --repo {REPO} --pattern install.ps1 --output - | Out-String -Width 4096); if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; & ([scriptblock]::Create($s))"
+        "$s = (& '{q}' release download '{tag}' --repo {REPO} --pattern install.ps1 --output - 2>$null | Out-String -Width 4096); if ($LASTEXITCODE -ne 0 -or -not $s) {{ $s = (Invoke-WebRequest -UseBasicParsing 'https://github.com/{REPO}/releases/download/{tag}/install.ps1').Content }}; & ([scriptblock]::Create($s))"
     )
 }
 
@@ -146,7 +146,7 @@ pub fn installer(dir: &std::path::Path, tag: &str) -> std::process::Command {
         let (q, t) = (quote(&gh.display().to_string()), quote(tag));
         cmd = std::process::Command::new("sh");
         cmd.arg("-c").arg(format!(
-            "s=\"$({q} release download {t} --repo {REPO} --pattern install.sh --output -)\" && printf '%s\\n' \"$s\" | sh"
+            "if s=\"$({q} release download {t} --repo {REPO} --pattern install.sh --output - 2>/dev/null)\"; then :; else s=\"$(curl -fsSL https://github.com/{REPO}/releases/download/{tag}/install.sh)\"; fi && printf '%s\\n' \"$s\" | sh"
         ));
     }
     cmd.env("REASON_NETWORK_BIN_DIR", dir)
