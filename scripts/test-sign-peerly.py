@@ -105,7 +105,10 @@ class FakeTools:
             assert argv[argv.index("-format") + 1] == "UDZO"
             Path(argv[argv.index("-o") + 1]).write_bytes(b"signed fake dmg")
         if argv[:3] == ["xcrun", "notarytool", "submit"]:
-            assert Path(argv[argv.index("--key") + 1]).stat().st_mode & 0o777 == 0o600
+            if "--key" in argv:
+                assert Path(argv[argv.index("--key") + 1]).stat().st_mode & 0o777 == 0o600
+            else:
+                assert "--apple-id" in argv and "--team-id" in argv and "--password" in argv
             stdout = json.dumps({"status": self.notary_status, "id": SUBMISSION})
         if argv[:3] == ["xcrun", "stapler", "staple"]:
             stapled = Path(argv[-1])
@@ -171,7 +174,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.tools.calls[-1][:2], ["security", "delete-keychain"])
 
     def test_missing_and_invalid_credentials_fail_before_keychain_access(self):
-        for key in RELEASE.SECRET_NAMES:
+        for key in RELEASE.SIGN_SECRET_NAMES + RELEASE.API_KEY_SECRET_NAMES:
             with self.subTest(missing=key):
                 env = self.env.copy()
                 del env[key]
@@ -462,6 +465,30 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), b"existing release")
         self.assertEqual(self.input_snapshot(), before)
         self.assertFalse(any(call[0] == "security" for call in self.tools.calls))
+
+    def test_apple_id_notarization_succeeds_without_api_key(self):
+        for name in RELEASE.API_KEY_SECRET_NAMES:
+            self.env.pop(name, None)
+        self.env["PEERLY_APPLE_ID"] = "release@moclaw.example"
+        self.env["PEERLY_APPLE_PASSWORD"] = "app-specific-password"
+        self.release()
+        submit = [call for call in self.tools.calls if call[:3] == ["xcrun", "notarytool", "submit"]]
+        self.assertEqual(len(submit), 1)
+        self.assertIn("--apple-id", submit[0])
+        self.assertIn("release@moclaw.example", submit[0])
+        self.assertIn("--team-id", submit[0])
+        self.assertIn(TEAM, submit[0])
+        self.assertNotIn("--key", submit[0])
+        self.assertTrue((self.output / f"Peerly-{self.args.version}-{self.args.target}.dmg").is_file())
+
+    def test_missing_all_or_partial_apple_id_notarization_credentials_fail(self):
+        for name in RELEASE.API_KEY_SECRET_NAMES:
+            self.env.pop(name, None)
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "notarization credentials"):
+            self.release()
+        self.env["PEERLY_APPLE_ID"] = "release@moclaw.example"
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "PEERLY_APPLE_PASSWORD"):
+            self.release()
 
 
 if __name__ == "__main__":
