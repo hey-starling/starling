@@ -1,0 +1,16 @@
+{
+  "pid": 8764,
+  "sessionId": "68f0bbbb-e4a7-5e13-a1ea-55484b9547d0",
+  "cwd": "/Users/alex/work/warehouse-15",
+  "startedAt": 1792504234188,
+  "version": "2.1.304",
+  "kind": "interactive",
+  "entrypoint": "cli",
+  "messagingSocketPath": "/tmp/cc-socks/8764.sock",
+  "name": "warehouse-15-c5",
+  "nameSource": "derived",
+  "updatedAt": 1792744251158,
+  "status": "waiting",
+  "statusUpdatedAt": 1792744251158,
+  "waitingFor": "dialog open"
+}

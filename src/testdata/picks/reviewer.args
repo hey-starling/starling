@@ -1,0 +1,13 @@
+/Users/alex/.local/bin/claude
+--permission-mode
+auto
+--allowedTools
+Read,Grep,Glob,Bash(printf:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(ao review submit:*)
+--disallowedTools
+Edit,Write,NotebookEdit,Bash(git push:*),Bash(git commit:*),Bash(gh pr merge:*)
+--append-system-prompt-file
+/Users/alex/.ao/prompts/warehouse-15/reviewer/system.md
+--resume
+68f0bbbb-e4a7-5e13-a1ea-55484b9547d0
+--
+Read and follow the review task in /Users/alex/.ao/prompts/warehouse-15/review.md

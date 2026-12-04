@@ -1,0 +1,706 @@
+// Exercise the Peerly desktop Boards UI: grouping, detail rendering, bilingual switching, archive toggle, and CSP compliance.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+
+const guiDir = path.join(__dirname, "../src/daemon/gui");
+const i18nSource = fs.readFileSync(path.join(guiDir, "i18n.js"), "utf8");
+const boardSource = fs.readFileSync(path.join(guiDir, "board.js"), "utf8");
+const projectsHtml = fs.readFileSync(path.join(guiDir, "projects.html"), "utf8");
+
+function loadBoardContext(lang = "zh") {
+  const ctx = vm.createContext({
+    navigator: { language: lang === "en" ? "en-US" : "zh-CN" },
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    Promise,
+    encodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  });
+  vm.runInContext(i18nSource, ctx, { filename: "i18n.js" });
+  ctx.peerlyI18n.setLang(lang);
+  vm.runInContext(boardSource, ctx, { filename: "board.js" });
+  return ctx;
+}
+
+test("groupBoards separates active, 24h+ inactive (UI-only), and archived boards sorted by updated_at", () => {
+  const mod = loadBoardContext("zh");
+  const now = 1_750_000_000_000;
+  const hour = 60 * 60 * 1000;
+  const boards = [
+    {
+      board_id: "b-active-old",
+      title: "Older active",
+      state: "active",
+      updated_at: now - 3 * hour,
+      done_tasks: 1,
+      total_tasks: 2,
+    },
+    {
+      board_id: "b-active-new",
+      title: "Newest active",
+      state: "active",
+      updated_at: now - 10 * 60 * 1000,
+      done_tasks: 0,
+      total_tasks: 3,
+    },
+    {
+      board_id: "b-active-explicit",
+      title: "Explicitly active despite >24h updated_at",
+      state: "active",
+      inactive: false,
+      updated_at: now - 25 * hour,
+      done_tasks: 0,
+      total_tasks: 1,
+      pending_count: 1,
+    },
+    {
+      board_id: "b-inactive-time",
+      title: "Quiet 25h",
+      state: "active",
+      updated_at: now - 25 * hour,
+      done_tasks: 2,
+      total_tasks: 4,
+    },
+    {
+      board_id: "b-inactive-flag",
+      title: "Flagged inactive",
+      state: "active",
+      inactive: true,
+      updated_at: now - 2 * hour,
+      done_tasks: 0,
+      total_tasks: 1,
+    },
+    {
+      board_id: "b-archived",
+      title: "Finished sprint",
+      state: "archived",
+      updated_at: now - 1 * hour,
+      done_tasks: 5,
+      total_tasks: 5,
+    },
+  ];
+
+  const grouped = mod.groupBoards(boards, now);
+  assert.deepEqual(
+    Array.from(grouped.active, (b) => b.board_id),
+    ["b-active-new", "b-active-old", "b-active-explicit"],
+  );
+  assert.deepEqual(
+    Array.from(grouped.inactive, (b) => b.board_id),
+    ["b-inactive-flag", "b-inactive-time"],
+  );
+  assert.deepEqual(
+    Array.from(grouped.archived, (b) => b.board_id),
+    ["b-archived"],
+  );
+
+  // List HTML renders active & inactive groups, keeps archived hidden until toggled, and has no manual post input.
+  const collapsedHtml = mod.renderBoardListHtml(
+    boards,
+    { showArchived: false },
+    undefined,
+    now,
+  );
+  assert.match(collapsedHtml, /data-board-group="active"/);
+  assert.match(collapsedHtml, /data-board-group="inactive"/);
+  assert.doesNotMatch(collapsedHtml, /data-board-group="archived"/);
+  assert.match(collapsedHtml, /aria-expanded="false"/);
+  assert.doesNotMatch(collapsedHtml, /<textarea|<input|<form/i);
+
+  const expandedHtml = mod.renderBoardListHtml(
+    boards,
+    { showArchived: true },
+    undefined,
+    now,
+  );
+  assert.match(expandedHtml, /data-board-group="archived"/);
+  assert.match(expandedHtml, /Finished sprint/);
+  assert.match(expandedHtml, /aria-expanded="true"/);
+});
+
+test("renderBoardDetailHtml renders progress, stall & pending banners, tasks with conflict/live/open info, waiting edges, and #seq timeline without any post box", () => {
+  const mod = loadBoardContext("zh");
+  const now = 1_750_000_000_000;
+  const detail = {
+    board: {
+      board_id: "b-1",
+      title: "阶段 2 黑板联调",
+      goal: "打通存储、daemon 和 Peerly 看板",
+      state: "active",
+      head_seq: 3,
+      created_at: now - 3_600_000,
+      updated_at: now - 600_000,
+      done_tasks: 1,
+      total_tasks: 3,
+    },
+    stalled: true,
+    stall_since: now - 900_000,
+    pending_items: [
+      {
+        id: "att-1",
+        title: "alice 的来信",
+        summary: "请确认接口字段",
+        body: "请确认接口字段",
+        status: "inbox",
+        sender: "alice",
+        pending: true,
+        action: { message_id: "MSG-001" },
+      },
+      {
+        id: "att-2",
+        title: "审批请求",
+        summary: "执行脚本确认",
+        body: "执行脚本确认",
+        status: "ask",
+        sender: "bob",
+        pending: true,
+        action: { message_id: "MSG-002" },
+      },
+    ],
+    waiting: [
+      {
+        from: "alice/ui",
+        to: "bob/daemon",
+        message_id: "MSG-003",
+        sent_at: now - 900_000,
+        stalled: true,
+      },
+    ],
+    tasks: [
+      {
+        board_id: "b-1",
+        task_id: "t-storage",
+        title: "SQLite 存储",
+        assignee: "alice/storage",
+        state: "done",
+        note: "已完成，见 #1",
+        last_seq: 1,
+        updated_at: now - 3_000_000,
+        agent: "codex",
+        host_session_id: "thread-99",
+        can_open: true,
+      },
+      {
+        board_id: "b-1",
+        task_id: "t-daemon",
+        title: "Daemon 与 MCP",
+        assignee: "bob/daemon",
+        state: "active",
+        note: "正在接 web.rs，参考 #2",
+        last_seq: 2,
+        updated_at: now - 1_200_000,
+        agent: "claude",
+        doing: "编辑 src/daemon/board.rs",
+        branch: "feat/board-phase2",
+        error: "clippy warning",
+        conflict_with: ["alice/ui"],
+        can_open: true,
+        open_message_id: "MSG-OPEN-1",
+      },
+      {
+        board_id: "b-1",
+        task_id: "t-remote",
+        title: "远端验证",
+        assignee: "carol/verifier",
+        state: "blocked",
+        note: "",
+        last_seq: 3,
+        updated_at: now - 600_000,
+        can_open: false,
+        open_unavailable_reason: "会话已离线",
+      },
+    ],
+    events: [
+      {
+        board_id: "b-1",
+        seq: 1,
+        op_id: "op-1",
+        author_addr: "alice/storage",
+        author_key: "k1",
+        kind: "post",
+        body: "建表完成",
+        files: [{ name: "schema.sql", size: 120, hash: "abc123" }],
+        created_at: now - 3_000_000,
+      },
+      {
+        board_id: "b-1",
+        seq: 2,
+        op_id: "op-2",
+        author_addr: "bob/daemon",
+        author_key: "k2",
+        kind: "task_upsert",
+        body: "接通 #1 的接口",
+        created_at: now - 1_200_000,
+      },
+    ],
+  };
+
+  const html = mod.renderBoardDetailHtml(detail, { highlightSeq: 2 }, undefined, now);
+
+  // Header & task summary count (1/3 done, no fake progress bar)
+  assert.match(html, /阶段 2 黑板联调/);
+  assert.match(html, /打通存储、daemon 和 Peerly 看板/);
+  assert.doesNotMatch(html, /<progress\b/i);
+  assert.match(html, /已完成 1 \/ 3/);
+  assert.match(html, /data-board-action="archive"/);
+
+  // Stall & pending banners with one-click peerly://messages/... URLs
+  assert.match(html, /data-board-banner="stall"/);
+  assert.match(html, /data-board-banner="pending"/);
+  assert.match(html, /data-open-url="peerly:\/\/messages\/MSG-001"/);
+  assert.match(html, /data-open-url="peerly:\/\/messages\/MSG-002"/);
+
+  // Waiting edge
+  assert.match(html, /data-board-waiting="1"/);
+  assert.match(html, /alice\/ui 等待 bob\/daemon/);
+  assert.match(html, /board-waiting-edge is-stale/);
+
+  // Tasks: compact done row, active row with live doing/conflict/error (no branch clutter), clickable open button, unavailable reason
+  assert.match(html, /data-board-conflict="1"/);
+  assert.match(html, /alice\/ui/);
+  assert.match(html, /编辑 src\/daemon\/board\.rs/);
+  assert.doesNotMatch(html, /feat\/board-phase2/);
+  assert.match(html, /clippy warning/);
+  assert.match(html, /data-board-session="t-storage"/);
+  assert.match(html, /data-board-session="t-daemon"/);
+  assert.doesNotMatch(html, /data-board-session="t-remote"/);
+  assert.match(html, /会话已离线/);
+
+  // Click-to-open URLs
+  assert.equal(mod.taskOpenUrl(detail.tasks[0]), "codex://threads/thread-99");
+  assert.equal(mod.taskOpenUrl(detail.tasks[1]), "peerly://messages/MSG-OPEN-1");
+  assert.equal(mod.taskOpenUrl(detail.tasks[2]), null);
+
+  // #seq timeline, clickable #seq refs, highlighted target, attachment file name, no post box
+  assert.match(html, /id="board-seq-1"/);
+  assert.match(html, /id="board-seq-2"/);
+  assert.match(html, /board-event-row is-target" id="board-seq-2"/);
+  assert.match(html, /<button[^>]*data-board-seq="1"[^>]*>#1<\/button>/);
+  assert.match(html, /schema\.sql/);
+  assert.doesNotMatch(html, /<textarea|<input|<form/i);
+});
+
+test("board.js switches cleanly between zh and en via peerlyI18n", () => {
+  const mod = loadBoardContext("zh");
+  const now = 1_750_000_000_000;
+  const sampleBoards = [
+    {
+      board_id: "b-1",
+      title: "Alpha",
+      state: "active",
+      updated_at: now - 60_000,
+      done_tasks: 1,
+      total_tasks: 2,
+    },
+    {
+      board_id: "b-2",
+      title: "Beta",
+      state: "active",
+      updated_at: now - 30 * 60 * 60 * 1000,
+      done_tasks: 0,
+      total_tasks: 1,
+    },
+  ];
+  const sampleDetail = {
+    board: sampleBoards[0],
+    stalled: true,
+    waiting: [{ from: "a", to: "b", message_id: "m1", sent_at: now }],
+    tasks: [
+      {
+        board_id: "b-1",
+        task_id: "t1",
+        title: "Task 1",
+        assignee: "a",
+        state: "review",
+        note: "",
+        last_seq: 1,
+        updated_at: now,
+        conflict_with: ["b"],
+      },
+    ],
+    events: [],
+  };
+
+  const zhList = mod.renderBoardListHtml(sampleBoards, {}, undefined, now);
+  const zhDetail = mod.renderBoardDetailHtml(sampleDetail, {}, undefined, now);
+  assert.match(zhList, /<h1>看板<\/h1>/);
+  assert.match(zhDetail, /返回看板列表/);
+  assert.match(zhDetail, /a 等待 b/);
+  assert.match(zhDetail, /待验收/);
+
+  mod.peerlyI18n.setLang("en");
+  const enList = mod.renderBoardListHtml(sampleBoards, {}, undefined, now);
+  const enDetail = mod.renderBoardDetailHtml(sampleDetail, {}, undefined, now);
+  assert.match(enList, /<h1>Boards<\/h1>/);
+  assert.match(enList, /Inactive \(24h\+ quiet\)/);
+  assert.match(enDetail, /Back to boards/);
+  assert.match(enDetail, /a waiting on b/);
+  assert.match(enDetail, /Review/);
+  assert.match(enDetail, /Same-cwd conflict: b/);
+  assert.match(enDetail, /Board may be stalled/);
+});
+
+test("createBoardClient sends exact RPC payloads for list, archived toggle, detail, archive, and reopen", async () => {
+  const mod = loadBoardContext("zh");
+  const calls = [];
+  const client = mod.createBoardClient({
+    async call(op, args) {
+      calls.push(JSON.parse(JSON.stringify({ op, args })));
+      if (op === "boards") {
+        return [
+          {
+            board_id: "b-1",
+            title: "Sprint",
+            state: args.include_archived ? "archived" : "active",
+            updated_at: Date.now(),
+            done_tasks: 1,
+            total_tasks: 1,
+          },
+        ];
+      }
+      if (op === "board_detail") {
+        return {
+          board: {
+            board_id: args.board_id,
+            title: "Sprint",
+            state: "active",
+            updated_at: Date.now(),
+            done_tasks: 1,
+            total_tasks: 1,
+          },
+          tasks: [],
+          events: [],
+        };
+      }
+      if (op === "board") {
+        return { board_id: args.board_id, seq: 2, kind: "archive" };
+      }
+      throw new Error(`unexpected op ${op}`);
+    },
+  });
+
+  await client.refreshList();
+  assert.deepEqual(calls[0], { op: "boards", args: { include_archived: false } });
+
+  await client.toggleArchived();
+  assert.deepEqual(calls[1], { op: "boards", args: { include_archived: true } });
+
+  await client.openBoard("b-1");
+  assert.deepEqual(calls[2], { op: "board_detail", args: { board_id: "b-1" } });
+
+  await client.setArchived("b-1", true);
+  assert.deepEqual(calls[3], {
+    op: "board",
+    args: {
+      key: "cli:terminal",
+      action: "archive",
+      board_id: "b-1",
+      archived: true,
+    },
+  });
+
+  await client.setArchived("b-1", false);
+  const reopenCall = calls.find(
+    (c) => c.op === "board" && c.args.archived === false,
+  );
+  assert.deepEqual(reopenCall, {
+    op: "board",
+    args: {
+      key: "cli:terminal",
+      action: "archive",
+      board_id: "b-1",
+      archived: false,
+    },
+  });
+
+  // Expanding/collapsing timeline events & auto-expanding on highlightSeq
+  assert.equal(client.view().expandedSeqs.has(2), false);
+  client.toggleEventExpanded(2);
+  assert.equal(client.view().expandedSeqs.has(2), true);
+  client.toggleEventExpanded(2);
+  assert.equal(client.view().expandedSeqs.has(2), false);
+  client.setHighlightSeq(3);
+  assert.equal(client.view().expandedSeqs.has(3), true);
+});
+
+test("renderBoardMarkdown renders bold, italic, inline code, lists, code blocks, quotes, #seq refs, and escapes HTML", () => {
+  const mod = loadBoardContext("zh");
+  const md = [
+    "**进度汇总**，参考 #2 和 `src/proto.rs`",
+    "",
+    "- 完成 `boards` 建表",
+    "- 处理 *边界情况* 与 <script>alert(1)</script>",
+    "",
+    "> 注意：不要写冗余状态",
+    "",
+    "```rust",
+    "let ok = true; // #99",
+    "```",
+  ].join("\n");
+  const html = mod.renderBoardMarkdown(md);
+  assert.match(html, /<strong>进度汇总<\/strong>/);
+  assert.match(html, /<button type="button" class="board-seq-ref" data-board-seq="2">#2<\/button>/);
+  assert.match(html, /<code class="board-inline-code">src\/proto\.rs<\/code>/);
+  assert.match(html, /<ul class="board-md-list"><li>完成 <code class="board-inline-code">boards<\/code> 建表<\/li>/);
+  assert.match(html, /<em>边界情况<\/em>/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /<blockquote class="board-md-quote">注意：不要写冗余状态<\/blockquote>/);
+  assert.match(html, /<pre class="board-md-pre"><code>let ok = true; \/\/ #99<\/code><\/pre>/);
+});
+
+test("workflow launcher and stage confirm/advance strips render and call exact RPCs", async () => {
+  const mod = loadBoardContext("zh");
+  const projects = [
+    {
+      name: "reason",
+      path: "/work/reason",
+      workflows: [
+        {
+          id: "wf-1",
+          name: "方案 → 开发 → Review",
+          stages: [
+            { name: "方案", agent: "agy", model: "", instructions: "", confirm_before_next: true },
+            { name: "Review", agent: "codex", model: "gpt-5.4", instructions: "", confirm_before_next: false },
+          ],
+        },
+      ],
+    },
+  ];
+  const createHtml = mod.renderBoardListHtml([], {
+    creating: true,
+    projects,
+    createForm: {
+      project: "reason",
+      workflowId: "wf-1",
+      stages: projects[0].workflows[0].stages,
+      title: "联调",
+      goal: "",
+      busy: false,
+    },
+  });
+  assert.match(createHtml, /data-board-create="1"/);
+  assert.doesNotMatch(createHtml, /<select\b/i);
+  assert.match(createHtml, /data-board-dd="create-project"/);
+  assert.match(createHtml, /data-board-dd="create-workflow"/);
+  assert.match(createHtml, /方案 → 开发 → Review/);
+  assert.match(createHtml, /gpt-5\.4/);
+  assert.match(createHtml, /data-board-action="submit-create"/);
+
+  const loopLayout = JSON.stringify({
+    blocks: [
+      {
+        id: "loop-1",
+        type: "loop",
+        name: "方案打磨",
+        maxRounds: 3,
+        stages: [
+          { id: "s1", name: "出方案", agent: "agy", model: "gemini-4-neon-high" },
+          { id: "s2", name: "方案 Review", agent: "codex", model: "gpt-6.2-astra" },
+        ],
+      },
+      {
+        id: "b-3",
+        type: "agent",
+        stage: { id: "s3", name: "提交pr", agent: "codex", model: "gpt-6.2-astra" },
+      },
+    ],
+  });
+  const loopCreateHtml = mod.renderBoardListHtml([], {
+    creating: true,
+    projects: [
+      {
+        name: "reason",
+        path: "/work/reason",
+        workflows: [
+          {
+            id: "wf-loop",
+            name: "常规开发流程",
+            layout: loopLayout,
+            stages: [
+              { name: "出方案", agent: "agy", model: "gemini-4-neon-high", instructions: "", confirm_before_next: false },
+              { name: "方案 Review", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
+              { name: "提交pr", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
+            ],
+          },
+        ],
+      },
+    ],
+    createForm: {
+      project: "reason",
+      workflowId: "wf-loop",
+      layout: loopLayout,
+      stages: [
+        { name: "出方案", agent: "agy", model: "gemini-4-neon-high", instructions: "", confirm_before_next: false },
+        { name: "方案 Review", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
+        { name: "提交pr", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
+      ],
+      title: "",
+      goal: "",
+      busy: false,
+    },
+  });
+  assert.match(loopCreateHtml, /class="wf-pipe is-structured"/);
+  assert.match(loopCreateHtml, /data-wf-loop="1"/);
+  assert.match(loopCreateHtml, /↻ 方案打磨/);
+  assert.match(loopCreateHtml, /最多 3 轮/);
+  assert.match(loopCreateHtml, /data-stage-index="2"/);
+
+  const confirmHtml = mod.renderBoardDetailHtml({
+    board: { board_id: "b-wf", title: "测试", state: "active", done_tasks: 1, total_tasks: 1 },
+    tasks: [
+      { task_id: "stage-1", title: "方案", state: "done", assignee: "" },
+    ],
+    events: [],
+    workflow: {
+      project: "reason",
+      workflow_id: "wf-1",
+      workflow_name: "方案 → 开发 → Review",
+      stages: projects[0].workflows[0].stages,
+      current_stage: 0,
+      awaiting_confirm: true,
+    },
+  });
+  assert.doesNotMatch(confirmHtml, /data-board-banner="workflow-/);
+  assert.match(confirmHtml, /class="board-stage-action is-primary" data-board-action="advance-next"/);
+  assert.match(confirmHtml, /进入「Review」/);
+
+  // Active running stage with awaiting_confirm=false should NOT show any advance button,
+  // and unstarted queued placeholder rows on workflow boards stay hidden.
+  const runningHtml = mod.renderBoardDetailHtml({
+    board: { board_id: "b-wf-run", title: "运行中", state: "active", done_tasks: 0, total_tasks: 2 },
+    tasks: [
+      { task_id: "stage-1", title: "方案", state: "active", assignee: "fitz/s1" },
+      { task_id: "stage-2", title: "Review", state: "queued", assignee: "", note: "Codex · gpt-5.4" },
+    ],
+    events: [],
+    workflow: {
+      project: "reason",
+      workflow_id: "wf-1",
+      workflow_name: "方案 → 开发 → Review",
+      stages: projects[0].workflows[0].stages,
+      current_stage: 0,
+      awaiting_confirm: false,
+    },
+  });
+  assert.doesNotMatch(runningHtml, /data-board-action="advance-next"/);
+  assert.doesNotMatch(runningHtml, /data-board-banner="workflow-/);
+  assert.match(runningHtml, /data-task-id="stage-1"/);
+  assert.doesNotMatch(runningHtml, /data-task-id="stage-2"/);
+
+  // Blocked Codex stage with sandbox network error renders inline button and modal when codex_sandbox_network is false
+  const blockedNetDetail = {
+    board: { board_id: "b-net", title: "提交 PR", state: "active", done_tasks: 4, total_tasks: 5 },
+    tasks: [
+      { task_id: "stage-5", title: "提交pr", state: "blocked", agent: "codex", assignee: "chunlin/codex-1", last_seq: 11, note: "Codex · gpt-6.2-astra" },
+    ],
+    events: [
+      { seq: 11, author_addr: "chunlin/codex-1", kind: "task_upsert", body: "沙箱执行 git push 时无法解析 github.com", created_at: 2000 },
+    ],
+    workflow: {
+      project: "reason",
+      workflow_id: "wf-1",
+      workflow_name: "常规开发流程",
+      stages: projects[0].workflows[0].stages,
+      current_stage: 4,
+      awaiting_confirm: false,
+    },
+  };
+  const netBlockedHtml = mod.renderBoardDetailHtml(blockedNetDetail, {
+    hostAgentsReport: { codex_sandbox_network: false },
+    sandboxNetModal: { boardId: "b-net", taskId: "stage-5", stageName: "提交pr", busy: false },
+  });
+  assert.match(netBlockedHtml, /data-board-action="open-sandbox-net-modal"/);
+  assert.match(netBlockedHtml, /开启沙箱联网并重试/);
+  assert.match(netBlockedHtml, /data-board-modal="sandbox-net"/);
+  assert.match(netBlockedHtml, /data-board-action="confirm-sandbox-net-modal"/);
+  assert.match(netBlockedHtml, /<span class="board-event-author">chunlin · Codex<\/span>/);
+  assert.doesNotMatch(netBlockedHtml, /<span class="board-event-author">chunlin\/codex-1<\/span>/);
+
+  const netAllowedHtml = mod.renderBoardDetailHtml(blockedNetDetail, {
+    hostAgentsReport: { codex_sandbox_network: true },
+  });
+  assert.doesNotMatch(netAllowedHtml, /data-board-action="open-sandbox-net-modal"/);
+  assert.doesNotMatch(netAllowedHtml, /data-board-action="advance-bounce"/);
+  assert.doesNotMatch(netAllowedHtml, /data-board-action="advance-next"/);
+
+  // Summary/detail split by `---`: shows full summary + "展开详细分析" by default, reveals detail when expanded
+  const splitDetail = {
+    board: { board_id: "b-split", title: "公共 UI", state: "active", done_tasks: 1, total_tasks: 1 },
+    tasks: [],
+    events: [
+      {
+        seq: 3,
+        author_addr: "chunlin/reason-agy-1",
+        kind: "task_upsert",
+        body: "**核心结论**\n1. 弹出菜单\n2. 图标按钮\n\n---\n\n## 详细逐文件分析\n这里是很长的细节",
+        created_at: 3000,
+      },
+    ],
+  };
+  const splitCollapsed = mod.renderBoardDetailHtml(splitDetail);
+  assert.match(splitCollapsed, /has-split/);
+  assert.match(splitCollapsed, /<ol class="board-md-list"><li>弹出菜单<\/li><li>图标按钮<\/li><\/ol>/);
+  assert.match(splitCollapsed, /展开详细分析/);
+  assert.doesNotMatch(splitCollapsed, /这里是很长的细节/);
+
+  const splitExpanded = mod.renderBoardDetailHtml(splitDetail, { expandedSeqs: new Set([3]) });
+  assert.match(splitExpanded, /收起详细分析/);
+  assert.match(splitExpanded, /这里是很长的细节/);
+
+  // Empty initial meta / task_upsert events should not clutter the #seq timeline
+  const emptySetupHtml = mod.renderBoardDetailHtml({
+    board: { board_id: "b-empty", title: "新任务", state: "active", done_tasks: 0, total_tasks: 2 },
+    tasks: [{ task_id: "stage-1", title: "出方案", state: "queued", assignee: "" }],
+    events: [
+      { seq: 1, author_addr: "chunlin/terminal", kind: "meta", body: "", created_at: 1000 },
+      { seq: 2, author_addr: "chunlin/terminal", kind: "task_upsert", body: "   ", created_at: 1001 },
+    ],
+  });
+  assert.doesNotMatch(emptySetupHtml, /id="board-seq-1"/);
+  assert.doesNotMatch(emptySetupHtml, /id="board-seq-2"/);
+  assert.match(emptySetupHtml, /黑板上还没有记录/);
+
+  const calls = [];
+  const client = mod.createBoardClient({
+    async call(op, args) {
+      calls.push({ op, args });
+      if (op === "board_start") return { board: { board_id: "b-new", title: args.title, state: "active" }, tasks: [], events: [] };
+      if (op === "board_advance") return { board: { board_id: args.board_id, title: "t", state: "active" }, tasks: [], events: [] };
+      if (op === "boards") return [];
+      return {};
+    },
+  });
+  await client.startBoard({ project: "reason", workflowId: "wf-1", title: "新任务", goal: "g", stages: projects[0].workflows[0].stages });
+  assert.equal(calls[0].op, "board_start");
+  assert.equal(calls[0].args.project, "reason");
+  assert.equal(calls[0].args.workflow_id, "wf-1");
+  await client.advanceBoard("b-new", "bounce");
+  const adv = JSON.parse(JSON.stringify(calls.find((c) => c.op === "board_advance")));
+  assert.deepEqual(adv, { op: "board_advance", args: { board_id: "b-new", action: "bounce" } });
+});
+
+test("board.js and projects.html stay compliant with strict CSP and wire #board-nav / #board-content", () => {
+  assert.match(projectsHtml, /<script src="\/board\.js" defer><\/script>/);
+  assert.match(projectsHtml, /id="board-nav"/);
+  assert.match(projectsHtml, /id="board-content"/);
+  assert.doesNotMatch(boardSource, /\sstyle="/);
+  assert.doesNotMatch(boardSource, /\son(?:click|change|input|submit)=/i);
+  assert.doesNotMatch(boardSource, /<select\b/i);
+});

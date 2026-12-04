@@ -1,0 +1,19 @@
+/target
+__pycache__/
+node_modules/
+
+# Local deployment credentials belong outside the source tree.
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.p8
+*.kubeconfig
+kubeconfig
+.aws/
+.kube/
+*.tfstate
+*.tfstate.*
