@@ -1563,7 +1563,11 @@ mod tests {
             "{quoted}"
         );
         assert!(quoted.contains("| Out-String -Width 4096"), "{quoted}");
-        assert!(quoted.contains("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"), "{quoted}");
+        assert!(
+            quoted.contains("if ($LASTEXITCODE -ne 0 -or -not $s)")
+                && quoted.contains("https://github.com/hey-starling/starling/releases/download/v1.0.12/install.ps1"),
+            "{quoted}"
+        );
         assert!(quoted.contains("[scriptblock]::Create($s)"), "{quoted}");
         assert_eq!(
             upgrade_unavailable("gh is not installed"),
