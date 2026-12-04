@@ -666,6 +666,7 @@ enum Release {
     Latest(Latest),
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) async fn gh_logged_in(gh: &Path) -> bool {
     matches!(
         gh_output(gh, &["auth", "token", "--hostname", "github.com"]).await,
