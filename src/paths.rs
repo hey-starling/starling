@@ -18,14 +18,17 @@ pub fn user_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// A setting from the environment: `REASON_NETWORK_<name>`, else the name earlier builds read (which earlier Reason
-/// CLIs and agent configs set).
+/// A setting from the environment: `STARLING_<name>`, falling back to `REASON_NETWORK_<name>` and earlier builds.
 pub fn env_var(name: &str) -> Result<String, std::env::VarError> {
-    std::env::var(format!("REASON_NETWORK_{name}")).or_else(|_| std::env::var(legacy_env(name)))
+    std::env::var(format!("STARLING_{name}"))
+        .or_else(|_| std::env::var(format!("REASON_NETWORK_{name}")))
+        .or_else(|_| std::env::var(legacy_env(name)))
 }
 
 pub fn env_var_os(name: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(format!("REASON_NETWORK_{name}")).or_else(|| std::env::var_os(legacy_env(name)))
+    std::env::var_os(format!("STARLING_{name}"))
+        .or_else(|| std::env::var_os(format!("REASON_NETWORK_{name}")))
+        .or_else(|| std::env::var_os(legacy_env(name)))
 }
 
 fn legacy_env(name: &str) -> String {
@@ -36,7 +39,7 @@ fn legacy_env(name: &str) -> String {
 pub const PREVIOUS_SERVICE: &str = "com.reasonmachines.network";
 
 fn default_home_in(user: &Path) -> PathBuf {
-    user.join(".peerly")
+    user.join(".starling")
 }
 
 fn previous_home_in(user: &Path) -> PathBuf {
@@ -121,7 +124,7 @@ fn previous_is_ours(user: &Path) -> bool {
     if let Ok(service) = std::fs::read_to_string(service_file_in(user, PREVIOUS_SERVICE)) {
         return !service.contains(&cli.display().to_string());
     }
-    !cli.join(format!("{}{}", crate::AGENT_NAME, std::env::consts::EXE_SUFFIX)).exists()
+    !cli.join(format!("reason-network{}", std::env::consts::EXE_SUFFIX)).exists()
 }
 
 /// Whether the state is still in the previous home, waiting to move here.
@@ -490,7 +493,7 @@ mod tests {
     #[cfg(unix)]
     fn the_previous_home_is_ours_unless_the_reason_cli_engine_runs_it() {
         let user = user();
-        let (home, previous, legacy) = (user.join(".peerly"), previous_home_in(&user), user.join(".tincan"));
+        let (home, previous, legacy) = (user.join(".starling"), previous_home_in(&user), user.join(".tincan"));
         assert_eq!(home_in(&user, &legacy), home, "a machine with nothing yet starts here");
         team_in(&previous);
         assert_eq!(home_in(&user, &legacy), previous, "no service, no Reason CLI engine: our state, not moved yet");
@@ -512,7 +515,7 @@ mod tests {
     #[cfg(unix)]
     fn our_previous_home_moves_here_whole_and_leaves_a_link_to_our_socket() {
         let user = user();
-        let (home, previous) = (user.join(".peerly"), previous_home_in(&user));
+        let (home, previous) = (user.join(".starling"), previous_home_in(&user));
         team_in(&previous);
         std::fs::create_dir_all(previous.join("claude-plugin")).unwrap();
         from_previous(&user).unwrap();
@@ -534,7 +537,7 @@ mod tests {
         previous_service(&user, &format!("{}/.reason/bin/reason-network", user.display()));
         from_previous(&user).unwrap();
         assert!(has_db(&previous_home_in(&user)));
-        assert!(!user.join(".peerly").exists());
+        assert!(!user.join(".starling").exists());
         let _ = std::fs::remove_dir_all(&user);
     }
 
@@ -544,7 +547,7 @@ mod tests {
         let user = user();
         let previous = previous_home_in(&user);
         std::fs::create_dir_all(&previous).unwrap();
-        let ours = user.join(".peerly/network.sock");
+        let ours = user.join(".starling/network.sock");
         std::os::unix::fs::symlink(&ours, previous.join("network.sock")).unwrap();
         forget_previous_socket_in(&user, &ours, std::time::Duration::from_secs(3600));
         assert!(std::fs::symlink_metadata(previous.join("network.sock")).is_ok(), "kept while it is new");

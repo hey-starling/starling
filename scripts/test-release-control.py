@@ -29,8 +29,8 @@ def completed(args=(), stdout="", returncode=0):
 def unsigned_app(root):
     source = root / "release-source.json"
     release.source_plan({"sha": SHA, "version": "1.2.3", "tag": ""}, source)
-    app = root / "Peerly.app"
-    for name in ("Info.plist", "MacOS/Peerly", "Resources/reason-network"):
+    app = root / "Starling.app"
+    for name in ("Info.plist", "MacOS/Starling", "Resources/starling"):
         path = app / "Contents" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"synthetic unsigned app file")
@@ -49,12 +49,12 @@ def write_assets(folder, version):
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             (folder / (path.name + ".sha256")).write_text(f"{digest}  {path.name}\n")
     for target in release.MACOS:
-        name = f"Peerly-{version}-{target}.dmg"
-        metadata = {"product": "Peerly", "version": version, "target": target,
-                    "bundle_id": "com.maxgent.peerly", "engine_id": "com.maxgent.peerly.engine",
+        name = f"Starling-{version}-{target}.dmg"
+        metadata = {"product": "Starling", "version": version, "target": target,
+                    "bundle_id": "com.starling.app", "engine_id": "com.starling.app.engine",
                     "team_id": TEAM, "notarization_id": "11111111-1111-4111-8111-111111111111",
                     "sha256": hashlib.sha256((folder / name).read_bytes()).hexdigest(),
-                    "zip_sha256": hashlib.sha256((folder / f"Peerly-{version}-{target}.zip").read_bytes()).hexdigest()}
+                    "zip_sha256": hashlib.sha256((folder / f"Starling-{version}-{target}.zip").read_bytes()).hexdigest()}
         (folder / (name + ".signing.json")).write_text(json.dumps(metadata))
 
 
@@ -65,10 +65,10 @@ class ReleaseTests(unittest.TestCase):
             folder, source = unsigned_app(root)
             output = root / "input"
             release.unpack_app(folder, source, release.MACOS[0], "1.2.3", SHA, output)
-            launcher = output / "Peerly.app/Contents/MacOS/Peerly"
+            launcher = output / "Starling.app/Contents/MacOS/Starling"
             self.assertEqual(launcher.read_bytes(), b"synthetic unsigned app file")
             self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o755)
-            self.assertEqual(stat.S_IMODE((output / "Peerly.app/Contents/Info.plist").stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE((output / "Starling.app/Contents/Info.plist").stat().st_mode), 0o644)
             with self.assertRaisesRegex(release.ReleaseError, "already exists"):
                 release.unpack_app(folder, source, release.MACOS[0], "1.2.3", SHA, output)
             manifest = folder / "source.json"
@@ -91,18 +91,18 @@ class ReleaseTests(unittest.TestCase):
                     release.unpack_app(folder, source, release.MACOS[0], version, sha, root / "rejected")
 
     def test_unsigned_app_zip_rejects_traversal_links_duplicates_and_plugins(self):
-        launcher = "Peerly.app/Contents/MacOS/Peerly"
+        launcher = "Starling.app/Contents/MacOS/Starling"
         for name, mode, duplicate in (("../outside", stat.S_IFREG | 0o644, False),
-                                      ("Peerly.app/Contents/Resources/extra-plugin", stat.S_IFREG | 0o644, False),
+                                      ("Starling.app/Contents/Resources/extra-plugin", stat.S_IFREG | 0o644, False),
                                       (launcher, stat.S_IFLNK | 0o777, False),
                                       (launcher, stat.S_IFREG | 0o4755, False),
                                       (launcher, stat.S_IFREG | 0o755, True),
-                                      ("Peerly.app/Contents/Resources/REASON-network", stat.S_IFREG | 0o755, False)):
+                                      ("Starling.app/Contents/Resources/REASON-network", stat.S_IFREG | 0o755, False)):
             with self.subTest(name=name, mode=mode, duplicate=duplicate), tempfile.TemporaryDirectory() as tmp:
                 with patch.dict(os.environ, WORKFLOW_ENV, clear=True):
                     root = Path(tmp)
                     folder, source = unsigned_app(root)
-                    archive = folder / "Peerly.app.zip"
+                    archive = folder / "Starling.app.zip"
                     with zipfile.ZipFile(archive) as bundle:
                         entries = [(entry, bundle.read(entry)) for entry in bundle.infolist()]
                     with zipfile.ZipFile(archive, "w") as bundle:
@@ -157,8 +157,8 @@ class ReleaseTests(unittest.TestCase):
     def test_unsigned_app_preserves_executable_mode_and_freezes_archive_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            app = root / "Peerly.app"
-            launcher = app / "Contents/MacOS/Peerly"
+            app = root / "Starling.app"
+            launcher = app / "Contents/MacOS/Starling"
             launcher.parent.mkdir(parents=True)
             launcher.write_bytes(b"synthetic launcher")
             launcher.chmod(0o755)
@@ -166,11 +166,11 @@ class ReleaseTests(unittest.TestCase):
             source.write_text('{"version":"1.2.3"}')
             output = root / "unsigned"
             release.prepare_app(app, source, release.MACOS[0], output)
-            archive = output / "Peerly.app.zip"
+            archive = output / "Starling.app.zip"
             manifest = json.loads((output / "source.json").read_text())
             self.assertEqual(manifest["app_sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
             with zipfile.ZipFile(archive) as bundle:
-                info = bundle.getinfo("Peerly.app/Contents/MacOS/Peerly")
+                info = bundle.getinfo("Starling.app/Contents/MacOS/Starling")
                 self.assertEqual((info.external_attr >> 16) & 0o777, 0o755)
                 self.assertEqual(bundle.read(info), launcher.read_bytes())
             (app / "outside").symlink_to(source)
@@ -224,7 +224,7 @@ class ReleaseTests(unittest.TestCase):
             folder = Path(tmp)
             write_assets(folder, "1.2.3")
             self.assertEqual(len(release.check_assets(folder, "1.2.3")), len(release.assets_for("1.2.3")))
-            dmg = folder / "Peerly-1.2.3-aarch64-apple-darwin.dmg"
+            dmg = folder / "Starling-1.2.3-aarch64-apple-darwin.dmg"
             dmg.write_bytes(b"changed after signing")
             with self.assertRaises(release.ReleaseError):
                 release.check_assets(folder, "1.2.3")
@@ -241,10 +241,10 @@ class ReleaseTests(unittest.TestCase):
                 release.check_assets(folder, "1.2.3")
             # An update zip swapped for another with a checksum of its own: not the one Peerly's signing step made.
             write_assets(folder, "1.2.3")
-            update = folder / "Peerly-1.2.3-aarch64-apple-darwin.zip"
+            update = folder / "Starling-1.2.3-aarch64-apple-darwin.zip"
             update.write_bytes(b"another app")
             (folder / (update.name + ".sha256")).write_text(f"{hashlib.sha256(b'another app').hexdigest()}  {update.name}\n")
-            with self.assertRaisesRegex(release.ReleaseError, "checksum mismatch: Peerly-1.2.3-aarch64-apple-darwin.zip"):
+            with self.assertRaisesRegex(release.ReleaseError, "checksum mismatch: Starling-1.2.3-aarch64-apple-darwin.zip"):
                 release.check_assets(folder, "1.2.3")
             write_assets(folder, "1.2.3")
             update.unlink()

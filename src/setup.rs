@@ -25,7 +25,7 @@ mod zcode;
 /// The service's name. A non-default `REASON_NETWORK_HOME` gets its own, so a second instance (or a test) can never
 /// replace the real one.
 fn service_name() -> String {
-    service_label("com.maxgent.peerly.daemon")
+    service_label("com.starling.daemon")
 }
 
 /// The names this binary's service ran under before: the upstream engine's, which that engine still runs under, and
@@ -642,7 +642,7 @@ fn claude_allowed(exe: &Path) -> Vec<String> {
 pub(crate) const HISTORY_TOOLS: [&str; 4] = ["history_overview", "history_sessions", "history_search", "history_read"];
 
 /// Daemon-controlled local actions that follow this machine's execution_mode.
-const LOCAL_ACTION_TOOLS: [&str; 1] = ["update_peerly"];
+const LOCAL_ACTION_TOOLS: [&str; 1] = ["update_starling"];
 
 /// Of `claude_allowed`, the rules machines set up before them didn't get: given to those once too, by
 /// `claude_allow_upgrade`.
@@ -1343,7 +1343,7 @@ fn agy_prompt_hook_secs(v: &Value) -> Option<u64> {
 
 fn agy_tool_matcher(event: &str) -> Option<&'static str> {
     match event {
-        "PreToolUse" => Some("mcp_reason-network_.*|call_mcp_tool"),
+        "PreToolUse" => Some("mcp_starling_.*|call_mcp_tool"),
         "PostToolUse" => Some("*"),
         _ => None,
     }
@@ -2772,7 +2772,7 @@ pub async fn setup_host_agents(agent_id: Option<&str>, install_cli: bool) -> Res
 /// Setup checks, including a database write probe that preserves its contents, one line each.
 pub async fn doctor() -> Result<()> {
     let exe = exe()?;
-    println!("reason-network {} at {}", env!("CARGO_PKG_VERSION"), crate::util::tilde(&exe.display().to_string()));
+    println!("{} {} at {}", AGENT_NAME, env!("CARGO_PKG_VERSION"), crate::util::tilde(&exe.display().to_string()));
     let db = paths::db();
     let storage_ok = match db.try_exists() {
         Ok(false) => true,
@@ -3096,7 +3096,7 @@ mod tests {
         assert_eq!(read(&p), Some(json!({ "version": 2 })), "what they set stays");
         // The person's file: the keys setup added go; theirs stay, empty ones too, and those they added since.
         let p = theirs("settings.json", json!({ "theme": "Default", "general": {} }));
-        write_json(&p, &json!({ "theme": "Default", "general": {}, "mcpServers": { "reason-network": ours }, "hooks": { "AfterAgent": [ours] } }), false).unwrap();
+        write_json(&p, &json!({ "theme": "Default", "general": {}, "mcpServers": { "starling": ours }, "hooks": { "AfterAgent": [ours] } }), false).unwrap();
         assert!(!made::of(&p).file);
         let mut edited = read(&p).unwrap();
         edited["later"] = json!({});
@@ -3248,7 +3248,7 @@ mod tests {
             Some(crate::desktop::peerly::BUNDLE_ID),
         );
         assert!(
-            plist.contains("<key>AssociatedBundleIdentifiers</key><array><string>com.maxgent.peerly</string></array>"),
+            plist.contains("<key>AssociatedBundleIdentifiers</key><array><string>com.starling.app</string></array>"),
             "{plist}"
         );
         if cfg!(target_os = "macos") {
@@ -3265,12 +3265,12 @@ mod tests {
         let mut doc: toml_edit::DocumentMut = "[permission]\nallow = [\"Bash(ls)\"]\n".parse().unwrap();
         grok_allow(&mut doc, false);
         grok_allow(&mut doc, false);
-        assert_eq!(doc.to_string(), "[permission]\nallow = [\"Bash(ls)\", \"MCPTool(reason-network__*)\"]\n");
+        assert_eq!(doc.to_string(), "[permission]\nallow = [\"Bash(ls)\", \"MCPTool(starling__*)\"]\n");
         grok_allow(&mut doc, true);
         assert_eq!(doc.to_string(), "[permission]\nallow = [\"Bash(ls)\"]\n");
         let mut doc = toml_edit::DocumentMut::new();
         grok_allow(&mut doc, false);
-        assert!(doc.to_string().contains("MCPTool(reason-network__*)"));
+        assert!(doc.to_string().contains("MCPTool(starling__*)"));
         grok_allow(&mut doc, true);
         assert_eq!(doc.to_string(), "");
     }
@@ -3310,7 +3310,7 @@ mod tests {
         assert_eq!(cross_session_remove(&mut changed, true), Some(false), "ours once, theirs now: the marker goes");
         assert_eq!(changed["crossSessionInbound"], "hold");
         assert!(inbound_status(Some(("accept", "your Claude Code settings"))).starts_with('✓'));
-        assert!(inbound_status(None).contains("`reason-network setup` sets it to accept"));
+        assert!(inbound_status(None).contains("`starling setup` sets it to accept"));
     }
 
     #[test]
@@ -3322,39 +3322,39 @@ mod tests {
             .chain(&HISTORY_TOOLS)
             .chain(&LOCAL_ACTION_TOOLS)
         {
-            assert!(rules.contains(&format!("mcp__reason-network__{tool}")), "{rules:?}");
+            assert!(rules.contains(&format!("mcp__starling__{tool}")), "{rules:?}");
         }
-        assert!(rules.contains(&"Bash(reason-network send:*)".to_string()), "{rules:?}");
+        assert!(rules.contains(&"Bash(starling send:*)".to_string()), "{rules:?}");
         // Of the commands only `send`: the history command's prefix would let `--project` through, which reads another
         // project. Judged by each rule's shape: the binary's path in it can say anything.
         let commands: Vec<&String> = rules.iter().filter(|r| r.starts_with("Bash(")).collect();
         assert!(!commands.is_empty() && commands.iter().all(|r| r.ends_with(" send:*)")), "{rules:?}");
         if cfg!(unix) {
-            let full = home().join(".local/bin/reason-network").display().to_string();
-            for cmd in ["~/.local/bin/reason-network", &full, "'/opt/Reason Tools/reason-network'"] {
+            let full = home().join(".local/bin/starling").display().to_string();
+            for cmd in ["~/.local/bin/starling", &full, "'/opt/Reason Tools/reason-network'"] {
                 assert!(rules.contains(&format!("Bash({cmd} send:*)")), "{cmd}: {rules:?}");
             }
         }
         // Each once, also when the engine is where install.sh puts it.
-        let installed = claude_allowed(&home().join(".local/bin/reason-network"));
+        let installed = claude_allowed(&home().join(".local/bin/starling"));
         let unique: std::collections::BTreeSet<_> = installed.iter().collect();
         assert_eq!(unique.len(), installed.len(), "{installed:?}");
 
         // Added after the person's own rules, which stay, and what was there already isn't added again.
-        let mut allow = vec![json!("Bash(npm test:*)"), json!("mcp__reason-network__send_message")];
+        let mut allow = vec![json!("Bash(npm test:*)"), json!("mcp__starling__send_message")];
         let added = allow_rules(&mut allow, &rules);
-        assert!(!added.contains(&"mcp__reason-network__send_message".to_string()), "theirs already");
+        assert!(!added.contains(&"mcp__starling__send_message".to_string()), "theirs already");
         assert_eq!(allow.len(), 2 + added.len());
         assert_eq!(allow[0], "Bash(npm test:*)");
         assert!(allow_rules(&mut allow, &rules).is_empty(), "all there");
         // Removed: only what it added, and ask_user (always ours); their send_message stays.
         disallow(&mut allow, &added);
-        assert_eq!(allow, [json!("Bash(npm test:*)"), json!("mcp__reason-network__send_message")]);
+        assert_eq!(allow, [json!("Bash(npm test:*)"), json!("mcp__starling__send_message")]);
 
-        let shown = shown_rules(&["mcp__reason-network__send_message".into(), "Bash(reason-network send:*)".into()]);
+        let shown = shown_rules(&["mcp__starling__send_message".into(), "Bash(starling send:*)".into()]);
         assert_eq!(shown, "use send_message and run `reason-network send`");
         assert!(allow_status(&[]).starts_with('✓'));
-        let status = allow_status(&["mcp__reason-network__list_team".into()]);
+        let status = allow_status(&["mcp__starling__list_team".into()]);
         assert!(status.starts_with("! Claude Code asks before it may use list_team"), "{status}");
     }
 
@@ -3367,8 +3367,8 @@ mod tests {
         // Set up before: setup added the messaging rules, and its user took out send_message since.
         let later = claude_allowed_later(exe);
         assert_eq!(later.len(), HISTORY_TOOLS.len() + LOCAL_ACTION_TOOLS.len() + 2, "{later:?}");
-        assert!(later.iter().any(|r| r == "mcp__reason-network__find_recipient"), "{later:?}");
-        assert!(later.iter().any(|r| r == "mcp__reason-network__board"), "{later:?}");
+        assert!(later.iter().any(|r| r == "mcp__starling__find_recipient"), "{later:?}");
+        assert!(later.iter().any(|r| r == "mcp__starling__board"), "{later:?}");
         // A binary whose path says `history` is no history rule.
         let named = claude_allowed_later(Path::new("/srv/history/bin/reason-network"));
         assert!(named.iter().all(|r| r.starts_with("mcp__")) && named.len() == later.len(), "{named:?}");
@@ -3384,7 +3384,7 @@ mod tests {
         for r in claude_allowed_later(exe) {
             assert!(allow.contains(&json!(r)), "{r}");
         }
-        assert!(!allow.contains(&json!("mcp__reason-network__send_message")), "what its user took out stays out");
+        assert!(!allow.contains(&json!("mcp__starling__send_message")), "what its user took out stays out");
         assert_eq!(v["permissions"]["deny"], json!(["Bash(rm:*)"]));
         // Once: what it added is kept as its own, so taking one out sticks too.
         let ours = allowed_in(&store, &settings).unwrap();
@@ -3402,7 +3402,7 @@ mod tests {
         std::fs::create_dir_all(a.parent().unwrap()).unwrap();
         std::fs::create_dir_all(b.parent().unwrap()).unwrap();
         // In B, the person allowed send_message themselves.
-        let send = "mcp__reason-network__send_message";
+        let send = "mcp__starling__send_message";
         std::fs::write(&b, json!({ "permissions": { "allow": [send] } }).to_string()).unwrap();
         let exe = Path::new("/x/reason-network");
         // Setup (or its removal) with CLAUDE_CONFIG_DIR pointing at one or the other, one engine home.
@@ -3628,18 +3628,18 @@ mod tests {
     #[test]
     fn dsh_patch_leaves_a_server_of_the_users_own_alone() {
         let block = dsh_block(Path::new("/x/reason-network"));
-        let own = "- insert:\n    - id: my-rn\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: reason-network\n";
+        let own = "- insert:\n    - id: my-rn\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: starling\n";
         let why = dsh_patch_text(own, &block, false).unwrap_err().to_string();
         assert!(why.contains("of your own"), "{why}");
         assert_eq!(dsh_patch_text(own, &block, true).unwrap(), None, "`--remove` leaves it");
         // However YAML quotes the name; a comment about it is not a server.
-        for quoted in ["\"reason-network\"", "'reason-network'", "reason-network # mine"] {
+        for quoted in ["\"starling\"", "'starling'", "starling # mine"] {
             let own = format!("- insert:\n    - config:\n        serverName: {quoted}\n");
             assert!(dsh_patch_text(&own, &block, false).is_err(), "{quoted}");
         }
-        let commented = "# serverName: reason-network\n- id: agent-loop\n";
+        let commented = "# serverName: starling\n- id: agent-loop\n";
         assert!(dsh_patch_text(commented, &block, false).unwrap().unwrap().contains(&block), "commented out");
-        assert!(!dsh_wired("# serverName: reason-network\n", Path::new("/x/reason-network")));
+        assert!(!dsh_wired("# serverName: starling\n", Path::new("/x/reason-network")));
     }
 
     #[test]
@@ -3744,7 +3744,7 @@ mod tests {
         assert!(agy_sends_in(&hooks));
         assert_eq!(agy_prompt_hook_secs(&hooks), Some(30));
         assert_eq!(hooks["user-guard"]["PreToolUse"][0]["hooks"][0]["command"], "echo ok");
-        assert_eq!(hooks[AGENT_NAME]["PreToolUse"][0]["matcher"], "mcp_reason-network_.*|call_mcp_tool");
+        assert_eq!(hooks[AGENT_NAME]["PreToolUse"][0]["matcher"], "mcp_starling_.*|call_mcp_tool");
         assert!(
             hooks[AGENT_NAME]["PreToolUse"][0]["hooks"][0]["command"]
                 .as_str()
@@ -3819,7 +3819,7 @@ mod tests {
         assert_eq!(agy_prompt_hook_secs(&wrapped), Some(30));
 
         let missing_timeout = json!({
-            "reason-network": {
+            "starling": {
                 "PreInvocation": [{ "type": "command", "command": "/x/reason-network hook agy pre-invocation" }]
             }
         });

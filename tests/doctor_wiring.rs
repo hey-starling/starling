@@ -24,7 +24,7 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_starling"));
         c.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.root.join("home"))
@@ -102,7 +102,7 @@ fn doctor_says_what_keeps_codexs_wiring_from_working() {
     let f = Fixture::new();
     f.run(&["setup", "--no-service"]);
     let setup_hooks = fs::read_to_string(f.hooks()).unwrap();
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_reason-network")).canonicalize().unwrap();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     let exe = exe.display().to_string();
     assert!(setup_hooks.contains(&exe), "{setup_hooks}");
 
@@ -151,14 +151,14 @@ fn doctor_says_what_keeps_codexs_wiring_from_working() {
     assert!(!f.daemon_up(), "doctor started a daemon");
 }
 
-/// A Claude Code as doctor meets it: `claude mcp get` checks a server by starting it (`reason-network mcp`), which
+/// A Claude Code as doctor meets it: `claude mcp get` checks a server by starting it (`starling mcp`), which
 /// starts the daemon. Setup adds the server (here, to `.claude.json` as Claude Code does); doctor then says Claude Code is
 /// wired up from its config, and never asks `claude mcp get`.
 #[test]
 fn doctor_doesnt_start_a_daemon_through_claude_code() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
-    let engine = env!("CARGO_BIN_EXE_reason-network");
+    let engine = env!("CARGO_BIN_EXE_starling");
     let (claude, log, config) = (f.root.join("claude-cli"), f.root.join("claude.log"), f.root.join("claude"));
     fs::create_dir_all(&config).unwrap();
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"health","version":"1"}}}"#;
@@ -169,7 +169,7 @@ case "$1 $2" in
   "mcp get") [ -f '{cfg}/.claude.json' ] || exit 1
     printf '%s\n' '{init}' | '{engine}' mcp >/dev/null 2>&1
     echo "Status: Connected" ;;
-  "mcp add") printf '%s\n' '{{"mcpServers":{{"reason-network":{{"type":"stdio","command":"{engine}","args":["mcp"]}}}}}}' > '{cfg}/.claude.json' ;;
+  "mcp add") printf '%s\n' '{{"mcpServers":{{"starling":{{"type":"stdio","command":"{engine}","args":["mcp"]}}}}}}' > '{cfg}/.claude.json' ;;
   "plugin list") echo "[]" ;;
   *) echo '{{"outcome":"ok"}}' ;;
 esac
@@ -185,7 +185,7 @@ esac
         String::from_utf8(out.stdout).unwrap()
     };
     with_claude(&["setup", "--no-service"]);
-    assert!(fs::read_to_string(config.join(".claude.json")).unwrap().contains("reason-network"));
+    assert!(fs::read_to_string(config.join(".claude.json")).unwrap().contains("starling"));
     if f.daemon_up() {
         f.command().arg("stop").output().unwrap();
     }

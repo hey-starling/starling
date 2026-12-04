@@ -2,7 +2,7 @@ import Foundation
 
 // Match the engine's strict message address; Foundation URL normalization must not hide extra path components.
 func peerlyMessageID(_ raw: String) -> String? {
-    let prefix = "peerly://messages/"
+    let prefix = "starling://messages/"
     guard raw.hasPrefix(prefix) else { return nil }
     let id = String(raw.dropFirst(prefix.count))
     let bytes = Array(id.utf8)

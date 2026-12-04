@@ -33,7 +33,7 @@ impl Fixture {
         self.root.join("codex/rules/reason-network.rules")
     }
     fn command(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_starling"));
         c.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.root.join("home"))
@@ -168,7 +168,7 @@ fn setup_is_scoped_idempotent_and_removal_keeps_unrelated_config_and_rules() {
     assert_eq!(d["approval_policy"].as_str(), Some("on-request"));
     assert_eq!(d["sandbox_mode"].as_str(), Some("workspace-write"));
     assert_eq!(d["mcp_servers"]["other"]["default_tools_approval_mode"].as_str(), Some("prompt"));
-    let ours = &d["mcp_servers"]["reason-network"];
+    let ours = &d["mcp_servers"]["starling"];
     assert_eq!(ours["default_tools_approval_mode"].as_str(), Some("prompt"));
     let tools = f.tools();
     assert!(tools.contains("ask_user") && tools.contains("message_status"));
@@ -178,12 +178,12 @@ fn setup_is_scoped_idempotent_and_removal_keeps_unrelated_config_and_rules() {
     }
     f.daemon(); // Complete startup repair before checking a subsequently changed approval mode.
     let mut gated = d.clone();
-    gated["mcp_servers"]["reason-network"]["tools"]["ask_user"]["approval_mode"] = "prompt".into();
+    gated["mcp_servers"]["starling"]["tools"]["ask_user"]["approval_mode"] = "prompt".into();
     fs::write(f.config(), toml::to_string(&gated).unwrap()).unwrap();
     let doctor = f.run(&["doctor"]);
     assert!(doctor.contains("message_status/ask_user not configured"), "{doctor}");
     fs::write(f.config(), &configured).unwrap();
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_reason-network")).canonicalize().unwrap();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     let rules = fs::read_to_string(f.rules()).unwrap();
     assert!(rules.contains(&serde_json::json!([exe, "send"]).to_string()));
     let original = fs::read_to_string(f.config().with_file_name("config.toml.bak-reason")).unwrap();
@@ -206,11 +206,11 @@ fn setup_is_scoped_idempotent_and_removal_keeps_unrelated_config_and_rules() {
 #[test]
 fn daemon_upgrades_only_installed_wiring_and_doctor_reports_the_permissions() {
     let mut f = Fixture::new();
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_reason-network")).canonicalize().unwrap();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     fs::write(
         f.config(),
         format!(
-            "{USER}[mcp_servers.reason-network]\ncommand={}\nargs=['mcp']\ndefault_tools_approval_mode='approve'\n[mcp_servers.reason-network.tools.ask_user]\napproval_mode='prompt'\noutput_token_limit=456\n",
+            "{USER}[mcp_servers.starling]\ncommand={}\nargs=['mcp']\ndefault_tools_approval_mode='approve'\n[mcp_servers.starling.tools.ask_user]\napproval_mode='prompt'\noutput_token_limit=456\n",
             serde_json::json!(exe)
         ),
     )
@@ -218,10 +218,10 @@ fn daemon_upgrades_only_installed_wiring_and_doctor_reports_the_permissions() {
     f.daemon();
     assert!(fs::read_to_string(f.rules()).unwrap().contains(&serde_json::json!([exe, "send"]).to_string()));
     let d: toml::Value = toml::from_str(&fs::read_to_string(f.config()).unwrap()).unwrap();
-    assert_eq!(d["mcp_servers"]["reason-network"]["tools"]["send_message"]["approval_mode"].as_str(), Some("approve"));
-    assert_eq!(d["mcp_servers"]["reason-network"]["tools"]["ask_user"]["approval_mode"].as_str(), Some("approve"));
-    assert_eq!(d["mcp_servers"]["reason-network"]["tools"]["ask_user"]["output_token_limit"].as_integer(), Some(456));
-    assert_eq!(d["mcp_servers"]["reason-network"]["default_tools_approval_mode"].as_str(), Some("prompt"));
+    assert_eq!(d["mcp_servers"]["starling"]["tools"]["send_message"]["approval_mode"].as_str(), Some("approve"));
+    assert_eq!(d["mcp_servers"]["starling"]["tools"]["ask_user"]["approval_mode"].as_str(), Some("approve"));
+    assert_eq!(d["mcp_servers"]["starling"]["tools"]["ask_user"]["output_token_limit"].as_integer(), Some(456));
+    assert_eq!(d["mcp_servers"]["starling"]["default_tools_approval_mode"].as_str(), Some("prompt"));
     assert!(!f.root.join("codex/hooks.json").exists(), "repair must not add hooks or enroll the session");
     let doctor = f.run(&["doctor"]);
     assert!(doctor.contains("✓ Codex messaging approvals") && doctor.contains("already-open thread"), "{doctor}");
@@ -251,10 +251,10 @@ fn daemon_does_not_enroll_unwired_codex_and_setup_does_not_overwrite_a_rules_col
 #[test]
 fn setup_replaces_hosted_http_transport_but_keeps_shared_and_per_tool_settings() {
     let f = Fixture::new();
-    fs::write(f.config(),format!("{USER}\n[mcp_servers.reason-network]\nurl='https://mcp.reasonmachines.com/mcp'\nbearer_token_env_var='FICTIONAL_REASON_TOKEN'\nhttp_headers={{X-Lab='fictional'}}\nenv_http_headers={{X-Test='FICTIONAL_HEADER'}}\nhttp_headers_helper='fictional-header-command'\nauth='oauth'\noauth_resource='https://example.invalid/mcp'\nstartup_timeout_sec=25\nenabled_tools=['send_message','check_inbox','list_team']\n[mcp_servers.reason-network.oauth]\nclient_id='fictional-client'\n[mcp_servers.reason-network.tools.send_message]\noutput_token_limit=1234\n")).unwrap();
+    fs::write(f.config(),format!("{USER}\n[mcp_servers.starling]\nurl='https://mcp.reasonmachines.com/mcp'\nbearer_token_env_var='FICTIONAL_REASON_TOKEN'\nhttp_headers={{X-Lab='fictional'}}\nenv_http_headers={{X-Test='FICTIONAL_HEADER'}}\nhttp_headers_helper='fictional-header-command'\nauth='oauth'\noauth_resource='https://example.invalid/mcp'\nstartup_timeout_sec=25\nenabled_tools=['send_message','check_inbox','list_team']\n[mcp_servers.starling.oauth]\nclient_id='fictional-client'\n[mcp_servers.starling.tools.send_message]\noutput_token_limit=1234\n")).unwrap();
     f.run(&["setup", "--no-service"]);
     let d: toml::Value = toml::from_str(&fs::read_to_string(f.config()).unwrap()).unwrap();
-    let server = &d["mcp_servers"]["reason-network"];
+    let server = &d["mcp_servers"]["starling"];
     for field in [
         "url",
         "bearer_token",
@@ -268,7 +268,7 @@ fn setup_replaces_hosted_http_transport_but_keeps_shared_and_per_tool_settings()
     ] {
         assert!(server.get(field).is_none(), "retained HTTP-only {field}");
     }
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_reason-network")).canonicalize().unwrap();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     assert_eq!(server["command"].as_str(), exe.to_str());
     assert_eq!(server["args"][0].as_str(), Some("mcp"));
     assert!(server["env"].is_table());

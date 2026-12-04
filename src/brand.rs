@@ -134,7 +134,8 @@ pub fn is_receipt_prefix(s: &str) -> bool {
 /// Whether a `SKILL.md` file was written by us (current rendered skill or any past brand's skill header).
 pub fn is_our_skill(content: &str) -> bool {
     content == crate::skill()
-        || (content.starts_with("---\nname: reason-network\n") && all().any(|b| content.contains(&format!("# {b}"))))
+        || ((content.starts_with("---\nname: starling\n") || content.starts_with("---\nname: reason-network\n"))
+            && all().any(|b| content.contains(&format!("# {b}"))))
 }
 
 #[cfg(test)]

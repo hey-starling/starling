@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix="peerly-message-links-") as temp:
     main = pathlib.Path(temp) / "main.swift"
     main.write_text('''import Foundation
 let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
-let good = "peerly://messages/" + id
+let good = "starling://messages/" + id
 precondition(peerlyMessageID(good) == id)
 let invalid = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
 var queue = MessageLinks()

@@ -2882,52 +2882,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "reason-network"
-version = "1.0.45"
-dependencies = [
- "anyhow",
- "blake3",
- "block2",
- "chrono",
- "clap",
- "cliclack",
- "console",
- "data-encoding",
- "deunicode",
- "futures-lite",
- "futures-util",
- "getrandom 0.4.3",
- "http-body-util",
- "hyper",
- "hyper-util",
- "icu_normalizer",
- "ignore",
- "infer",
- "iroh",
- "iroh-mdns-address-lookup",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "prost",
- "qrcode",
- "ring",
- "rmcp",
- "rusqlite",
- "ruzstd",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "tokio-websockets",
- "toml",
- "toml_edit",
- "tray-icon",
- "ulid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3520,6 +3474,52 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "starling"
+version = "1.0.45"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "block2",
+ "chrono",
+ "clap",
+ "cliclack",
+ "console",
+ "data-encoding",
+ "deunicode",
+ "futures-lite",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "icu_normalizer",
+ "ignore",
+ "infer",
+ "iroh",
+ "iroh-mdns-address-lookup",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "prost",
+ "qrcode",
+ "ring",
+ "rmcp",
+ "rusqlite",
+ "ruzstd",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-websockets",
+ "toml",
+ "toml_edit",
+ "tray-icon",
+ "ulid",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "strsim"

@@ -1,7 +1,7 @@
 //! Credential-free local message addresses. Do not normalize untrusted paths before validating them.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn message_id(url: &str) -> Option<&str> {
-    let id = url.strip_prefix("peerly://messages/")?;
+    let id = url.strip_prefix("starling://messages/")?;
     valid_id(id).then_some(id)
 }
 fn valid_id(id: &str) -> bool {
@@ -10,7 +10,7 @@ fn valid_id(id: &str) -> bool {
         && id.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
 }
 pub fn url(id: &str) -> Option<String> {
-    valid_id(id).then(|| format!("peerly://messages/{id}"))
+    valid_id(id).then(|| format!("starling://messages/{id}"))
 }
 #[cfg(test)]
 mod tests {

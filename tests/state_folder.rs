@@ -1,5 +1,5 @@
 //! A machine whose state is in the upstream engine's folder (`~/.reason/network`, run there by an earlier build of this
-//! engine) moves it to `~/.peerly` at its first command: the daemon on it stopped, its identity kept, and sessions
+//! engine) moves it to `~/.starling` at its first command: the daemon on it stopped, its identity kept, and sessions
 //! opened before still reach the daemon through the folder they know.
 #![cfg(unix)]
 
@@ -38,12 +38,12 @@ impl Fixture {
     }
 
     fn home(&self) -> PathBuf {
-        self.user().join(".peerly")
+        self.user().join(".starling")
     }
 
     /// The engine, on the default state folder, or on `explicit` (as an earlier build ran on the previous one).
     fn command(&self, arg: &str, explicit: Option<&Path>) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_starling"));
         cmd.arg(arg)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")

@@ -2,7 +2,7 @@
 
 const grokProjectName = (receiver) => receiver.project_name || receiver.project || "";
 const grokT = (zh, en) => (globalThis.peerlyI18n?.isEn() ? en : zh);
-const grokBrand = () => globalThis.peerlyI18n?.brand?.() || "Peerly";
+const grokBrand = () => globalThis.peerlyI18n?.brand?.() || "Starling";
 
 // The page uses the same authenticated local RPC as its local project editor.
 // Identity and signatures belong to the daemon, never to values supplied here.

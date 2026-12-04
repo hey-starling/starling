@@ -85,11 +85,11 @@ def source_plan(values, destination):
 
 
 def prepare_app(app, source_file, target, output):
-    if target not in MACOS or app.name != "Peerly.app" or not app.is_dir() or app.is_symlink():
-        raise ReleaseError("expected a Peerly app and a supported macOS target")
+    if target not in MACOS or app.name != "Starling.app" or not app.is_dir() or app.is_symlink():
+        raise ReleaseError("expected a Starling app and a supported macOS target")
     source = json.loads(source_file.read_text())
     output.mkdir(parents=True, exist_ok=False)
-    archive = output / "Peerly.app.zip"
+    archive = output / "Starling.app.zip"
     # zipfile preserves executable modes without adding ditto's __MACOSX resource forks.
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         for path in sorted(app.rglob("*")):
@@ -105,7 +105,7 @@ def prepare_app(app, source_file, target, output):
 
 def unpack_app(folder, source_file, target, version, sha, output):
     """Verify a same-run artifact before extracting it without Apple credentials."""
-    archive, manifest_file = folder / "Peerly.app.zip", folder / "source.json"
+    archive, manifest_file = folder / "Starling.app.zip", folder / "source.json"
     for path, limit in ((archive, 1 << 30), (manifest_file, 1 << 20), (source_file, 1 << 20)):
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
             raise ReleaseError("invalid unsigned app input or size")
@@ -130,9 +130,9 @@ def unpack_app(folder, source_file, target, version, sha, output):
         raise ReleaseError("unsigned app output already exists")
     # Peerly's signing contract permits only these files and directories. An
     # allowlist also rejects traversal, case aliases, links and embedded plugins.
-    files = {"Peerly.app/Contents/" + name for name in
-             ("Info.plist", "MacOS/Peerly", "Resources/reason-network", "Resources/Peerly.icns")}
-    directories = {"Peerly.app/", "Peerly.app/Contents/", "Peerly.app/Contents/MacOS/", "Peerly.app/Contents/Resources/"}
+    files = {"Starling.app/Contents/" + name for name in
+             ("Info.plist", "MacOS/Starling", "Resources/starling", "Resources/Starling.icns")}
+    directories = {"Starling.app/", "Starling.app/Contents/", "Starling.app/Contents/MacOS/", "Starling.app/Contents/Resources/"}
     try:
         with zipfile.ZipFile(archive) as bundle:
             entries = bundle.infolist()
@@ -150,7 +150,7 @@ def unpack_app(folder, source_file, target, version, sha, output):
                         or item.file_size > 768 << 20):
                     raise ReleaseError("unsafe unsigned app archive entry")
                 seen.add(item.filename)
-            if not files - {"Peerly.app/Contents/Resources/Peerly.icns"} <= seen:
+            if not files - {"Starling.app/Contents/Resources/Starling.icns"} <= seen:
                 raise ReleaseError("unsigned app archive is incomplete")
             with tempfile.TemporaryDirectory(prefix=".peerly-input-", dir=output.parent) as temporary:
                 staging = Path(temporary) / "input"
@@ -196,11 +196,11 @@ def pin_installer(installer, signing):
 
 
 def assets_for(version):
-    archives = [f"reason-network-{target}.tar.gz" for target in (*MACOS, *LINUX)]
-    archives += [f"reason-network-{target}.zip" for target in WINDOWS]
-    dmgs = [f"Peerly-{version}-{target}.dmg" for target in MACOS]
+    archives = [f"starling-{target}.tar.gz" for target in (*MACOS, *LINUX)]
+    archives += [f"starling-{target}.zip" for target in WINDOWS]
+    dmgs = [f"Starling-{version}-{target}.dmg" for target in MACOS]
     # The same notarized app, zipped: what Peerly replaces itself with when it updates.
-    updates = [f"Peerly-{version}-{target}.zip" for target in MACOS]
+    updates = [f"Starling-{version}-{target}.zip" for target in MACOS]
     return ["install.sh", "install.ps1", *archives, *dmgs, *updates,
             *(name + ".sha256" for name in (*archives, *dmgs, *updates)),
             *(name + ".signing.json" for name in dmgs)]
@@ -221,10 +221,10 @@ def check_assets(folder, version):
     teams = set()
     check_installer_pin(folder / "install.sh")
     for target in MACOS:
-        name = f"Peerly-{version}-{target}.dmg"
+        name = f"Starling-{version}-{target}.dmg"
         metadata = json.loads((folder / (name + ".signing.json")).read_text())
-        expected = {"product": "Peerly", "version": version, "target": target,
-                    "bundle_id": "com.maxgent.peerly", "engine_id": "com.maxgent.peerly.engine"}
+        expected = {"product": "Starling", "version": version, "target": target,
+                    "bundle_id": "com.starling.app", "engine_id": "com.starling.app.engine"}
         if any(metadata.get(key) != value for key, value in expected.items()):
             raise ReleaseError(f"signed artifact identity does not match this release: {name}")
         if not re.fullmatch(r"[A-Z0-9]{10}", metadata.get("team_id", "")):
@@ -232,12 +232,12 @@ def check_assets(folder, version):
         uuid.UUID(metadata.get("notarization_id", ""))
         if metadata.get("sha256") != (folder / (name + ".sha256")).read_text().split()[0]:
             raise ReleaseError(f"signing metadata checksum mismatch: {name}")
-        update = f"Peerly-{version}-{target}.zip"
+        update = f"Starling-{version}-{target}.zip"
         if metadata.get("zip_sha256") != (folder / (update + ".sha256")).read_text().split()[0]:
             raise ReleaseError(f"signing metadata checksum mismatch: {update}")
         teams.add(metadata["team_id"])
     if len(teams) != 1:
-        raise ReleaseError("Peerly installers must use the same developer team")
+        raise ReleaseError("Starling installers must use the same developer team")
     return [str(folder / name) for name in names]
 
 
@@ -310,7 +310,7 @@ def main():
             print("CLI installer retains its existing certificate pin")
         elif args.operation == "check-assets":
             check_assets(args.assets, args.version)
-            print("All CLI and signed Peerly assets verified")
+            print("All CLI and signed Starling assets verified")
         elif args.operation == "prepare-app":
             prepare_app(args.app, args.source, args.target, args.output)
             print("Unsigned app prepared for the trusted signer")
@@ -319,7 +319,7 @@ def main():
             print("Unsigned app source and checksum verified; app safely unpacked")
         else:
             publish(args.tag, args.sha, Path(args.assets), args.repository)
-            print(f"Published {args.tag} with all signed Peerly installers and CLI assets")
+            print(f"Published {args.tag} with all signed Starling installers and CLI assets")
     except (ReleaseError, ValueError, OSError, KeyError) as error:
         print(f"release: {error}", file=sys.stderr)
         return 1

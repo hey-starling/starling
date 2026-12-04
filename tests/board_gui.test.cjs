@@ -260,11 +260,11 @@ test("renderBoardDetailHtml renders progress, stall & pending banners, tasks wit
   assert.match(html, /已完成 1 \/ 3/);
   assert.match(html, /data-board-action="archive"/);
 
-  // Stall & pending banners with one-click peerly://messages/... URLs
+  // Stall & pending banners with one-click starling://messages/... URLs
   assert.match(html, /data-board-banner="stall"/);
   assert.match(html, /data-board-banner="pending"/);
-  assert.match(html, /data-open-url="peerly:\/\/messages\/MSG-001"/);
-  assert.match(html, /data-open-url="peerly:\/\/messages\/MSG-002"/);
+  assert.match(html, /data-open-url="starling:\/\/messages\/MSG-001"/);
+  assert.match(html, /data-open-url="starling:\/\/messages\/MSG-002"/);
 
   // Waiting edge
   assert.match(html, /data-board-waiting="1"/);
@@ -284,7 +284,7 @@ test("renderBoardDetailHtml renders progress, stall & pending banners, tasks wit
 
   // Click-to-open URLs
   assert.equal(mod.taskOpenUrl(detail.tasks[0]), "codex://threads/thread-99");
-  assert.equal(mod.taskOpenUrl(detail.tasks[1]), "peerly://messages/MSG-OPEN-1");
+  assert.equal(mod.taskOpenUrl(detail.tasks[1]), "starling://messages/MSG-OPEN-1");
   assert.equal(mod.taskOpenUrl(detail.tasks[2]), null);
 
   // #seq timeline, clickable #seq refs, highlighted target, attachment file name, no post box

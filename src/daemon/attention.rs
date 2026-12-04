@@ -1976,7 +1976,7 @@ mod tests {
         let notices = d.feishu_notices().unwrap();
         assert_eq!(
             notices[0].link.as_ref().map(|l| l.url.as_str()),
-            Some("peerly://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            Some("starling://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV"),
             "an unassigned incoming message needs its own local handling entry"
         );
         assert!(d.message_session(&d.read(|s| s.record_by_id(id)).unwrap().unwrap()).unwrap().is_none());
@@ -1988,7 +1988,7 @@ mod tests {
             notices[0].context,
         );
         let action = &rendered["elements"][2]["actions"][0];
-        assert_eq!(action["multi_url"]["pc_url"], "peerly://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV");
+        assert_eq!(action["multi_url"]["pc_url"], "starling://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV");
         assert_eq!(
             action["multi_url"]["url"], action["multi_url"]["pc_url"],
             "the default destination must not disable a valid local message entry"
@@ -2124,7 +2124,7 @@ mod tests {
             let notices = d.feishu_notices().unwrap();
             let link = notices[0].link.as_ref().unwrap();
             assert_eq!(link.label, label, "the action must name its actual verified host");
-            assert_eq!(link.url, "peerly://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV");
+            assert_eq!(link.url, "starling://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV");
             let MessageOpening::Window { window } = d.message_open(id, None, true).await.unwrap() else {
                 panic!("only the original")
             };
@@ -2198,7 +2198,7 @@ mod tests {
         );
         assert_eq!(
             rendered["elements"][2]["actions"][0]["multi_url"]["pc_url"],
-            format!("peerly://messages/{id}"),
+            format!("starling://messages/{id}"),
             "a received explicit notify needs its local entry before handed_queue binds its actual host: {rendered}"
         );
         assert_eq!(d.message_open(id, None, true).await.unwrap(), MessageOpening::Starting);
@@ -2231,7 +2231,10 @@ mod tests {
             let notice = d.feishu_notices().unwrap().pop().unwrap();
             let rendered =
                 crate::feishu::card(&notice.title, &notice.body, "test-mac", notice.link.as_ref(), notice.context);
-            assert_eq!(rendered["elements"][2]["actions"][0]["multi_url"]["pc_url"], format!("peerly://messages/{id}"));
+            assert_eq!(
+                rendered["elements"][2]["actions"][0]["multi_url"]["pc_url"],
+                format!("starling://messages/{id}")
+            );
             assert_eq!(notice.link.unwrap().label, "在 Codex 查看原线程");
         }
         assert!(d.spawned.lock().unwrap().is_empty());
@@ -2264,7 +2267,7 @@ mod tests {
                 crate::feishu::card(&notice.title, &notice.body, "test-mac", notice.link.as_ref(), notice.context);
             assert_eq!(
                 rendered["elements"][2]["actions"][0]["multi_url"]["pc_url"],
-                format!("peerly://messages/{id}"),
+                format!("starling://messages/{id}"),
                 "a collected notify for a verified {agent} thread must keep its local entry while the host is busy: {rendered}"
             );
             assert!(d.session_window(id).unwrap_err().to_string().contains("后台处理中"));
@@ -2381,7 +2384,7 @@ mod tests {
         assert!(d.session_window("01ARZ3NDEKTSV4RRFFQ69G5FAV").is_ok());
         assert_eq!(
             d.feishu_notices().unwrap()[0].link.as_ref().map(|l| l.url.as_str()),
-            Some("peerly://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            Some("starling://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV")
         );
         std::fs::write(root.join("archived_sessions").join(format!("rollout-test-{SESSION}.jsonl.zst")), "").unwrap();
         assert!(
@@ -2390,7 +2393,7 @@ mod tests {
         );
         assert_eq!(
             d.feishu_notices().unwrap()[0].link.as_ref().map(|l| l.url.as_str()),
-            Some("peerly://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+            Some("starling://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV"),
             "the stable message entry remains; clicking still respects the host's archive state"
         );
         std::fs::remove_dir_all(root).unwrap();

@@ -22,7 +22,7 @@ pub(crate) const TOOLS: [&str; 12] = [
     "history_sessions",
     "history_search",
     "history_read",
-    "update_peerly",
+    "update_starling",
     "message_status",
     "ask_user",
 ];
@@ -144,7 +144,7 @@ pub(super) fn status(exe: &Path) -> String {
         if rule_ok && mcp_ok {
             "; an already-open thread may need one command-prefix approval"
         } else {
-            "; run reason-network setup"
+            "; run starling setup"
         }
     )
 }

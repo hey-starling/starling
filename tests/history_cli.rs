@@ -40,7 +40,7 @@ impl Lab {
     }
 
     fn run(&self, agent: Option<(&str, &str)>, args: &[&str]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_starling"));
         c.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.root.join("home"))
@@ -101,7 +101,7 @@ fn setup_lets_agents_use_the_history_tools_without_asking_but_never_the_command(
     )
     .unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_starling"));
     c.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", lab.root.join("home"))
@@ -140,7 +140,7 @@ fn setup_lets_agents_use_the_history_tools_without_asking_but_never_the_command(
         assert_eq!(ours["tools"][t]["approval_mode"].as_str(), Some("approve"), "{t}");
     }
     let rules = fs::read_to_string(codex_dir.join("rules/reason-network.rules")).unwrap();
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_reason-network")).canonicalize().unwrap();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     let patterns: Vec<serde_json::Value> = rules
         .lines()
         .filter_map(|l| l.strip_prefix("prefix_rule(pattern = ")?.split_once(", decision")?.0.parse().ok())

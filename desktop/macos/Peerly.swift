@@ -51,6 +51,8 @@ enum PeerlyLang: String {
                 return URL(fileURLWithPath: custom).appendingPathComponent("config.toml")
             }
             let home = FileManager.default.homeDirectoryForCurrentUser
+            let starling = home.appendingPathComponent(".starling/config.toml")
+            if FileManager.default.fileExists(atPath: starling.path) { return starling }
             let peerly = home.appendingPathComponent(".peerly/config.toml")
             if FileManager.default.fileExists(atPath: peerly.path) { return peerly }
             return home.appendingPathComponent(".reason/network/config.toml")
@@ -176,7 +178,7 @@ final class ProjectWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         let content = NSWindow.contentRect(forFrameRect: NSRect(origin: .zero, size: size), styleMask: style)
         let window = PeerlyWindow(contentRect: content, styleMask: style, backing: .buffered, defer: false)
-        window.title = "Peerly"
+        window.title = "Starling"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -186,7 +188,7 @@ final class ProjectWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
         window.minSize = NSSize(width: min(720, size.width), height: min(400, size.height))
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.setFrameAutosaveName("PeerlyProjectWindow")
+        window.setFrameAutosaveName("StarlingProjectWindow")
         window.center()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -401,7 +403,7 @@ final class ProjectWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
 final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private var tray: Process?
     private var trayInput: FileHandle?
-    private let trayWriteQueue = DispatchQueue(label: "cc.maxgent.peerly.tray-write")
+    private let trayWriteQueue = DispatchQueue(label: "com.starling.app.tray-write")
     private var trayOutput = Data()
     // Clicks on banners that came before the tray started (Peerly opened by one): handed to it once it has.
     private var pendingClicks: [Any] = []
@@ -426,7 +428,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
     private var log: FileHandle?
     private let home = FileManager.default.homeDirectoryForCurrentUser
     private lazy var folder = home.appendingPathComponent("Library/Application Support/Peerly", isDirectory: true)
-    private lazy var engine = Bundle.main.url(forResource: "reason-network", withExtension: nil)
+    private lazy var engine = Bundle.main.url(forResource: "starling", withExtension: nil)
 
     // Fixed lifecycle/link stages and canonical message IDs only: no environment,
     // credentials, message contents, URLs, or child-process output.
@@ -834,7 +836,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
         guard trayReady else { return }
         var failed = false
         messageLinks.flush { id in
-            let sent = self.tell(["open_message": "peerly://messages/" + id]) { [weak self] in
+            let sent = self.tell(["open_message": "starling://messages/" + id]) { [weak self] in
                 guard let self = self, !self.terminating else { return }
                 self.record("message link pipe failed id=\(id)")
                 self.messageFailure(PeerlyLang.pick(
@@ -1065,7 +1067,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         app.log = try FileHandle(forWritingTo: logURL)
         defer { try? app.log?.close(); try? FileManager.default.removeItem(at: folder) }
-        let raw = "peerly://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        let raw = "starling://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV"
         let url = URL(string: raw)!
         // Invoke the actual delegate handler without launching the lifecycle, daemon or a host application.
         app.application(NSApplication.shared, open: [url, url])

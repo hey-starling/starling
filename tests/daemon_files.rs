@@ -22,7 +22,7 @@ fn scratch(name: &str) -> PathBuf {
 /// A daemon in `dir`, outside any team, its limit on open files set to `soft` and `hard` before it starts.
 fn daemon(dir: &Path, soft: u64, hard: u64) -> Child {
     let log = std::fs::File::create(dir.join("daemon.log")).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_starling"));
     cmd.arg("daemon")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")

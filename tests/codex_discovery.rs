@@ -197,7 +197,7 @@ fn cli_senders_are_discovered_before_rejection_without_a_directory_poll_and_stay
         let registry = f.root.join("claude/sessions");
         fs::create_dir_all(&registry).unwrap();
         fs::write(f.root.join("claude/.claude.json"), r#"{"mcpServers":{"reason-network":{}}}"#).unwrap();
-        f.spawn(f.command(env!("CARGO_BIN_EXE_reason-network")).arg("daemon"));
+        f.spawn(f.command(env!("CARGO_BIN_EXE_starling")).arg("daemon"));
         let socket = f.root.join("state/network.sock");
         until("daemon", || UnixStream::connect(&socket).is_ok());
         let mut rpc = Rpc::new(&socket);
@@ -231,7 +231,7 @@ fn cli_senders_are_discovered_before_rejection_without_a_directory_poll_and_stay
         };
         // No who/list_team call after the host appears, and no retry of Send.
         let output = f
-            .command(env!("CARGO_BIN_EXE_reason-network"))
+            .command(env!("CARGO_BIN_EXE_starling"))
             .args(["send", "test/sink", "first reply after startup", "--from", &format!("test/{from}"), "--fyi"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -239,7 +239,7 @@ fn cli_senders_are_discovered_before_rejection_without_a_directory_poll_and_stay
             .unwrap();
         assert!(output.status.success(), "{agent}: {}", String::from_utf8_lossy(&output.stderr));
         let outside = f
-            .command(env!("CARGO_BIN_EXE_reason-network"))
+            .command(env!("CARGO_BIN_EXE_starling"))
             .args(["send", "test/sink", "must not send", "--from", &format!("test/private-{agent}"), "--fyi"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -293,7 +293,7 @@ fn preexisting_codex_threads_are_discovered_queued_and_removed_without_mcp_or_ho
     fs::copy(std::env::current_exe().unwrap(), &codex).unwrap();
     f.spawn(f.command(&codex).args(["--ignored", "--exact", "codex_process", "--nocapture"]));
     until("pre-install Codex writer", || f.root.join("ready").exists());
-    f.spawn(f.command(env!("CARGO_BIN_EXE_reason-network")).arg("daemon"));
+    f.spawn(f.command(env!("CARGO_BIN_EXE_starling")).arg("daemon"));
     let socket = f.root.join("state/network.sock");
     until("daemon", || UnixStream::connect(&socket).is_ok());
     let mut rpc = Rpc::new(&socket);
@@ -326,7 +326,7 @@ fn preexisting_codex_threads_are_discovered_queued_and_removed_without_mcp_or_ho
         "{queued}"
     );
     assert!(!queued.contains("mcp__reason_network__send_message"));
-    let executable = PathBuf::from(env!("CARGO_BIN_EXE_reason-network")).canonicalize().unwrap();
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     assert!(queued.contains(&format!("{} send test/sender", executable.display())), "{queued}");
     assert!(queued.contains(&json!([executable, "send"]).to_string()), "{queued}");
     assert!(queued.contains("Approve it once") && queued.contains("Do not allow all shell commands"));
