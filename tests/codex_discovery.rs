@@ -325,7 +325,7 @@ fn preexisting_codex_threads_are_discovered_queued_and_removed_without_mcp_or_ho
         queued.contains(&format!("send test/sender --from {target} --reply-to {}", sent["ids"][0].as_str().unwrap())),
         "{queued}"
     );
-    assert!(!queued.contains("mcp__reason_network__send_message"));
+    assert!(!queued.contains("mcp__starling__send_message"));
     let executable = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     assert!(queued.contains(&format!("{} send test/sender", executable.display())), "{queued}");
     assert!(queued.contains(&json!([executable, "send"]).to_string()), "{queued}");
@@ -378,10 +378,7 @@ fn preexisting_codex_threads_are_discovered_queued_and_removed_without_mcp_or_ho
     prompt["bubbles"] = json!([id]);
     let reply = rpc.call(prompt.clone());
     let note = reply["text"].as_str().unwrap();
-    assert!(
-        note.contains(&format!("reply_to=\"{id}\"")) && note.contains("mcp__reason_network__send_message"),
-        "{note}"
-    );
+    assert!(note.contains(&format!("reply_to=\"{id}\"")) && note.contains("mcp__starling__send_message"), "{note}");
     assert!(!note.contains("回复：执行"), "{note}");
     assert!(rpc.call(prompt)["text"].is_null(), "told once");
     rpc.call(json!({"op":"send","from":"cli:sender","to":target,"body":"through the hook","wake":false}));
@@ -390,7 +387,7 @@ fn preexisting_codex_threads_are_discovered_queued_and_removed_without_mcp_or_ho
     stop["mail"] = json!(true);
     let reply = rpc.call(stop.clone());
     let text = reply["text"].as_str().unwrap();
-    assert!(text.contains("through the hook") && text.contains("mcp__reason_network__send_message"), "{text}");
+    assert!(text.contains("through the hook") && text.contains("mcp__starling__send_message"), "{text}");
     assert!(!text.contains("回复：执行"), "{text}");
     let mut ended = stop;
     ended["event"] = json!("end");
@@ -407,7 +404,7 @@ fn preexisting_codex_threads_are_discovered_queued_and_removed_without_mcp_or_ho
     });
     let text = fs::read_to_string(f.root.join("queue.log")).unwrap();
     let latest = text.rsplit_once("--message\n").unwrap().1;
-    assert!(latest.contains("mcp__reason_network__send_message") && !latest.contains("回复：执行"), "{latest}");
+    assert!(latest.contains("mcp__starling__send_message") && !latest.contains("回复：执行"), "{latest}");
     let queued = fs::read_to_string(f.root.join("queue.log")).unwrap();
     rpc.call(json!({"op":"register","version":"1.0.4","session":{
         "key":format!("codex:{A}"),"agent":"codex","cwd":f.root.join("project"),"pid":f.children[0].id(),
