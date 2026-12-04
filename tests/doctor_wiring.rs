@@ -111,7 +111,7 @@ fn doctor_says_what_keeps_codexs_wiring_from_working() {
     fs::write(f.hooks(), setup_hooks.replace(&exe, &gone)).unwrap();
     let doctor = f.run(&["doctor"]);
     assert!(doctor.contains("✗ Codex: set up, but:"), "{doctor}");
-    assert!(doctor.contains(&format!("Codex's Peerly hooks run {gone}, which isn't there")), "{doctor}");
+    assert!(doctor.contains(&format!("Codex's Starling hooks run {gone}, which isn't there")), "{doctor}");
     assert!(!doctor.contains("✓ Codex: wired up"), "{doctor}");
     fs::write(f.hooks(), &setup_hooks).unwrap();
 
@@ -122,7 +122,7 @@ fn doctor_says_what_keeps_codexs_wiring_from_working() {
     fs::write(f.hooks(), serde_json::to_string(&v).unwrap()).unwrap();
     let doctor = f.run(&["doctor"]);
     assert!(doctor.contains("✗ Codex: set up, but:"), "{doctor}");
-    assert!(doctor.contains("✗ Codex's Peerly Stop hook can't run"), "{doctor}");
+    assert!(doctor.contains("✗ Codex's Starling Stop hook can't run"), "{doctor}");
     fs::write(f.hooks(), &setup_hooks).unwrap();
 
     // Codex runs no hooks at all.

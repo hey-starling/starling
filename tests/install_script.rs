@@ -323,7 +323,7 @@ if [ "$1" = release ] && [ "$2" = download ]; then
   prev=
   for a in "$@"; do
     if [ "$prev" = --dir ]; then dir=$a; fi
-    if [ "$prev" = --repo ]; then [ "$a" = maxgent-ai/reason ] || {{ echo "bad repo $a" >&2; exit 1; }}; fi
+    if [ "$prev" = --repo ]; then [ "$a" = hey-starling/starling ] || {{ echo "bad repo $a" >&2; exit 1; }}; fi
     prev=$a
   done
   cp "{staged}/reason-network-aarch64-apple-darwin.tar.gz" "$dir/" || exit 1

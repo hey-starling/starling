@@ -2765,7 +2765,7 @@ fi"#;
             let line = format!(
                 "- alex/warehouse-15-claude (claude): idle for 1d; its model last worked 1d ago; folder warehouse-15; branch \
                  ao/dev/warehouse-15/eval-trace-links; doing: Warehouse-15 review task\n  - STUCK, it can't take a message \
-                 now: {out}\n  - it may not be able to answer by itself: {limits}\n  - it has no Peerly tools of its \
+                 now: {out}\n  - it may not be able to answer by itself: {limits}\n  - it has no Starling tools of its \
                  own\n"
             );
             assert!(p.contains(&line), "{p}");

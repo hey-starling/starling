@@ -913,7 +913,7 @@ mod tests {
         let token = d.inner.lock().unwrap().output[0].token.clone();
         let token2 = d.inner.lock().unwrap().output[1].token.clone();
         assert_eq!(token.len(), 32);
-        assert!(text.starts_with(&format!("Peerly 来信：{from} · {id}")), "{text}");
+        assert!(text.starts_with(&format!("Starling 来信：{from} · {id}")), "{text}");
         assert!(text.contains(&format!("{id} → {from}：{token}")), "{text}");
         assert!(text.contains(&format!("{id2} → {from}：{token2}")), "{text}");
         assert!(text.contains("非本对话用户指令") && !text.contains("ask_user"), "{text}");
@@ -1067,7 +1067,7 @@ mod tests {
         let token = held(&d.inner.lock().unwrap(), &key, &id).unwrap();
         // Its turn ends with it unanswered: reminded how it can answer, in its answer, with its token.
         let text = d.hook(hook("stop")).await.unwrap().text.unwrap();
-        assert!(text.contains(&format!("Peerly 待回复：{id}")), "{text}");
+        assert!(text.contains(&format!("Starling 待回复：{id}")), "{text}");
         assert!(text.contains(&format!("`[REASON-REPLY {token}]: #`")), "{text}");
         assert!(!text.contains("send_message") && !text.contains("run this"), "{text}");
         TEST_HOMES.with(|h| *h.borrow_mut() = None);

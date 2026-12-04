@@ -1314,7 +1314,7 @@ mod tests {
         }
         let send = tools.iter().find(|t| t.name == "send_message").unwrap();
         let said = send.description.as_deref().unwrap_or_default();
-        assert!(said.contains("Peerly"), "{said}");
+        assert!(said.contains("Starling"), "{said}");
         // To ask, the person; for what a project's working session must act on, that project or session.
         let person = said.find("To ask (a question, information, how things stand), send to the person").expect(said);
         let project = said.find("For what the session working on their project must act on").expect(said);

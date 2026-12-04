@@ -438,10 +438,10 @@ fn a_person_is_messaged_at_their_machines_desk() {
     }
     // By their name, a teammate whose machines don't take it is messaged as before: the same answer as without desks.
     let older = desk_of("carol", &remotes).unwrap_err().to_string();
-    assert_eq!(older, "messages go to agent sessions, and carol has none on Peerly right now");
+    assert_eq!(older, "messages go to agent sessions, and carol has none on Starling right now");
     // Naming their desk: told why it can't be, without saying which it is.
     let named = desk_of("carol/-lead", &remotes).unwrap_err().to_string();
-    assert!(named.contains("还不能直接发给 carol 的电脑（mini）：Peerly 版本较旧，或者没有开启"), "{named}");
+    assert!(named.contains("还不能直接发给 carol 的电脑（mini）：Starling 版本较旧，或者没有开启"), "{named}");
     let mine = desk_of(&d.person.clone(), &remotes).unwrap_err().to_string();
     assert!(mine.contains("messages go to a project"), "{mine}");
     // A second machine of bob's that takes them too.
@@ -1160,7 +1160,7 @@ async fn a_reception_resumed_for_an_answer_to_it_by_name_is_told_what_it_is() {
     ended(&d).await;
     // Told it apart from the message, which its person reads as its sender wrote it.
     let prompt = given(&runs, 1);
-    assert!(prompt.starts_with("Peerly resumed this session"), "{prompt}");
+    assert!(prompt.starts_with("Starling resumed this session"), "{prompt}");
     assert!(read(&runs, "prompt1").starts_with(render::BUBBLE_HEAD), "{prompt}");
     assert!(read(&runs, "prompt1").contains(&next.body), "{prompt}");
     assert!(prompt.contains(&render::reception_note("api", true)), "{prompt}");
