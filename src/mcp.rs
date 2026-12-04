@@ -1329,7 +1329,10 @@ mod tests {
         );
         // The rules agents read say the same.
         let rules = super::instructions();
-        assert!(rules.contains("Peerly") && !rules.contains("{BRAND}") && !rules.contains("Reason Network"), "{rules}");
+        assert!(
+            rules.contains("Starling") && !rules.contains("{BRAND}") && !rules.contains("Reason Network"),
+            "{rules}"
+        );
         assert!(
             rules.contains("To ask (a question, information, how things stand), message the person (`to: person`)")
         );

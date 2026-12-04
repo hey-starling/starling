@@ -3817,7 +3817,7 @@ mod tests {
         let said = render::sent(&d.sent_status("codex:1", Some(&sent.id)).unwrap(), util::now_ms());
         assert!(
             said.ends_with(
-                ": read; bob's session has no tool to answer with (no shell, no Peerly tools), so it may not answer\n"
+                ": read; bob's session has no tool to answer with (no shell, no Starling tools), so it may not answer\n"
             ),
             "{said}"
         );
@@ -4669,7 +4669,7 @@ mod tests {
         assert!(sent.body.ends_with("app.toml:\n```\nport = 1\n```"), "{}", sent.body);
         // Too much to write out: not sent, and the sender is told why.
         let e = for_machine(msg(&"x".repeat(MAX_BODY)), false, false, none).unwrap_err();
-        assert_eq!(e, "bob/api needs to update Peerly to receive these files");
+        assert_eq!(e, "bob/api needs to update Starling to receive these files");
         // Nothing to carry: as it is.
         let mut plain = msg("");
         plain.files.clear();
@@ -4695,7 +4695,7 @@ mod tests {
         assert!(for_machine(with("plan.pdf"), true, true, &blobs).is_ok());
         for takes_files in [true, false] {
             let e = for_machine(with("plan.pdf"), takes_files, false, &blobs).unwrap_err();
-            assert_eq!(e, "bob/api needs to update Peerly to receive these files");
+            assert_eq!(e, "bob/api needs to update Starling to receive these files");
         }
         std::fs::remove_dir_all(d).unwrap();
         // What an older engine reads of a message with files: the message, without them (hence the above).
