@@ -195,6 +195,45 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(release.ReleaseError):
                 release.pin_installer(installer, folder)
 
+    def test_developer_id_team_signed_cli_stays_unpinned_and_requires_consistent_team(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            installer = folder / "install.sh"
+            installer.write_text('release_cert=""\n')
+            for target in release.MACOS:
+                (folder / (target + ".team")).write_text(TEAM + "\n")
+                (folder / (target + ".status")).write_text("signed\n")
+            release.pin_installer(installer, folder)
+            self.assertEqual(installer.read_text(), 'release_cert=""\n')
+            release.check_installer_pin(installer)
+
+            assets = folder / "assets"
+            assets.mkdir()
+            write_assets(assets, "1.2.3")
+            (assets / "install.sh").write_text('release_cert=""\n')
+            self.assertEqual(len(release.check_assets(assets, "1.2.3")), len(release.assets_for("1.2.3")))
+
+            (assets / "install.sh").write_text('release_cert="' + "0" * 40 + '"\n')
+            with self.assertRaises(release.ReleaseError):
+                release.check_assets(assets, "1.2.3")
+
+            team_file = folder / (release.MACOS[0] + ".team")
+            team_file.write_text("DIFFERENT1\n")
+            with self.assertRaises(release.ReleaseError):
+                release.pin_installer(installer, folder)
+
+            team_file.write_text("invalid\n")
+            with self.assertRaises(release.ReleaseError):
+                release.pin_installer(installer, folder)
+
+            team_file.unlink()
+            with self.assertRaises(release.ReleaseError):
+                release.pin_installer(installer, folder)
+
+            (folder / (release.MACOS[0] + ".cert")).write_text(release.CLI_SIGNING_CERT)
+            with self.assertRaises(release.ReleaseError):
+                release.pin_installer(installer, folder)
+
     def test_tag_version_and_trusted_main_are_required_before_credentials(self):
         def git(*args, **kwargs):
             if args[1] == "rev-parse":
