@@ -197,7 +197,7 @@ fn setup_is_scoped_idempotent_and_removal_keeps_unrelated_config_and_rules() {
     f.run(&["setup", "--remove", "--no-service"]);
     assert_eq!(fs::read_to_string(f.rules()).unwrap(), custom);
     let d: toml::Value = toml::from_str(&fs::read_to_string(f.config()).unwrap()).unwrap();
-    assert!(d["mcp_servers"].get("reason-network").is_none());
+    assert!(d["mcp_servers"].get("starling").is_none());
     assert_eq!(d["mcp_servers"]["other"]["command"].as_str(), Some("other-server"));
     assert_eq!(d["approval_policy"].as_str(), Some("on-request"));
     assert_eq!(fs::read_to_string(f.config().with_file_name("config.toml.bak-reason")).unwrap(), USER);

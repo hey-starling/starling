@@ -2436,7 +2436,7 @@ mod tests {
             again.contains("上轮失败（unknown: API Error: 529 Overloaded）") && again.contains("正文已在上文，不重复"),
             "{again}"
         );
-        assert!(again.contains("mcp__reason-network__send_message，to=\"bob/web\""), "{again}");
+        assert!(again.contains("mcp__starling__send_message，to=\"bob/web\""), "{again}");
         let handed = record(&d, &msg.id);
         let handing = handed.timeline.last().unwrap();
         assert_eq!(

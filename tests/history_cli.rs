@@ -126,7 +126,7 @@ fn setup_lets_agents_use_the_history_tools_without_asking_but_never_the_command(
     let allow: Vec<&str> =
         settings["permissions"]["allow"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
     for t in TOOLS {
-        assert!(allow.contains(&format!("mcp__reason-network__{t}").as_str()), "{t}: {allow:?}");
+        assert!(allow.contains(&format!("mcp__starling__{t}").as_str()), "{t}: {allow:?}");
     }
     // Judged by each rule's shape: the binary's path in a command rule can say anything.
     let commands: Vec<&&str> = allow.iter().filter(|r| r.starts_with("Bash(")).collect();
@@ -134,7 +134,7 @@ fn setup_lets_agents_use_the_history_tools_without_asking_but_never_the_command(
 
     // Codex: the tools are approved, everything else of ours asks; its rules let through only `send`.
     let config: toml::Value = toml::from_str(&fs::read_to_string(codex_dir.join("config.toml")).unwrap()).unwrap();
-    let ours = &config["mcp_servers"]["reason-network"];
+    let ours = &config["mcp_servers"]["starling"];
     assert_eq!(ours["default_tools_approval_mode"].as_str(), Some("prompt"));
     for t in TOOLS {
         assert_eq!(ours["tools"][t]["approval_mode"].as_str(), Some("approve"), "{t}");

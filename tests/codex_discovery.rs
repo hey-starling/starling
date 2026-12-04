@@ -196,7 +196,7 @@ fn cli_senders_are_discovered_before_rejection_without_a_directory_poll_and_stay
         let mut f = Fixture::new();
         let registry = f.root.join("claude/sessions");
         fs::create_dir_all(&registry).unwrap();
-        fs::write(f.root.join("claude/.claude.json"), r#"{"mcpServers":{"reason-network":{}}}"#).unwrap();
+        fs::write(f.root.join("claude/.claude.json"), r#"{"mcpServers":{"starling":{}}}"#).unwrap();
         f.spawn(f.command(env!("CARGO_BIN_EXE_starling")).arg("daemon"));
         let socket = f.root.join("state/network.sock");
         until("daemon", || UnixStream::connect(&socket).is_ok());

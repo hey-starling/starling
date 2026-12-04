@@ -3352,7 +3352,7 @@ mod tests {
         assert_eq!(allow, [json!("Bash(npm test:*)"), json!("mcp__starling__send_message")]);
 
         let shown = shown_rules(&["mcp__starling__send_message".into(), "Bash(starling send:*)".into()]);
-        assert_eq!(shown, "use send_message and run `reason-network send`");
+        assert_eq!(shown, "use send_message and run `starling send`");
         assert!(allow_status(&[]).starts_with('✓'));
         let status = allow_status(&["mcp__starling__list_team".into()]);
         assert!(status.starts_with("! Claude Code asks before it may use list_team"), "{status}");
