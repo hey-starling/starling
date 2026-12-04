@@ -3094,7 +3094,7 @@ mod tests {
         let items = d.attention().unwrap().items;
         let card = items.iter().find(|i| i.id == "thread:refused").unwrap();
         assert_eq!((card.status.as_str(), &card.action), ("rejected", &AttentionAction::Info));
-        assert_eq!(card.note.as_deref(), Some("收件会话当时不在 Peerly 上，没送到"));
+        assert_eq!(card.note.as_deref(), Some("收件会话当时不在 Starling 上，没送到"));
         assert!(card.interrupt);
         assert_eq!(card.reminders, [key("refused", "failed")]);
         d.attention_reminded(&card.reminders).unwrap();

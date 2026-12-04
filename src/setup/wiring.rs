@@ -307,7 +307,7 @@ mod tests {
         let gone = d.join("old/reason-network");
         let p = hook_problems("Codex", &hooks(&gone, "codex", &all), "codex");
         assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].starts_with("✗ Codex's Peerly hooks run ") && p[0].contains("old/reason-network"), "{p:?}");
+        assert!(p[0].starts_with("✗ Codex's Starling hooks run ") && p[0].contains("old/reason-network"), "{p:?}");
         // Only SessionStart left: each event it lost, with what it did.
         let p = hook_problems("Codex", &hooks(&exe, "codex", &["SessionStart"]), "codex");
         assert_eq!(p.len(), 4, "{p:?}");
@@ -321,7 +321,7 @@ mod tests {
         broken["Stop"][0]["hooks"][0]["command"] = json!(open);
         let p = hook_problems("Codex", &broken, "codex");
         assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].starts_with("✗ Codex's Peerly Stop hook can't run"), "{p:?}");
+        assert!(p[0].starts_with("✗ Codex's Starling Stop hook can't run"), "{p:?}");
         // Another agent's hooks, or a hook of the person's own, aren't ours.
         let theirs = json!({ "Stop": [{ "hooks": [{ "type": "command", "command": "/gone/other-tool stop" }] }] });
         assert_eq!(hook_problems("Codex", &theirs, "codex").len(), EVENTS.len());

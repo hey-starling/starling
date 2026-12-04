@@ -366,8 +366,9 @@ fn preexisting_codex_threads_are_discovered_queued_and_removed_without_mcp_or_ho
     let latest = text.rsplit_once("--message\n").unwrap().1;
     // Codex shows what it queues as its person's input: a thread whose hooks run is queued who sent it and what they
     // said...
-    let bubble =
-        format!("[reason-network-message {id}]: #\n\n📨 **Peerly 来信** · test/sender\n\n---\n\nbefore first MCP use");
+    let bubble = format!(
+        "[reason-network-message {id}]: #\n\n📨 **Starling 来信** · test/sender\n\n---\n\nbefore first MCP use"
+    );
     assert!(latest.starts_with(&bubble), "{latest}");
     assert!(!latest.contains("send_message") && !latest.contains("回复：执行"), "{latest}");
     // ...and its model is told how to answer as the turn that starts begins: with its tools, not from the shell.

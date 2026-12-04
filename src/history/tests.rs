@@ -481,7 +481,7 @@ fn a_teammates_message_is_relayed_and_a_reception_session_says_what_it_is() {
     assert!(text.contains("relayed (a teammate's message, quoted"), "{text}");
     assert!(text.contains("reception session"), "{text}");
     // A quoted header can't pass for mail arriving now.
-    assert!(!text.contains(crate::render::MAIL_HEAD) && text.contains("Peerly 来信（转述）："), "{text}");
+    assert!(!text.contains(crate::render::MAIL_HEAD) && text.contains("Starling 来信（转述）："), "{text}");
 }
 
 /// What Codex queued into a thread as a mail bubble reads in its rollout as its person's input: it is a teammate's
@@ -505,7 +505,7 @@ fn a_codex_mail_bubble_is_relayed() {
     assert_eq!(relayed.role, Role::Relayed, "{}", r.text());
     let text = r.text();
     assert!(
-        !text.contains(crate::render::BUBBLE_HEAD) && text.contains("📨 **Peerly 来信（转述）** · bob/web"),
+        !text.contains(crate::render::BUBBLE_HEAD) && text.contains("📨 **Starling 来信（转述）** · bob/web"),
         "{text}"
     );
 }

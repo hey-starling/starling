@@ -323,7 +323,7 @@ if [ "$1" = release ] && [ "$2" = download ]; then
   prev=
   for a in "$@"; do
     if [ "$prev" = --dir ]; then dir=$a; fi
-    if [ "$prev" = --repo ]; then [ "$a" = maxgent-ai/reason ] || {{ echo "bad repo $a" >&2; exit 1; }}; fi
+    if [ "$prev" = --repo ]; then [ "$a" = hey-starling/starling ] || {{ echo "bad repo $a" >&2; exit 1; }}; fi
     prev=$a
   done
   cp "{staged}/reason-network-aarch64-apple-darwin.tar.gz" "$dir/" || exit 1
@@ -360,7 +360,7 @@ fn logged_out_gh_does_not_install_and_names_the_private_repo() {
     let curl_log = fs::read_to_string(root.join("curl.log")).unwrap_or_default();
     let _ = fs::remove_dir_all(&root);
     assert!(!out.status.success(), "{err}");
-    assert!(err.contains("private") || err.contains("gh auth login"), "{err}");
+    assert!(err.contains("couldn't download") && err.contains("github.com/hey-starling/starling"), "{err}");
     assert!(curl_log.contains("github.com"), "{curl_log}");
     assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "reason-network 1.0.0");
 }

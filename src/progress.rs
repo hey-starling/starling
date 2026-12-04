@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(
             line("delivered", Some("woken"), true, "bob"),
             "delivered, unread: bob's session was idle, and is woken now; bob's session has no tool to answer with (no \
-             shell, no Peerly tools), so it may not answer"
+             shell, no Starling tools), so it may not answer"
         );
     }
 

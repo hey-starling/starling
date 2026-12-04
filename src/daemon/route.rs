@@ -1114,7 +1114,7 @@ mod tests {
     #[tokio::test]
     async fn an_explicit_notification_pops_up_as_it_comes_and_late_routing_does_not_repeat_it() {
         let (d, _) = daemon();
-        // Peerly is open.
+        // Starling is open.
         d.banners(Some(true), &[]).unwrap();
         let mut msg = from_bob(&d, "api");
         msg.notify = true;
@@ -1598,12 +1598,12 @@ mod tests {
         );
         assert!(e.contains("reply_to") && !e.contains("no project called"), "{e}");
         let e = send(old.address.clone()).await;
-        assert!(e.starts_with(&format!("the session {} isn't on Peerly now", old.address)), "{e}");
+        assert!(e.starts_with(&format!("the session {} isn't on Starling now", old.address)), "{e}");
         assert!(e.contains("reply_to"), "{e}");
         let (state, note) = d.receive(bob.public(), from_bob(&d, "old-claude")).unwrap();
         assert_eq!(state, "refused");
         assert!(
-            note.starts_with(&format!("the session {} isn't on Peerly on {} now", old.address, d.machine)),
+            note.starts_with(&format!("the session {} isn't on Starling on {} now", old.address, d.machine)),
             "{note}"
         );
     }
@@ -2628,7 +2628,7 @@ mod tests {
             // well (which asks for nothing).
             let stop = d.hook(hook(agent, sid, "stop", "/work/web")).await.unwrap();
             let text = stop.text.unwrap();
-            assert!(text.contains("Peerly 待回复："), "{text}");
+            assert!(text.contains("Starling 待回复："), "{text}");
             for m in [&ask, &answer] {
                 assert!(text.contains(&format!("{} from bob/web-codex (\"about the token format\")", m.id)), "{text}");
             }
@@ -2824,7 +2824,7 @@ mod tests {
                     assert!(!d.inner.lock().unwrap().store.reply_from_sender(&request.id).unwrap());
                     read_mail(&d, agent, "s1", "/work/api", std::slice::from_ref(&request.id)).await;
                     let text = d.hook(hook(agent, "s1", "stop", "/work/api")).await.unwrap().text.unwrap();
-                    assert!(text.contains(&format!("Peerly 待回复：{}", request.id)), "{text}");
+                    assert!(text.contains(&format!("Starling 待回复：{}", request.id)), "{text}");
                     assert_eq!(d.hook(hook(agent, "s1", "stop", "/work/api")).await.unwrap().text, None);
                 }
             }
@@ -2855,7 +2855,7 @@ mod tests {
             d.inner.lock().unwrap().store.set_no_reply(std::slice::from_ref(&no_reply.id), true).unwrap();
             let stop = d.hook(hook(agent, "s1", "stop", "/work/api")).await.unwrap();
             let text = stop.text.unwrap();
-            assert!(text.contains(&format!("Peerly 待回复：{}", request.id)), "{text}");
+            assert!(text.contains(&format!("Starling 待回复：{}", request.id)), "{text}");
             assert!(!text.contains(&no_reply.id), "{text}");
             assert!(!text.contains(&format!("{} from bob/web-codex (", fyi.id)), "{text}");
             d.handle(10, Request::Delivered { key: key.clone(), ids: stop.ids, via: Some("hook".into()) })
@@ -2909,7 +2909,7 @@ mod tests {
         // Let in (its user approved it): the next end of a turn with it unanswered brings it up, once.
         status("seen_by_model", "seen_in_transcript", now + 2);
         let text = stop().await.unwrap().text.unwrap_or_default();
-        assert!(text.contains(&format!("Peerly 待回复：{}", ask.id)), "{text}");
+        assert!(text.contains(&format!("Starling 待回复：{}", ask.id)), "{text}");
         assert_eq!(stop().await.unwrap().text, None);
     }
 
@@ -2936,7 +2936,7 @@ mod tests {
         let name = d.register(Some(7), claude, GitInfo::default()).unwrap().name;
         let (state, note, method) = fyi(&d, &name);
         assert_eq!(state, "queued");
-        assert_eq!(note, format!("{held}it only sees it when it checks its inbox (it has no Peerly hooks)"));
+        assert_eq!(note, format!("{held}it only sees it when it checks its inbox (it has no Starling hooks)"));
         assert_eq!(method.as_deref(), Some("pull"));
         // Once its own hooks have called, they hand it over at its next pause.
         d.hook(hook(agent::CLAUDE_CODE, "s1", "stop", "/work/web")).await.unwrap();

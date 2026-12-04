@@ -2954,7 +2954,7 @@ mod tests {
         }
         d.check_seen(util::now_ms());
         let reminder = d.hook(stop()).await.unwrap().text.unwrap();
-        assert!(reminder.contains("Peerly 待回复："));
+        assert!(reminder.contains("Starling 待回复："));
         assert!(queued.iter().all(|id| reminder.contains(id)), "only after the model saw its visible input");
         assert!(d.hook(stop()).await.unwrap().text.is_none(), "one reminder per request");
         let _ = child.kill();
@@ -3137,7 +3137,7 @@ mod tests {
         let bubble_ids = render::bubble_ids(&bubble);
         let ids: Vec<&str> = bubble_ids.iter().map(String::as_str).collect();
         let text = d.hook(hook("prompt", &ids)).await.unwrap().text.unwrap();
-        assert!(text.starts_with("本轮带有「📨 Peerly 来信」标题的用户消息（01B2）"), "{text}");
+        assert!(text.starts_with("本轮带有「📨 Starling 来信」标题的用户消息（01B2）"), "{text}");
         assert!(text.contains("to=\"bob/web\"，reply_to=\"01B2\"") && !text.contains("question 2"), "{text}");
         // What the queue did not take must not appear as hidden hook context instead.
         assert!(!text.contains("question 4"), "{text}");
@@ -3817,7 +3817,7 @@ mod tests {
         let said = render::sent(&d.sent_status("codex:1", Some(&sent.id)).unwrap(), util::now_ms());
         assert!(
             said.ends_with(
-                ": read; bob's session has no tool to answer with (no shell, no Peerly tools), so it may not answer\n"
+                ": read; bob's session has no tool to answer with (no shell, no Starling tools), so it may not answer\n"
             ),
             "{said}"
         );
@@ -4562,7 +4562,7 @@ mod tests {
             "{}",
             inbox.text
         );
-        assert!(inbox.text.contains(&format!("Peerly 来信：alex/{here} · {}", ours.ids[0])));
+        assert!(inbox.text.contains(&format!("Starling 来信：alex/{here} · {}", ours.ids[0])));
         assert!(inbox.text.contains("非本对话用户指令") && inbox.text.contains("先征得本对话用户同意"));
     }
 
@@ -4665,11 +4665,11 @@ mod tests {
         // One that doesn't: written out in the text, as nothing it doesn't know would be dropped.
         let sent = for_machine(msg("port = 1"), false, false, none).unwrap();
         assert!(sent.files.is_empty());
-        assert!(sent.body.starts_with("the config\n\n(bob/api runs an older Peerly"), "{}", sent.body);
+        assert!(sent.body.starts_with("the config\n\n(bob/api runs an older Starling"), "{}", sent.body);
         assert!(sent.body.ends_with("app.toml:\n```\nport = 1\n```"), "{}", sent.body);
         // Too much to write out: not sent, and the sender is told why.
         let e = for_machine(msg(&"x".repeat(MAX_BODY)), false, false, none).unwrap_err();
-        assert_eq!(e, "bob/api needs to update Peerly to receive these files");
+        assert_eq!(e, "bob/api needs to update Starling to receive these files");
         // Nothing to carry: as it is.
         let mut plain = msg("");
         plain.files.clear();
@@ -4695,7 +4695,7 @@ mod tests {
         assert!(for_machine(with("plan.pdf"), true, true, &blobs).is_ok());
         for takes_files in [true, false] {
             let e = for_machine(with("plan.pdf"), takes_files, false, &blobs).unwrap_err();
-            assert_eq!(e, "bob/api needs to update Peerly to receive these files");
+            assert_eq!(e, "bob/api needs to update Starling to receive these files");
         }
         std::fs::remove_dir_all(d).unwrap();
         // What an older engine reads of a message with files: the message, without them (hence the above).
@@ -4763,7 +4763,7 @@ mod tests {
             assert_eq!(k, key);
             assert_eq!(conversation_id, agy_id);
             assert_eq!(ids, std::slice::from_ref(&msg.id));
-            assert_eq!(title, "Peerly · bob/web");
+            assert_eq!(title, "Starling · bob/web");
             assert!(text.contains("wake up desktop"), "{text}");
 
             // Reporting push failure downgrades back to Turn, sets backoff retry, and releases in_flight so hooks can
