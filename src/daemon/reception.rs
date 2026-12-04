@@ -1677,7 +1677,7 @@ mod scenarios {
             }
         }
         let prompt = given(&runs, 0);
-        assert!(prompt.starts_with("Peerly started this session in the project api"), "{prompt}");
+        assert!(prompt.starts_with("Starling started this session in the project api"), "{prompt}");
         assert!(prompt.contains("fixed the token expiry") && prompt.contains(&msg.body), "{prompt}");
         // Its refs whole, and it is told to keep them so in its answer.
         assert!(prompt.contains(cite) && prompt.contains("copy it whole, never shortened"), "{prompt}");
@@ -2132,8 +2132,8 @@ mod scenarios {
             assert!(letter.starts_with(&format!("{}bob\n", render::BUBBLE_HEAD)), "{shown}");
             assert!(!letter.contains(&first.id), "{shown}");
             assert!(shown.contains(&first.body) && shown.contains(render::RECEPTION_TAG), "{shown}");
-            assert!(!shown.contains("Peerly started") && !shown.contains("history_search"), "{shown}");
-            assert!(told.starts_with("Peerly started this session in the project api"), "{told}");
+            assert!(!shown.contains("Starling started") && !shown.contains("history_search"), "{shown}");
+            assert!(told.starts_with("Starling started this session in the project api"), "{told}");
             assert!(
                 told.contains(&first.id) && told.contains("reply_to") && !told.contains(render::BUBBLE_HEAD),
                 "{told}"
@@ -2154,7 +2154,7 @@ mod scenarios {
                     ("--session-id", vec!["-p".into(), "--resume".into(), id])
                 );
                 let told = read(&runs, "told1");
-                assert!(told.starts_with("Peerly resumed this session") && told.contains("history_search"));
+                assert!(told.starts_with("Starling resumed this session") && told.contains("history_search"));
                 assert!(!given(&runs, 1).contains("isn't watching"), "{told}");
                 // What it may answer, as when it started: told its model alone, and, Claude Code keeping what it was
                 // told when it started, under the message too.
@@ -2166,7 +2166,7 @@ mod scenarios {
                 let letter = render::past_hidden_ids(&shown);
                 assert!(letter.starts_with(&format!("{}bob\n", render::BUBBLE_HEAD)), "{shown}");
                 assert!(render::bubble_ids(&shown).is_empty(), "{shown}");
-                assert!(shown.contains(&next.body) && !shown.contains("Peerly resumed"), "{shown}");
+                assert!(shown.contains(&next.body) && !shown.contains("Starling resumed"), "{shown}");
             } else {
                 // A Codex thread is resumed as any offline one is: what comes is queued into it, its history (what it
                 // was told as it started among it) kept, and told with it what it may answer.
@@ -2634,7 +2634,7 @@ mod scenarios {
         let key = claude_key(&runs, 0).await;
         let prompt = given(&runs, 0);
         assert!(
-            prompt.starts_with("Peerly started this session") && prompt.find(&first.body) < prompt.find(&also.body)
+            prompt.starts_with("Starling started this session") && prompt.find(&first.body) < prompt.find(&also.body)
         );
         let rec = reception(&d, &first.id);
         assert_eq!((rec.kind, rec.session_key.as_deref()), (ReceptionKind::Person, Some(key.as_str())));

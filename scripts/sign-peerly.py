@@ -2,11 +2,13 @@
 """Sign and notarize a prebuilt Peerly app in Reason's macOS CI.
 
 Required environment: PEERLY_MACOS_CSC_LINK, PEERLY_MACOS_P12_PASSWORD,
-PEERLY_APPLE_TEAM_ID, APPLE_API_KEY (raw .p8 PEM), APPLE_API_KEY_ID, and
-APPLE_API_ISSUER. CSC_LINK accepts base64 or a local .p12/.pfx path/file URL;
-remote certificate downloads are deliberately unsupported. The input app is
-read-only. No supplied executable or script runs, and no tool output is printed.
-The five output files retain Reason's existing signing metadata contract.
+PEERLY_APPLE_TEAM_ID, plus either App Store Connect API credentials
+(APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER) or Apple ID notarization
+credentials (PEERLY_APPLE_ID, PEERLY_APPLE_PASSWORD). CSC_LINK accepts base64
+or a local .p12/.pfx path/file URL; remote certificate downloads are
+deliberately unsupported. The input app is read-only. No supplied executable or
+script runs, and no tool output is printed. The five output files retain
+Reason's existing signing metadata contract.
 """
 
 import argparse
@@ -34,10 +36,12 @@ import uuid
 APP_ID = "com.maxgent.peerly"
 ENGINE_ID = APP_ID + ".engine"
 TARGETS = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
-SECRET_NAMES = (
-    "PEERLY_MACOS_CSC_LINK", "PEERLY_MACOS_P12_PASSWORD",
-    "PEERLY_APPLE_TEAM_ID", "APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER",
+SIGN_SECRET_NAMES = (
+    "PEERLY_MACOS_CSC_LINK", "PEERLY_MACOS_P12_PASSWORD", "PEERLY_APPLE_TEAM_ID",
 )
+API_KEY_SECRET_NAMES = ("APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER")
+APPLE_ID_SECRET_NAMES = ("PEERLY_APPLE_ID", "PEERLY_APPLE_PASSWORD")
+SECRET_NAMES = SIGN_SECRET_NAMES + API_KEY_SECRET_NAMES + APPLE_ID_SECRET_NAMES
 APP_FILES = {"Contents/Info.plist", "Contents/MacOS/Peerly", "Contents/Resources/reason-network"}
 # Optional, so apps built before Reason added it still sign; when present, Info.plist names it in CFBundleIconFile.
 APP_ICON = "Contents/Resources/Peerly.icns"
@@ -124,30 +128,48 @@ def certificate_bytes(value):
 
 
 def credentials(env):
-    for name in SECRET_NAMES:
+    for name in SIGN_SECRET_NAMES:
         if not env.get(name, "").strip():
             raise ReleaseError(f"missing required environment variable: {name}")
-    team = env["PEERLY_APPLE_TEAM_ID"]
-    key_id = env["APPLE_API_KEY_ID"]
+    team = env["PEERLY_APPLE_TEAM_ID"].strip()
     if not re.fullmatch(r"[A-Z0-9]{10}", team):
         raise ReleaseError("PEERLY_APPLE_TEAM_ID must contain 10 uppercase letters or digits")
-    if not re.fullmatch(r"[A-Z0-9]{10}", key_id):
-        raise ReleaseError("APPLE_API_KEY_ID must contain 10 uppercase letters or digits")
-    try:
-        uuid.UUID(env["APPLE_API_ISSUER"])
-    except ValueError:
-        raise ReleaseError("APPLE_API_ISSUER must be a UUID") from None
     p12 = certificate_bytes(env["PEERLY_MACOS_CSC_LINK"])
-    pem = env["APPLE_API_KEY"].strip() + "\n"
-    match = re.fullmatch(r"-{5}BEGIN[ ]PRIVATE KEY-{5}\s+([A-Za-z0-9+/=\s]+)"
-                         r"-{5}END[ ]PRIVATE KEY-{5}\n", pem)
-    try:
-        der = base64.b64decode("".join(match[1].split()), validate=True) if match else b""
-    except ValueError:
-        der = b""
-    if not der.startswith(b"\x30"):
-        raise ReleaseError("APPLE_API_KEY must be raw PKCS#8 PEM")
-    return p12, pem, team, key_id
+
+    has_api_key = any(env.get(name, "").strip() for name in API_KEY_SECRET_NAMES)
+    has_apple_id = any(env.get(name, "").strip() for name in APPLE_ID_SECRET_NAMES)
+    if has_api_key:
+        for name in API_KEY_SECRET_NAMES:
+            if not env.get(name, "").strip():
+                raise ReleaseError(f"missing required environment variable: {name}")
+        key_id = env["APPLE_API_KEY_ID"].strip()
+        if not re.fullmatch(r"[A-Z0-9]{10}", key_id):
+            raise ReleaseError("APPLE_API_KEY_ID must contain 10 uppercase letters or digits")
+        try:
+            uuid.UUID(env["APPLE_API_ISSUER"].strip())
+        except ValueError:
+            raise ReleaseError("APPLE_API_ISSUER must be a UUID") from None
+        pem = env["APPLE_API_KEY"].strip() + "\n"
+        match = re.fullmatch(r"-{5}BEGIN[ ]PRIVATE KEY-{5}\s+([A-Za-z0-9+/=\s]+)"
+                             r"-{5}END[ ]PRIVATE KEY-{5}\n", pem)
+        try:
+            der = base64.b64decode("".join(match[1].split()), validate=True) if match else b""
+        except ValueError:
+            der = b""
+        if not der.startswith(b"\x30"):
+            raise ReleaseError("APPLE_API_KEY must be raw PKCS#8 PEM")
+        notary = ("api_key", pem, key_id, env["APPLE_API_ISSUER"].strip())
+    elif has_apple_id:
+        for name in APPLE_ID_SECRET_NAMES:
+            if not env.get(name, "").strip():
+                raise ReleaseError(f"missing required environment variable: {name}")
+        apple_id = env["PEERLY_APPLE_ID"].strip()
+        if "@" not in apple_id or any(ch.isspace() for ch in apple_id):
+            raise ReleaseError("PEERLY_APPLE_ID must be an Apple ID email address")
+        notary = ("apple_id", apple_id, env["PEERLY_APPLE_PASSWORD"].strip())
+    else:
+        raise ReleaseError("missing required notarization credentials: set APPLE_API_KEY/APPLE_API_KEY_ID/APPLE_API_ISSUER or PEERLY_APPLE_ID/PEERLY_APPLE_PASSWORD")
+    return p12, notary, team
 
 
 def write_private(path, data):
@@ -257,13 +279,13 @@ def release(args, env):
                     output / zip_name, output / (zip_name + ".sha256")]
     if any(path.exists() or path.is_symlink() for path in destinations):
         raise ReleaseError("release output already exists; use an empty output directory")
-    p12_data, pem, team, key_id = credentials(env)
+    p12_data, notary, team = credentials(env)
 
     with tempfile.TemporaryDirectory(prefix="peerly-sign-") as directory:
         temporary = Path(directory)
         temporary.chmod(0o700)
         p12 = temporary / "identity.p12"
-        key = temporary / f"AuthKey_{key_id}.p8"
+        key = temporary / f"AuthKey_{notary[2]}.p8" if notary[0] == "api_key" else None
         keychain = temporary / "signing.keychain-db"
         staging = temporary / "dist"
         staging.mkdir()
@@ -273,7 +295,8 @@ def release(args, env):
         entitlements = temporary / "entitlements.plist"
         entitlements.write_bytes(plistlib.dumps({"com.apple.security.automation.apple-events": True}))
         write_private(p12, p12_data)
-        write_private(key, pem.encode())
+        if notary[0] == "api_key":
+            write_private(key, notary[1].encode())
         password = secrets.token_urlsafe(32)
         # The full certificate chain is resolved through the search list even
         # with codesign --keychain. Save it before create-keychain can change it.
@@ -308,8 +331,12 @@ def release(args, env):
                 raise ReleaseError("hdiutil did not produce the DMG")
             run("sign DMG", [*sign, "--timestamp", "--identifier", APP_ID + ".dmg", str(dmg)])
             run("verify DMG", ["/usr/bin/codesign", "--verify", "--strict", "-R", requirement(APP_ID + ".dmg", team), str(dmg)])
-            reply = run("submit notarization", ["/usr/bin/xcrun", "notarytool", "submit", str(dmg), "--key", str(key),
-                        "--key-id", key_id, "--issuer", env["APPLE_API_ISSUER"], "--wait", "--output-format", "json"])
+            if notary[0] == "api_key":
+                notary_args = ["--key", str(key), "--key-id", notary[2], "--issuer", notary[3]]
+            else:
+                notary_args = ["--apple-id", notary[1], "--team-id", team, "--password", notary[2]]
+            reply = run("submit notarization", ["/usr/bin/xcrun", "notarytool", "submit", str(dmg), *notary_args,
+                        "--wait", "--output-format", "json"])
             try:
                 notarization = json.loads(reply)
             except (ValueError, TypeError):

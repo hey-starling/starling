@@ -1114,7 +1114,7 @@ mod tests {
         std::fs::write(home.join("Library/Keychains/login.txt"), "keychain").unwrap();
         let in_state = Confine::new(&home.join("src"), &home, &home.join("src/api/docs")).unwrap();
         let e = read_within(&["api/docs/plan.md".into()], &home.join("src"), &in_state).unwrap_err().to_string();
-        assert!(e.contains("Peerly's own state"), "{e}");
+        assert!(e.contains("Starling's own state"), "{e}");
         std::os::unix::fs::symlink(home.join("Library"), repo.join("lib")).unwrap();
         let e = read_within(&["lib/Keychains/login.txt".into()], &repo, &confine).unwrap_err().to_string();
         assert!(e.contains("outside this session's folder"), "{e}");
@@ -1290,7 +1290,7 @@ mod tests {
     fn inlined_files_keep_their_fences_and_fit_or_dont() {
         let files = vec![file("a.md", "```rust\nfn x() {}\n```\n"), file("b.txt", "plain")];
         let out = inline("see these", &files, "bob/api", 64 * 1024).unwrap();
-        assert!(out.starts_with("see these\n\n(bob/api runs an older Peerly"), "{out}");
+        assert!(out.starts_with("see these\n\n(bob/api runs an older Starling"), "{out}");
         assert!(out.contains("a.md:\n````\n```rust\nfn x() {}\n```\n````"), "{out}");
         assert!(out.ends_with("b.txt:\n```\nplain\n```"), "{out}");
         assert_eq!(inline("x", &[file("a", &"y".repeat(100))], "bob/api", 100), None);

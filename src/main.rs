@@ -118,7 +118,7 @@ fn windows_installer_command(gh_display: &str, tag: &str) -> String {
     let q = gh_display.replace('\'', "''");
     let tag = tag.replace('\'', "''");
     format!(
-        "$s = (& '{q}' release download '{tag}' --repo {REPO} --pattern install.ps1 --output - | Out-String -Width 4096); if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; & ([scriptblock]::Create($s))"
+        "$s = (& '{q}' release download '{tag}' --repo {REPO} --pattern install.ps1 --output - 2>$null | Out-String -Width 4096); if ($LASTEXITCODE -ne 0 -or -not $s) {{ $s = (Invoke-WebRequest -UseBasicParsing 'https://github.com/{REPO}/releases/download/{tag}/install.ps1').Content }}; & ([scriptblock]::Create($s))"
     )
 }
 
@@ -146,7 +146,7 @@ pub fn installer(dir: &std::path::Path, tag: &str) -> std::process::Command {
         let (q, t) = (quote(&gh.display().to_string()), quote(tag));
         cmd = std::process::Command::new("sh");
         cmd.arg("-c").arg(format!(
-            "s=\"$({q} release download {t} --repo {REPO} --pattern install.sh --output -)\" && printf '%s\\n' \"$s\" | sh"
+            "if s=\"$({q} release download {t} --repo {REPO} --pattern install.sh --output - 2>/dev/null)\"; then :; else s=\"$(curl -fsSL https://github.com/{REPO}/releases/download/{tag}/install.sh)\"; fi && printf '%s\\n' \"$s\" | sh"
         ));
     }
     cmd.env("REASON_NETWORK_BIN_DIR", dir)
@@ -1407,14 +1407,14 @@ mod tests {
             udp: None,
         };
         let l = LinkInfo { team: "vibes".into(), url: join_url("rn1-AAAA"), ticket: "rn1-AAAA".into() };
-        assert!(team_value(&t, &l, None).unwrap_err().to_string().contains("restart the Peerly daemon"));
+        assert!(team_value(&t, &l, None).unwrap_err().to_string().contains("restart the Starling daemon"));
         t.id = "00112233445566778899aabbccddeeff".into();
         let v = team_value(&t, &l, Some(vec!["Claude Code"])).unwrap();
         assert_eq!(
             (v["team_id"].as_str(), v["team_name"].as_str()),
             (Some("00112233445566778899aabbccddeeff"), Some("vibes"))
         );
-        assert_eq!(v["invite_line"], "Join Peerly: https://relay.maxgent.cc/join/#rn1-AAAA");
+        assert_eq!(v["invite_line"], "Join Starling: https://relay.maxgent.cc/join/#rn1-AAAA");
         assert_eq!(
             (v["members"][0]["verified"].as_bool(), v["members"][0]["has_proof"].as_bool()),
             (Some(true), Some(true))
@@ -1563,7 +1563,11 @@ mod tests {
             "{quoted}"
         );
         assert!(quoted.contains("| Out-String -Width 4096"), "{quoted}");
-        assert!(quoted.contains("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"), "{quoted}");
+        assert!(
+            quoted.contains("if ($LASTEXITCODE -ne 0 -or -not $s)")
+                && quoted.contains("https://github.com/hey-starling/starling/releases/download/v1.0.12/install.ps1"),
+            "{quoted}"
+        );
         assert!(quoted.contains("[scriptblock]::Create($s)"), "{quoted}");
         assert_eq!(
             upgrade_unavailable("gh is not installed"),

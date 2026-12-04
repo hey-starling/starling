@@ -2431,7 +2431,7 @@ mod tests {
         d.check_seen(now + RETRY_MS[0]);
         let again = text();
         assert!(!again.contains("<reason-message") && !again.contains(body), "{again}");
-        assert!(again.starts_with(&format!("Peerly 重试：{} from bob/web", msg.id)), "{again}");
+        assert!(again.starts_with(&format!("Starling 重试：{} from bob/web", msg.id)), "{again}");
         assert!(
             again.contains("上轮失败（unknown: API Error: 529 Overloaded）") && again.contains("正文已在上文，不重复"),
             "{again}"
@@ -2649,7 +2649,7 @@ mod tests {
         let text = ended(agent::CLAUDE_CODE, "s1").await.unwrap().text.unwrap_or_default();
         assert!(!text.contains(&msg.id), "{text}");
         let text = ended("codex", "t2").await.unwrap().text.unwrap_or_default();
-        assert!(text.contains(&format!("Peerly 待回复：{}", msg.id)), "{text}");
+        assert!(text.contains(&format!("Starling 待回复：{}", msg.id)), "{text}");
         assert_eq!(ended("codex", "t2").await.unwrap().text, None);
         std::fs::remove_dir_all(other_path.parent().unwrap()).unwrap();
 

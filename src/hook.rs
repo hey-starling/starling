@@ -764,11 +764,11 @@ mod tests {
                     .into(),
             ..Default::default()
         };
-        assert_eq!(super::receipt_text(&r), format!("Peerly：{}", r.text));
+        assert_eq!(super::receipt_text(&r), format!("Starling：{}", r.text));
         r.text = "✅ 已发出：alice / api / 等待分配。上方“已阻止 / blocked”只表示未交给 AI。".into();
         assert_eq!(super::receipt_text(&r), r.text);
         r.duplicate = true;
-        assert_eq!(super::receipt_text(&r), format!("Peerly：{}", r.text));
+        assert_eq!(super::receipt_text(&r), format!("Starling：{}", r.text));
     }
 
     /// A prompt sent from the hook is kept from the model, the receipt the reason Claude Code and Codex show.

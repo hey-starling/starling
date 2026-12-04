@@ -82,7 +82,7 @@
       if ($version -eq 'latest') { $base = "https://github.com/$repo/releases/latest/download" }
       else { $base = "https://github.com/$repo/releases/download/$version" }
       try { Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $zip } catch {
-        die "couldn't download $repo (it is private). Run 'gh auth login', or set REASON_NETWORK_ARCHIVE to an archive you downloaded."
+        die "couldn't download $base/$asset. Check your network, or set REASON_NETWORK_ARCHIVE to an archive you downloaded."
       }
       try { Invoke-WebRequest -UseBasicParsing "$base/$($asset).sha256" -OutFile "$zip.sha256" } catch { die 'checksum download failed; not installing' }
     }

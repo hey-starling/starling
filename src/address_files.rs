@@ -1317,7 +1317,7 @@ mod tests {
             ]
         );
         assert_eq!(files["chunlin-maxgent"].entry.handle, "chunlin-maxgent");
-        assert!(files["chunlin-maxgent"].line.starts_with("Peerly 地址 chunlin@laptop/maxgent："));
+        assert!(files["chunlin-maxgent"].line.starts_with("Starling 地址 chunlin@laptop/maxgent："));
         assert!(files.values().all(|f| f.line.ends_with('\n') && f.line.matches('\n').count() == 1));
     }
 
@@ -1477,7 +1477,7 @@ mod tests {
         std::fs::write(rn.join(RGIGNORE_FILE), "my-sensitive-files/**\n").unwrap();
         let s = sync(&manifest, std::slice::from_ref(&proj), &[], None, &picks, &none);
         assert_eq!(read(RGIGNORE_FILE), "my-sensitive-files/**\n");
-        assert!(s.problems.iter().any(|p| p.contains(".rgignore isn't Peerly's")), "{s:?}");
+        assert!(s.problems.iter().any(|p| p.contains(".rgignore isn't Starling's")), "{s:?}");
         // Claude's desktop app's folder: ours, then someone puts a `.rgignore` of their own in it.
         sync(&manifest, std::slice::from_ref(&proj), std::slice::from_ref(&proj), None, &picks, &none);
         let rnc = proj.join(DESKTOP_DIRS[0]);
