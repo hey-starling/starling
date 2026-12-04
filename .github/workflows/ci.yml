@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release-scripts:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: node --test tests/feishu_gui.test.cjs tests/grok_projects_gui.test.cjs tests/host_agents_gui.test.cjs tests/i18n_gui.test.cjs tests/peerly_projects_gui.test.cjs tests/room_projects_gui.test.cjs
+      # All external signing, keychain, notarization and publication calls are mocked.
+      - run: python3 -B scripts/test-package-macos-app.py
+      - run: python3 -B scripts/test-sign-peerly.py
+      - run: python3 -B scripts/test-release-control.py
+
+  test:
+    name: ${{ matrix.os == 'macos-15' && 'lint' || 'test' }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: macos-15
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      # Nothing here reads debug info (a panic still names its file and line), and writing and linking it slows every
+      # build, Windows' most of all.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - if: runner.os == 'macOS'
+        run: python3 -B scripts/test-peerly-message-links.py
+      # Clippy compiles the macOS-only code on every pull request. Full macOS tests gate the release in release.yml.
+      # Every test in tests/ is unix-only, so on Windows --bins runs the unit tests alone, without building the binary
+      # and the empty test executables beside them. Drop it once one of them runs on Windows.
+      - if: runner.os != 'macOS'
+        run: cargo test --locked ${{ runner.os == 'Windows' && '--bins' || '' }}

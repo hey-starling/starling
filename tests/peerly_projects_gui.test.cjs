@@ -1,0 +1,791 @@
+// Exercise the browser's save pipeline with controllable daemon replies.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+
+const sourcePath =
+  process.env.PROJECTS_JS ||
+  path.join(__dirname, "../src/daemon/gui/projects.js");
+const source = fs.readFileSync(sourcePath, "utf8");
+function between(start, end) {
+  const offset = source.indexOf(start);
+  const limit = source.indexOf(end, offset);
+  assert.ok(offset >= 0 && limit > offset, "save pipeline source");
+  return source.slice(offset, limit);
+}
+
+function fixture() {
+  const project = {
+    path: "/workspace/reason",
+    name: "reason",
+    description: "Original",
+    folders: ["/workspace/reason"],
+    senders: ["teammate"],
+    wake: false,
+    pick: false,
+    new_session_agent: "auto",
+    revision: "loaded",
+  };
+  const requests = [];
+  const context = vm.createContext({
+    project,
+    projects: [project],
+    selectedPath: project.path,
+    drafts: new Map(),
+    agents: { auto: "自动选择", codex: "Codex", claude: "Claude Code", agy: "AGY" },
+    editableFields: ["name", "description", "folders", "agent"],
+    clone: (value) => JSON.parse(JSON.stringify(value)),
+    checkDescription() {},
+    foldersFrom: (folders) => folders,
+    readForm() {},
+    renderShell() {},
+    renderStatus() {},
+    toast() {},
+    loaded: true,
+    busy: false,
+    refreshVersion: 0,
+    document: { activeElement: null },
+    $: () => ({ contains: () => false }),
+    call(op, args) {
+      return new Promise((reply) => requests.push({ op, args, reply }));
+    },
+  });
+  const run = (script) =>
+    vm.runInContext(script, context, { filename: sourcePath });
+  run(
+    between("function projectName(", "function readForm(") +
+      between("function setBusy(", "// Another project that has this folder") +
+      "drafts.set(project.path, makeDraft(project));",
+  );
+  return { project, run, requests };
+}
+
+test("saving the description leaves the other drafts and later edits pending", async () => {
+  const { project, run, requests } = fixture();
+  run(`
+    draftFor().description = "Submitted";
+    draftFor().folders.push("/workspace/another");
+    draftFor().agent = "codex";
+  `);
+  const save = run('saveProject(["description"])');
+  const { op, args, reply } = requests[0];
+  assert.equal(op, "project_save");
+  assert.equal(args.description, "Submitted");
+  assert.equal(
+    "folders" in args,
+    false,
+    "a description save must not submit the pending folder list",
+  );
+  assert.equal("new_session_agent" in args, false);
+  assert.equal(args.revision, "loaded");
+  assert.equal(args.wake, false);
+  assert.equal(args.pick, false);
+  assert.deepEqual(Array.from(args.senders), ["teammate"]);
+
+  run(
+    'draftFor().description = "Typed while saving"; selectedPath = "/workspace/other";',
+  );
+  reply({
+    project: { ...project, description: "Submitted" },
+    revision: "saved",
+  });
+  await save;
+  const draft = run("draftFor(project.path)");
+  assert.equal(draft.base.description, "Submitted");
+  assert.equal(draft.base.revision, "saved");
+  assert.equal(draft.description, "Typed while saving");
+  assert.deepEqual(Array.from(draft.folders), [
+    "/workspace/reason",
+    "/workspace/another",
+  ]);
+  assert.equal(draft.agent, "codex");
+});
+
+test("a response without a description acknowledges clearing it", async () => {
+  const { project, run, requests } = fixture();
+  run('draftFor().description = "";');
+  const save = run('saveProject(["description"])');
+  const { description: _, ...withoutDescription } = project;
+  assert.equal(requests[0].args.description, "");
+  run('selectedPath = "/workspace/other";');
+  requests[0].reply({ project: withoutDescription, revision: "cleared" });
+  await save;
+  const draft = run("draftFor(project.path)");
+  assert.equal(draft.description, "");
+  assert.equal(draft.base.description, undefined);
+  assert.equal(run("isDirty(draftFor(project.path))"), false);
+});
+
+test("selecting agy as default project agent sends new_session_agent=agy", async () => {
+  const { project, run, requests } = fixture();
+  assert.equal(run('editable({ ...project, new_session_agent: "agy" }).agent'), "agy");
+  run('draftFor().agent = "agy";');
+  const save = run('saveProject(["agent"])');
+  assert.equal(requests[0].args.new_session_agent, "agy");
+  run('selectedPath = "/workspace/other";');
+  requests[0].reply({
+    project: { ...project, new_session_agent: "agy" },
+    new_session_agent: "agy",
+    revision: "saved-agy",
+  });
+  await save;
+  assert.equal(run("draftFor(project.path)").agent, "agy");
+});
+
+test("inline draft actions render text save/cancel buttons and settings omits unimplemented placeholder", () => {
+  const ctx = vm.createContext({
+    agents: { auto: "自动选择", codex: "Codex", claude: "Claude Code", agy: "AGY" },
+    esc: (v) => String(v ?? ""),
+    icon: () => "<svg></svg>",
+  });
+  vm.runInContext(
+    between("function iconButton(", "function folderRow(") +
+      between("function inlineActions(", "function descriptionField(") +
+      between("function receptionFields(", "function toggleReception("),
+    ctx,
+    { filename: sourcePath },
+  );
+  const actionsHtml = vm.runInContext(
+    'inlineActions("folder", "folders", "关联文件夹", "文件夹变更尚未保存")',
+    ctx,
+  );
+  assert.match(actionsHtml, /<button[^>]*id="cancel-folders"[^>]*data-cancel="folders"[^>]*>取消<\/button>/);
+  assert.match(actionsHtml, /<button[^>]*id="save-folders"[^>]*data-save="folders"[^>]*>保存<\/button>/);
+
+  const settingsHtml = vm.runInContext(
+    'receptionFields({ agent: "auto" }, true)',
+    ctx,
+  );
+  assert.doesNotMatch(settingsHtml, /默认执行|待实现/);
+});
+
+test("update control spins while checking, shows download spinner and progress bar when downloading, and restores version", () => {
+  function fakeElement(initial = {}) {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    return {
+      hidden: false,
+      title: "",
+      textContent: "",
+      dataset: {},
+      style: {},
+      ...initial,
+      classList: {
+        add(name) {
+          classes.add(name);
+        },
+        remove(name) {
+          classes.delete(name);
+        },
+        toggle(name, force) {
+          if (force) classes.add(name);
+          else classes.delete(name);
+        },
+        contains(name) {
+          return classes.has(name);
+        },
+      },
+      setAttribute(name, value) {
+        attrs.set(name, String(value));
+      },
+      getAttribute(name) {
+        return attrs.has(name) ? attrs.get(name) : null;
+      },
+      removeAttribute(name) {
+        attrs.delete(name);
+      },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      emit(type, event = {}) {
+        listeners.get(type)?.(event);
+      },
+    };
+  }
+
+  const elements = {
+    "#update-footer": fakeElement({ hidden: true }),
+    "#check-update": fakeElement({ title: "检查并安装 Peerly 更新" }),
+    "#check-update-label": fakeElement({ textContent: "检查更新" }),
+    "#update-status": fakeElement(),
+    "#update-state-copy": fakeElement({ textContent: "检查并安装 Peerly 更新" }),
+    "#update-version": fakeElement(),
+    "#settings-nav-version": fakeElement({ hidden: true }),
+    "#update-progress": fakeElement({ hidden: true, value: 0 }),
+  };
+  const windowListeners = new Map();
+  const posted = [];
+  const toasts = [];
+  const ctx = vm.createContext({
+    $: (selector) => {
+      assert.ok(selector in elements, `unexpected selector ${selector}`);
+      return elements[selector];
+    },
+    nativeBridge: {
+      postMessage(msg) {
+        posted.push(msg);
+        return Promise.resolve(true);
+      },
+    },
+    window: {
+      addEventListener(type, fn) {
+        windowListeners.set(type, fn);
+      },
+    },
+    toast(msg, err) {
+      toasts.push({ msg, err });
+    },
+    setTimeout,
+    clearTimeout,
+  });
+
+  vm.runInContext(
+    between("function initializeUpdates()", "initializeUpdates();") +
+      "\ninitializeUpdates();",
+    ctx,
+    { filename: sourcePath },
+  );
+
+  const emitStatus = (detail) =>
+    windowListeners.get("peerly-update-status")({ detail });
+
+  assert.equal(elements["#update-footer"].hidden, false);
+  assert.equal(posted[0].op, "updateStatus");
+
+  emitStatus({ version: "1.0.33", state: "idle", detail: null, progress: null });
+  assert.equal(elements["#update-version"].textContent, "v1.0.33");
+  assert.equal(elements["#settings-nav-version"].textContent, "v1.0.33");
+  assert.equal(elements["#settings-nav-version"].hidden, false);
+  assert.equal(elements["#update-progress"].hidden, true);
+
+  // Clicking check-for-updates enters checking state with spinner, no progress bar yet.
+  elements["#check-update"].emit("click");
+  assert.equal(posted[1].op, "checkForUpdates");
+  assert.equal(elements["#update-footer"].dataset.state, "checking");
+  assert.equal(elements["#check-update-label"].textContent, "检查中…");
+  assert.equal(elements["#update-state-copy"].textContent, "正在检查更新…");
+  assert.equal(elements["#check-update"].getAttribute("aria-disabled"), "true");
+  assert.equal(elements["#update-progress"].hidden, true);
+
+  // New version found with unknown size shows indeterminate progress bar.
+  emitStatus({ version: "1.0.33", state: "downloading", detail: null, progress: null });
+  assert.equal(elements["#update-footer"].dataset.state, "downloading");
+  assert.equal(elements["#check-update-label"].textContent, "下载中…");
+  assert.equal(elements["#update-progress"].hidden, false);
+  assert.equal(elements["#update-progress"].classList.contains("indeterminate"), true);
+  assert.equal(elements["#update-progress"].getAttribute("value"), null);
+  assert.equal(elements["#update-version"].textContent, "v1.0.33");
+  assert.equal(elements["#settings-nav-version"].textContent, "v1.0.33");
+
+  // Determinate progress updates progress bar value and percentage label in both Settings and sidebar.
+  emitStatus({ version: "1.0.33", state: "downloading", detail: null, progress: 42 });
+  assert.equal(elements["#update-progress"].hidden, false);
+  assert.equal(elements["#update-progress"].classList.contains("indeterminate"), false);
+  assert.equal(elements["#update-progress"].value, 42);
+  assert.equal(elements["#update-progress"].getAttribute("value"), "42");
+  assert.equal(elements["#update-version"].textContent, "42%");
+  assert.equal(elements["#settings-nav-version"].textContent, "42%");
+  assert.equal(elements["#settings-nav-version"].classList.contains("is-progress"), true);
+
+  // Installing keeps progress bar at 100% and restores the version label.
+  emitStatus({ version: "1.0.33", state: "installing", detail: null, progress: null });
+  assert.equal(elements["#update-footer"].dataset.state, "installing");
+  assert.equal(elements["#update-progress"].hidden, false);
+  assert.equal(elements["#update-progress"].value, 100);
+  assert.equal(elements["#update-progress"].getAttribute("value"), "100");
+  assert.equal(elements["#update-version"].textContent, "v1.0.33");
+  assert.equal(elements["#settings-nav-version"].textContent, "v1.0.33");
+  assert.equal(elements["#settings-nav-version"].classList.contains("is-progress"), false);
+
+  // Installed hides the progress bar.
+  emitStatus({ version: "1.0.33", state: "installed", detail: "1.0.34", progress: null });
+  assert.equal(elements["#update-progress"].hidden, true);
+  assert.equal(elements["#update-version"].textContent, "v1.0.33");
+  assert.equal(elements["#settings-nav-version"].textContent, "v1.0.33");
+
+  // HTML & CSS keep status screen-reader-only and wire checking spinner + download circle + progress bar.
+  const html = fs.readFileSync(
+    path.join(__dirname, "../src/daemon/gui/projects.html"),
+    "utf8",
+  );
+  const css = fs.readFileSync(
+    path.join(__dirname, "../src/daemon/gui/projects.css"),
+    "utf8",
+  );
+  assert.match(html, /class="sr-only"\s+id="update-status"/);
+  assert.match(html, /class="icon update-download"/);
+  assert.match(html, /<progress[\s\S]*id="update-progress"/);
+  assert.match(css, /#update-footer\[data-state="checking"\]\s+\.update-spinner/);
+  assert.match(css, /#update-footer\[data-state="downloading"\]\s+\.update-download/);
+  assert.match(css, /\.update-progress::-webkit-progress-value/);
+  assert.equal(toasts.length, 0);
+});
+
+test("initial load failure and retry-load request native reconnect in Peerly window", async () => {
+  const posted = [];
+  let bridgeShouldSucceed = true;
+  const timers = [];
+  const elements = {
+    "#project-items": { innerHTML: "" },
+    "#content": { innerHTML: "" },
+    "#grok-connection-open": { disabled: true },
+  };
+  const ctx = vm.createContext({
+    $: (sel) => elements[sel],
+    esc: (v) => String(v ?? ""),
+    URLSearchParams,
+    location: { hash: "#token=abc", pathname: "/projects" },
+    history: { replaceState() {} },
+    loaded: false,
+    pendingPane: "room",
+    autoReconnectTried: false,
+    autoReconnectTimer: undefined,
+    room: { refresh: async () => {}, enter() {}, view: () => ({ loaded: false }), hasTeam: () => false },
+    grokProjects: { refresh: async () => {} },
+    refreshProjects: async () => {},
+    refreshHostAgents: async () => {},
+    toast() {},
+    authenticate: async () => {
+      throw Error("无法连接 Peerly，请关闭窗口后重新打开。");
+    },
+    nativeBridge: {
+      async postMessage(msg) {
+        posted.push({ op: msg.op, pane: msg.pane });
+        if (!bridgeShouldSucceed) throw Error("bridge unavailable");
+        return true;
+      },
+    },
+    setTimeout(fn, ms) {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const timer = timers.find((t) => t.id === id);
+      if (timer) timer.cleared = true;
+    },
+  });
+
+  vm.runInContext(
+    between("function renderInitialError(", "let feishuView;"),
+    ctx,
+    { filename: sourcePath },
+  );
+
+  // First initial-load failure automatically asks Peerly to reconnect once.
+  await vm.runInContext("initialize()", ctx);
+  assert.deepEqual(posted, [{ op: "reconnect", pane: "room" }]);
+  assert.match(elements["#content"].innerHTML, /正在重新连接 Peerly/);
+
+  // If reconnect doesn't reload the window within timeout, fall back to the error UI with retry button.
+  assert.equal(timers.length, 1);
+  timers[0].fn();
+  assert.match(elements["#content"].innerHTML, /data-action="retry-load"/);
+  assert.match(elements["#content"].innerHTML, /无法连接 Peerly/);
+
+  // Clicking retry-load asks nativeBridge to reconnect again rather than retrying the dead port.
+  await vm.runInContext("retryLoad()", ctx);
+  assert.deepEqual(posted, [
+    { op: "reconnect", pane: "room" },
+    { op: "reconnect", pane: "room" },
+  ]);
+
+  // If the native bridge fails, retryLoad falls back to initialize() and renders the error.
+  bridgeShouldSucceed = false;
+  await vm.runInContext("retryLoad()", ctx);
+  assert.equal(posted.length, 3);
+  assert.match(elements["#content"].innerHTML, /无法连接 Peerly/);
+});
+
+test("dragging inside non-interactive panel areas requests native window drag while controls and selectable text stay untouched", () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const posted = [];
+  let blurred = 0;
+  const addListener = (map) => (type, fn) => {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(fn);
+  };
+  const body = { nodeType: 1 };
+  const activeInput = {
+    blur() {
+      blurred += 1;
+      doc.activeElement = body;
+    },
+  };
+  const doc = {
+    body,
+    activeElement: activeInput,
+    addEventListener: addListener(docListeners),
+  };
+  const emit = (map, type, event) => {
+    for (const fn of map.get(type) || []) fn(event);
+  };
+  const makeEl = ({ matches = [], parent = null, rect = null, metrics = {} } = {}) => ({
+    nodeType: 1,
+    parentElement: parent,
+    closest(selector) {
+      const selectors = selector.split(",").map((s) => s.trim());
+      for (const token of matches) {
+        if (selectors.includes(token)) return this;
+      }
+      return parent ? parent.closest(selector) : null;
+    },
+    getBoundingClientRect: rect ? () => rect : undefined,
+    ...metrics,
+  });
+
+  const ctx = vm.createContext({
+    Math,
+    document: doc,
+    window: {
+      addEventListener: addListener(winListeners),
+    },
+    nativeBridge: {
+      postMessage(msg) {
+        posted.push({ op: msg.op });
+        return Promise.resolve(true);
+      },
+    },
+  });
+
+  const dragStart = source.indexOf("const WINDOW_DRAG_THRESHOLD = 3;");
+  if (dragStart >= 0) {
+    const dragEnd = source.indexOf("grokProjects = mountGrokProjects(", dragStart);
+    assert.ok(dragEnd > dragStart, "window drag initializer source");
+    vm.runInContext(source.slice(dragStart, dragEnd), ctx, { filename: sourcePath });
+  }
+
+  // 1. Clicking panel interior without moving does not start drag, allowing normal clicks.
+  const panel = makeEl();
+  let prevented = false;
+  emit(docListeners, "mousedown", {
+    button: 0,
+    detail: 1,
+    clientX: 100,
+    clientY: 120,
+    target: panel,
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  emit(winListeners, "mousemove", { buttons: 1, clientX: 101, clientY: 121 });
+  emit(winListeners, "mouseup", {});
+  assert.equal(posted.length, 0);
+
+  // 2. Dragging >= 3px on panel interior triggers native startDrag exactly once.
+  emit(docListeners, "mousedown", {
+    button: 0,
+    detail: 1,
+    clientX: 100,
+    clientY: 120,
+    target: panel,
+    preventDefault() {},
+  });
+  emit(winListeners, "mousemove", { buttons: 1, clientX: 104, clientY: 120 });
+  emit(winListeners, "mousemove", { buttons: 1, clientX: 120, clientY: 140 });
+  assert.deepEqual(posted, [{ op: "startDrag" }]);
+  assert.equal(prevented, true);
+  assert.equal(blurred, 1);
+
+  // 3. Interactive controls and selectable values never start a window drag.
+  for (const blocked of [
+    makeEl({ matches: ["button"] }),
+    makeEl({ matches: ["input"] }),
+    makeEl({ matches: [".folder-path"] }),
+    makeEl({ matches: ["[data-room-member]"] }),
+    makeEl({ matches: [".room-popover"] }),
+    makeEl({
+      rect: { left: 0, top: 0 },
+      metrics: { offsetWidth: 200, clientWidth: 185, scrollHeight: 500, clientHeight: 200, offsetHeight: 200, scrollWidth: 185 },
+    }),
+  ]) {
+    let blockedPrevented = false;
+    emit(docListeners, "mousedown", {
+      button: 0,
+      detail: 1,
+      clientX: 192,
+      clientY: 50,
+      target: blocked,
+      preventDefault() {
+        blockedPrevented = true;
+      },
+    });
+    assert.equal(blockedPrevented, false);
+    emit(winListeners, "mousemove", { buttons: 1, clientX: 210, clientY: 50 });
+  }
+  assert.equal(posted.length, 1);
+});
+
+test("projects.css suppresses default blue focus rings and avoids blue focus borders across all panels", () => {
+  const css = fs.readFileSync(
+    path.join(__dirname, "../src/daemon/gui/projects.css"),
+    "utf8",
+  );
+  // Global reset prevents WebKit focus rings on programmatic focus targets (e.g. h1[tabindex=-1], dialog, summary).
+  assert.match(css, /:focus,\s*:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+  // No custom blue/accent outline or focus border anywhere in the stylesheet.
+  assert.doesNotMatch(css, /outline:\s*[^;]*var\(--accent\)/);
+  assert.doesNotMatch(css, /:focus[^{]*\{[^}]*border-color:\s*var\(--accent\)/);
+  assert.doesNotMatch(css, /:focus[^{]*\{[^}]*rgba\(53,\s*103,\s*176/);
+  // Grok url/password inputs share the unified neutral focus rule with text/search/textarea/select.
+  assert.match(css, /input\[type="url"\]:focus/);
+  assert.match(css, /input\[type="password"\]:focus/);
+});
+
+test("sidebar footer consolidates into a single Settings entry with tabbed General, Local Agents, and Notifications panels", () => {
+  const html = fs.readFileSync(
+    path.join(__dirname, "../src/daemon/gui/projects.html"),
+    "utf8",
+  );
+  const footerStart = html.indexOf('<div class="sidebar-footer">');
+  const asideEnd = html.indexOf("</aside>", footerStart);
+  assert.ok(footerStart >= 0 && asideEnd > footerStart, "sidebar-footer block");
+  const footerHtml = html.slice(footerStart, asideEnd);
+
+  // Only the unified Settings entry lives in the sidebar footer.
+  assert.match(footerHtml, /id="open-settings"/);
+  assert.match(footerHtml, /id="settings-nav-version"/);
+  assert.match(footerHtml, /id="settings-nav-dot"/);
+  assert.doesNotMatch(footerHtml, /id="open-agents"/);
+  assert.doesNotMatch(footerHtml, /id="open-notifications"/);
+  assert.doesNotMatch(footerHtml, /id="toggle-language"/);
+  assert.doesNotMatch(footerHtml, /id="update-footer"/);
+
+  // Settings pane hosts the three tabs and their panels inside main.
+  assert.match(html, /id="settings-pane"/);
+  assert.match(html, /id="settings-tab-general"/);
+  assert.match(html, /id="settings-tab-agents"/);
+  assert.match(html, /id="settings-tab-notifications"/);
+  assert.match(html, /id="settings-general"/);
+  assert.match(html, /id="lang-zh"/);
+  assert.match(html, /id="lang-en"/);
+
+  // Exercise openSettings, selectSettingsTab, showPane, and hideLocalPanes behavior.
+  const makeNode = (hidden = true) => {
+    const attrs = new Map();
+    let focused = 0;
+    return {
+      hidden,
+      scrollTop: 12,
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      focus() {
+        focused += 1;
+      },
+      get focused() {
+        return focused;
+      },
+    };
+  };
+  const projectPane = makeNode(false);
+  const settingsPane = makeNode(true);
+  const settingsNav = makeNode(false);
+  const settingsGeneral = makeNode(false);
+  const agentsOverview = makeNode(true);
+  const notificationOverview = makeNode(true);
+  const notificationDetail = makeNode(true);
+  const mainEl = makeNode(false);
+  const elements = {
+    ".main": mainEl,
+    "#settings-title": makeNode(false),
+    "#settings-tab-general": makeNode(false),
+    "#settings-tab-agents": makeNode(false),
+    "#settings-tab-notifications": makeNode(false),
+    "#notifications-detail-title": makeNode(false),
+  };
+  let agentRefreshes = 0;
+  let notifRefreshes = 0;
+  let shellRenders = 0;
+  const ctx = vm.createContext({
+    $: (sel) => elements[sel] || null,
+    projectPane,
+    settingsPane,
+    settingsNav,
+    settingsGeneral,
+    agentsOverview,
+    notificationOverview,
+    notificationDetail,
+    activeSettingsTab: "general",
+    notificationViewMode: "overview",
+    grokProjects: { active: () => false, leave() {} },
+    room: { active: () => false, leave() {} },
+    readForm() {},
+    renderShell() {
+      shellRenders += 1;
+    },
+    refreshHostAgents() {
+      agentRefreshes += 1;
+    },
+    refreshNotifications() {
+      notifRefreshes += 1;
+    },
+  });
+  vm.runInContext(
+    between("function hideLocalPanes()", "function openProject("),
+    ctx,
+    { filename: sourcePath },
+  );
+
+  // Opening Settings defaults to General tab, hides projectPane, and sets aria-current.
+  ctx.openSettings("general", { focusTitle: true });
+  assert.equal(settingsPane.hidden, false);
+  assert.equal(projectPane.hidden, true);
+  assert.equal(settingsNav.getAttribute("aria-current"), "page");
+  assert.equal(settingsGeneral.hidden, false);
+  assert.equal(agentsOverview.hidden, true);
+  assert.equal(notificationOverview.hidden, true);
+  assert.equal(notificationDetail.hidden, true);
+  assert.equal(elements["#settings-tab-general"].getAttribute("aria-selected"), "true");
+  assert.equal(elements["#settings-tab-agents"].getAttribute("aria-selected"), "false");
+  assert.equal(elements["#settings-title"].focused, 1);
+  assert.equal(mainEl.scrollTop, 0);
+
+  // Switching to Local Agents tab shows agentsOverview and refreshes host agents.
+  ctx.selectSettingsTab("agents");
+  assert.equal(settingsGeneral.hidden, true);
+  assert.equal(agentsOverview.hidden, false);
+  assert.equal(elements["#settings-tab-agents"].getAttribute("aria-selected"), "true");
+  assert.equal(agentRefreshes, 1);
+
+  // Switching to Notifications tab shows overview, then drilling into Feishu detail hides overview.
+  ctx.selectSettingsTab("notifications");
+  assert.equal(agentsOverview.hidden, true);
+  assert.equal(notificationOverview.hidden, false);
+  assert.equal(notificationDetail.hidden, true);
+  assert.equal(notifRefreshes, 1);
+
+  ctx.selectSettingsTab("notifications", { detail: true, focus: true });
+  assert.equal(notificationOverview.hidden, true);
+  assert.equal(notificationDetail.hidden, false);
+  assert.equal(elements["#notifications-detail-title"].focused, 1);
+
+  // Leaving for Room/Grok hides both project and settings panes and clears aria-current.
+  ctx.hideLocalPanes();
+  assert.equal(settingsPane.hidden, true);
+  assert.equal(projectPane.hidden, true);
+  assert.equal(settingsNav.getAttribute("aria-current"), null);
+  assert.ok(shellRenders >= 1);
+});
+
+test("project execution_mode segmented control uses 3 columns, moves indicator pill, and syncs on save", async () => {
+  const css = fs.readFileSync(
+    path.join(__dirname, "../src/daemon/gui/projects.css"),
+    "utf8",
+  );
+  assert.match(
+    css,
+    /\.agent-segments\s*\{[^}]*grid-template-columns:\s*repeat\(var\(--segment-count,\s*4\),\s*minmax\(0,\s*1fr\)\)/,
+  );
+  assert.match(
+    css,
+    /\.agent-segments::before\s*\{[^}]*width:\s*calc\(\(100%\s*-\s*6px\)\s*\/\s*var\(--segment-count,\s*4\)\)/,
+  );
+  assert.match(
+    css,
+    /\.agent-segments\[data-execution-mode\]\s*\{[^}]*--segment-count:\s*3;/,
+  );
+  assert.match(
+    css,
+    /\.agent-segments\[data-execution-mode="auto"\]\s*\{[^}]*--agent-index:\s*1;/,
+  );
+  assert.match(
+    css,
+    /\.agent-segments\[data-execution-mode="review"\]\s*\{[^}]*--agent-index:\s*2;/,
+  );
+
+  // Verify saving executionMode submits execution_mode, updates form.elements.execution_mode, and flashes saved status.
+  const project = {
+    path: "/workspace/reason",
+    name: "reason",
+    description: "Original",
+    folders: ["/workspace/reason"],
+    senders: ["teammate"],
+    wake: false,
+    pick: false,
+    new_session_agent: "auto",
+    revision: "loaded",
+  };
+  const requests = [];
+  const form = {
+    elements: {
+      description: { value: "Original" },
+      agent: { value: "auto" },
+      execution_mode: { value: "inherit" },
+    },
+    querySelector: () => ({ focus() {} }),
+  };
+  const statusEl = {
+    children: [],
+    replaceChildren(...nodes) {
+      this.children = nodes;
+    },
+  };
+  const elements = {
+    "#project-form": form,
+    "#description-editor": { hidden: true, contains: () => false },
+    "#description-summary": { querySelector: () => ({ textContent: "" }) },
+    "#reception-draft": { hidden: true },
+    "#reception-status": statusEl,
+  };
+  const ctx = vm.createContext({
+    project,
+    projects: [project],
+    selectedPath: project.path,
+    drafts: new Map(),
+    agents: { auto: "自动选择", codex: "Codex", claude: "Claude Code", agy: "AGY" },
+    editableFields: ["name", "description", "folders", "agent", "executionMode"],
+    clone: (value) => JSON.parse(JSON.stringify(value)),
+    checkDescription() {},
+    foldersFrom: (folders) => folders,
+    readForm() {},
+    renderShell() {},
+    renderStatus() {},
+    updateDescriptionSummary() {},
+    toast() {},
+    loaded: true,
+    busy: false,
+    refreshVersion: 0,
+    document: {
+      activeElement: null,
+      body: {},
+      createTextNode: (text) => ({ text, remove() {} }),
+    },
+    setTimeout: () => 0,
+    $: (sel) => elements[sel] || { contains: () => false },
+    call(op, args) {
+      return new Promise((reply) => requests.push({ op, args, reply }));
+    },
+  });
+  const run = (script) => vm.runInContext(script, ctx, { filename: sourcePath });
+  run(
+    between("function projectName(", "function readForm(") +
+      between("const sectionStatus = {", "function renderStatus(") +
+      between("function setBusy(", "// Another project that has this folder") +
+      "drafts.set(project.path, makeDraft(project));",
+  );
+
+  run('draftFor().executionMode = "review";');
+  const save = run('saveProject(["agent", "executionMode"])');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].args.execution_mode, "review");
+  requests[0].reply({
+    project: { ...project, execution_mode: "review" },
+    revision: "saved-review",
+  });
+  await save;
+  assert.equal(run("draftFor(project.path).executionMode"), "review");
+  assert.equal(form.elements.execution_mode.value, "review");
+  assert.equal(statusEl.children.length, 1);
+  assert.equal(statusEl.children[0].text, "已保存");
+});

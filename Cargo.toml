@@ -1,0 +1,74 @@
+[package]
+name = "reason-network"
+# major.minor.patch, or major.minor.patch-rc.N for a release candidate (`daemon::update::newer` orders them); any other
+# suffix is no version to the updater, and every release would count as newer than it.
+version = "1.0.44"
+edition = "2024"
+description = "Reason Network: the team directory and message bus behind reason network, for coding agents across machines"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hey-starling/starling"
+publish = false
+
+[[bin]]
+name = "reason-network"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+clap = { version = "4", features = ["derive"] }
+cliclack = "0.5"
+data-encoding = "2"
+deunicode = { version = "=1.6.2", default-features = false }
+# Already in the build (through `idna`): file names in another script are compared as NFC, as HFS+ gives them back NFD.
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+futures-lite = "2"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# The walker Codex's file search (`codex-file-search`) goes by: whether its `@` reaches a folder, by its own rules.
+ignore = "0.4"
+# What a file is by how it begins: which files a message may carry (`files::kind`). No dependencies of its own.
+infer = { version = "0.22", default-features = false }
+iroh = "1.4"
+iroh-mdns-address-lookup = "0.6"
+prost = "0.14.4"
+ring = "0.17"
+qrcode = { version = "0.14", default-features = false }
+# Codex compresses older session files (`.jsonl.zst`); a decoder in Rust, no C toolchain.
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+rmcp = { version = "3.5", features = ["server", "macros", "transport-io"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+tokio = { version = "1", features = ["full"] }
+tokio-websockets = { version = "0.13.3", features = ["client", "ring", "rustls-platform-verifier", "rustls-tls12"] }
+toml = "1.1"
+toml_edit = "0.25"
+ulid = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+console = "0.16"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_RestartManager", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "0.26", default-features = false }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSResponder", "NSEvent", "NSImage", "NSImageView", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSCell", "NSRunningApplication", "NSPanel", "NSWindow", "NSScreen", "NSGraphics", "NSBox", "NSText", "NSTextField", "NSColor", "NSFont", "NSFontDescriptor", "NSAppearance", "NSAccessibility", "NSAccessibilityProtocols", "NSAttributedString", "NSAnimation", "NSAnimationContext", "NSWorkspace", "NSScrollView", "NSClipView", "NSScroller", "NSParagraphStyle", "NSBezierPath", "NSGraphicsContext", "NSTrackingArea", "NSMenu", "NSMenuItem", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSString", "NSRunLoop", "NSObjCRuntime", "NSValue", "NSArray", "NSLocale"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

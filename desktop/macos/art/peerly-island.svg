@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="170 186 660 660">
+  <defs>
+    <mask id="eyes" maskUnits="userSpaceOnUse" x="170" y="186" width="660" height="660">
+      <rect x="170" y="186" width="660" height="660" fill="white"/>
+      <g fill="black">
+        <rect x="363" y="535.2" width="28.8" height="113.8" rx="14.4"/>
+        <rect x="429.9" y="535.2" width="28.8" height="113.8" rx="14.4"/>
+        <rect x="677" y="273.2" width="22" height="53.7" rx="11"/>
+        <rect x="708.6" y="273.2" width="22" height="53.7" rx="11"/>
+      </g>
+    </mask>
+  </defs>
+  <g mask="url(#eyes)">
+    <path d="M452 452 Q470 296 628 318" fill="none" stroke="#C9CDD3" stroke-opacity="0.65" stroke-width="26" stroke-linecap="round" stroke-dasharray="0 50"/>
+    <polygon points="207.8,630 287.9,487.8 448.1,487.8 528.2,630 448.1,772.2 287.9,772.2" fill="#C9CDD3" stroke="#C9CDD3" stroke-width="39.6" stroke-linejoin="round"/>
+    <polygon points="648.4,318 686.2,250.8 761.8,250.8 799.6,318 761.8,385.1 686.2,385.1" fill="#73A7D8" stroke="#73A7D8" stroke-width="18.7" stroke-linejoin="round"/>
+  </g>
+</svg>

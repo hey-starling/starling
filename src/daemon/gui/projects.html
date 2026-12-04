@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Peerly</title>
+    <link rel="stylesheet" href="/projects.css" />
+    <link rel="stylesheet" href="/workflow-canvas.css" />
+    <script src="/i18n.js" defer></script>
+    <script src="/feishu.js" defer></script>
+    <script src="/grok.js" defer></script>
+    <script src="/room.js" defer></script>
+    <script src="/workflow-canvas.js" defer></script>
+    <script src="/board.js" defer></script>
+    <script src="/projects.js" defer></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="brand">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="18"
+          height="18"
+          aria-hidden="true"
+          viewBox="0 0 1024 1024"
+        >
+          <rect
+            x="100"
+            y="100"
+            width="824"
+            height="824"
+            rx="185"
+            fill="#F5F3EE"
+            stroke="#DAD5CA"
+            stroke-width="6"
+          />
+          <path
+            d="M452 452 Q470 296 628 318"
+            fill="none"
+            stroke="#16140F"
+            stroke-opacity="1"
+            stroke-width="26"
+            stroke-linecap="round"
+            stroke-dasharray="0 50"
+          />
+          <polygon
+            points="207.8,630.0 287.9,487.8 448.1,487.8 528.2,630.0 448.1,772.2 287.9,772.2"
+            fill="#16140F"
+            stroke="#16140F"
+            stroke-width="39.6"
+            stroke-linejoin="round"
+          />
+          <rect
+            x="363.0"
+            y="535.2"
+            width="28.8"
+            height="113.8"
+            rx="14.4"
+            fill="#F5F3EE"
+          />
+          <rect
+            x="429.9"
+            y="535.2"
+            width="28.8"
+            height="113.8"
+            rx="14.4"
+            fill="#F5F3EE"
+          />
+          <polygon
+            points="648.4,318.0 686.2,250.8 761.8,250.8 799.6,318.0 761.8,385.1 686.2,385.1"
+            fill="#3A86F0"
+            stroke="#3A86F0"
+            stroke-width="18.7"
+            stroke-linejoin="round"
+          />
+          <rect
+            x="712.8"
+            y="273.2"
+            width="13.6"
+            height="53.7"
+            rx="6.8"
+            fill="#F5F3EE"
+          />
+          <rect
+            x="681.2"
+            y="273.2"
+            width="13.6"
+            height="53.7"
+            rx="6.8"
+            fill="#F5F3EE"
+          /></svg
+        ><strong>Peerly</strong>
+      </header>
+      <div class="workspace-layout">
+        <aside class="sidebar">
+          <div class="room-sidebar-header">
+            <button
+              class="sidebar-command room-nav"
+              id="room-nav"
+              type="button"
+              aria-controls="room-content"
+              disabled
+            >
+              <span class="room-nav-main">
+                <span class="room-dot room-dot-idle" aria-hidden="true"></span>
+                <span class="room-nav-copy">
+                  <span class="room-nav-title" data-i18n-en="Room">房间</span>
+                  <span class="room-nav-sub" data-i18n-en="Loading…">正在读取…</span>
+                </span>
+              </span>
+              <svg class="icon room-nav-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            </button>
+            <button
+              class="sidebar-command room-nav board-nav"
+              id="board-nav"
+              type="button"
+              aria-controls="board-content"
+              disabled
+            >
+              <span class="room-nav-main">
+                <svg class="icon board-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M9 4v16M15 4v16" />
+                </svg>
+                <span class="room-nav-copy">
+                  <span class="room-nav-title" data-i18n-en="Boards">看板</span>
+                  <span class="room-nav-sub" id="board-nav-sub" data-i18n-en="Loading…">正在读取…</span>
+                </span>
+              </span>
+              <svg class="icon room-nav-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            </button>
+          </div>
+          <div class="project-groups" id="project-groups">
+          <div id="local-project-navigation" class="project-navigation">
+          <div class="project-heading">
+            <h2 data-i18n-en="Local Projects">本机项目</h2>
+            <div class="sidebar-actions">
+              <button
+                class="icon-button icon-command"
+                id="project-find"
+                type="button"
+                data-action="show-filter"
+                aria-label="查找项目"
+                data-i18n-aria-en="Find projects"
+                aria-controls="project-filter"
+                aria-expanded="false"
+                hidden
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m21 21-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0" />
+                </svg>
+              </button>
+              <button
+                class="icon-button icon-command"
+                type="button"
+                data-action="register"
+                aria-label="注册项目"
+                data-i18n-aria-en="Register project"
+                disabled
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="project-filter" id="project-filter" hidden>
+            <input
+              type="search"
+              id="project-query"
+              aria-label="按名称查找项目"
+              data-i18n-aria-en="Filter projects by name"
+              placeholder="按名称查找"
+              data-i18n-placeholder-en="Filter by name"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <nav class="project-list" id="project-list" aria-label="项目列表" data-i18n-aria-en="Projects">
+            <div class="project-items" id="project-items">
+              <div class="loading-line"></div>
+              <div class="loading-line"></div>
+              <div class="loading-line"></div>
+            </div>
+          </nav>
+          </div>
+          <div id="grok-project-navigation" class="project-navigation">
+            <div class="project-heading">
+              <h2 data-i18n-en="Grok Cloud">Grok 云端</h2>
+              <div class="sidebar-actions">
+                <button
+                  class="icon-button icon-command"
+                  id="grok-connection-open"
+                  type="button"
+                  data-grok-action="connection"
+                  aria-label="Grok 连接"
+                  data-i18n-aria-en="Grok Connection"
+                  disabled
+                >
+                  <svg class="icon" viewBox="0 -0.5 24 24" aria-hidden="true">
+                    <path d="M8 16H6a4 4 0 0 1-.6-8A7 7 0 0 1 19 9a3.5 3.5 0 0 1-1 7h-2M12 12v8m-3-3 3 3 3-3" />
+                  </svg>
+                </button>
+                <button
+                  class="icon-button icon-command"
+                  type="button"
+                  data-grok-action="create"
+                  aria-label="关联云端项目"
+                  data-i18n-aria-en="Link cloud project"
+                  disabled
+                >
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <nav class="project-list" id="grok-project-list" aria-label="Grok 云端项目列表" data-i18n-aria-en="Grok cloud projects"></nav>
+          </div>
+          </div>
+          <div class="sidebar-footer">
+            <button
+              class="sidebar-command"
+              id="open-settings"
+              type="button"
+              aria-controls="settings-pane"
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"
+                />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+              <span data-i18n-en="Settings">设置</span>
+              <span class="settings-nav-meta">
+                <span class="settings-nav-version" id="settings-nav-version" hidden></span>
+                <span
+                  class="sidebar-dot"
+                  id="settings-nav-dot"
+                  aria-hidden="true"
+                  hidden
+                ></span>
+              </span>
+            </button>
+          </div>
+        </aside>
+        <main class="main">
+          <div class="content" id="content"></div>
+          <section class="content room-content" id="room-content" aria-label="房间" data-i18n-aria-en="Room" hidden></section>
+          <section class="content board-content" id="board-content" aria-label="看板" data-i18n-aria-en="Boards" hidden></section>
+          <section class="content grok-content" id="grok-content" aria-label="Grok 云端项目配置" data-i18n-aria-en="Grok cloud project settings" hidden></section>
+          <section
+            class="content settings-pane"
+            id="settings-pane"
+            aria-labelledby="settings-title"
+            hidden
+          >
+            <header class="project-header settings-header">
+              <h1 id="settings-title" tabindex="-1" data-i18n-en="Settings">设置</h1>
+            </header>
+            <div
+              class="settings-tabs"
+              role="tablist"
+              aria-label="设置分类"
+              data-i18n-aria-en="Settings sections"
+            >
+              <button
+                class="settings-tab"
+                id="settings-tab-general"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="settings-general"
+                data-settings-tab="general"
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"
+                  />
+                </svg>
+                <span data-i18n-en="General">通用</span>
+              </button>
+              <button
+                class="settings-tab"
+                id="settings-tab-agents"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="agents-overview"
+                data-settings-tab="agents"
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M5 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm4 5h6m-6 3h4"
+                  />
+                </svg>
+                <span data-i18n-en="Local Agents">本机 Agent</span>
+                <span
+                  class="sidebar-dot"
+                  id="agents-nav-dot"
+                  aria-hidden="true"
+                  hidden
+                ></span>
+              </button>
+              <button
+                class="settings-tab"
+                id="settings-tab-notifications"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="notifications-overview"
+                data-settings-tab="notifications"
+              >
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M10 20a2 2 0 0 0 4 0m4-11a6 6 0 1 0-12 0c0 4-1.5 6-3 8h18c-1.5-2-3-4-3-8Z"
+                  />
+                </svg>
+                <span data-i18n-en="Notifications">通知</span>
+              </button>
+            </div>
+            <div
+              class="settings-panel"
+              id="settings-general"
+              role="tabpanel"
+              aria-labelledby="settings-tab-general"
+            >
+              <section
+                class="notification-section settings-first-section"
+                aria-labelledby="settings-language-heading"
+              >
+                <h2 id="settings-language-heading" data-i18n-en="Appearance &amp; Language">外观与语言</h2>
+                <div class="notification-list">
+                  <div class="notification-row">
+                    <div class="notification-row-copy">
+                      <h3 data-i18n-en="Language">界面语言</h3>
+                      <p class="muted" data-i18n-en="Choose the display language for Peerly.">
+                        切换 Peerly 桌面端界面显示语言。
+                      </p>
+                    </div>
+                    <div class="notification-row-actions">
+                      <div
+                        class="settings-segmented"
+                        role="group"
+                        aria-label="界面语言"
+                        data-i18n-aria-en="Interface language"
+                      >
+                        <button
+                          class="settings-segment"
+                          id="lang-zh"
+                          type="button"
+                          data-set-lang="zh"
+                          aria-pressed="true"
+                        >
+                          中文
+                        </button>
+                        <button
+                          class="settings-segment"
+                          id="lang-en"
+                          type="button"
+                          data-set-lang="en"
+                          aria-pressed="false"
+                        >
+                          English
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="notification-row">
+                    <div class="notification-row-copy">
+                      <h3 data-i18n-en="Execution Permission">执行权限</h3>
+                      <p
+                        class="muted"
+                        data-i18n-en="Controls whether external agent tasks can edit code or run routine local actions directly (auto) or ask you first (review). Read-only queries are always open; high-risk actions always ask."
+                      >
+                        控制外部任务改代码或执行本机常规操作时，是默认直接执行（自动），还是先弹窗/飞书卡片请你确认（确认）。只读查询始终放开，高危操作始终需要本人批准。
+                      </p>
+                    </div>
+                    <div class="notification-row-actions">
+                      <div
+                        class="settings-segmented"
+                        role="group"
+                        aria-label="执行权限"
+                        data-i18n-aria-en="Execution permission"
+                      >
+                        <button
+                          class="settings-segment"
+                          id="exec-mode-auto"
+                          type="button"
+                          data-set-execution-mode="auto"
+                          aria-pressed="true"
+                          data-i18n-en="Auto"
+                        >
+                          自动执行
+                        </button>
+                        <button
+                          class="settings-segment"
+                          id="exec-mode-review"
+                          type="button"
+                          data-set-execution-mode="review"
+                          aria-pressed="false"
+                          data-i18n-en="Review"
+                        >
+                          执行前确认
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <section
+                class="notification-section"
+                id="update-footer"
+                aria-labelledby="settings-update-heading"
+                hidden
+              >
+                <h2 id="settings-update-heading" data-i18n-en="Software Update">软件更新</h2>
+                <span class="sr-only" id="update-status" role="status"></span>
+                <div class="notification-list">
+                  <div class="notification-row settings-update-row">
+                    <div class="notification-row-copy">
+                      <div class="settings-update-title">
+                        <h3>Peerly</h3>
+                        <span class="update-version" id="update-version"></span>
+                      </div>
+                      <p class="muted" id="update-state-copy">
+                        检查并安装 Peerly 更新
+                      </p>
+                    </div>
+                    <div class="notification-row-actions">
+                      <button
+                        class="secondary check-update"
+                        id="check-update"
+                        type="button"
+                        title="检查并安装 Peerly 更新"
+                        aria-describedby="update-status"
+                        aria-disabled="true"
+                      >
+                        <svg class="icon update-refresh" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            d="M20 4v5h-5M4 20v-5h5M5.2 9a7.5 7.5 0 0 1 12.4-2.6L20 9M4 15l2.4 2.6A7.5 7.5 0 0 0 18.8 15"
+                          />
+                        </svg>
+                        <span class="icon update-spinner" aria-hidden="true"></span>
+                        <span class="icon update-download" aria-hidden="true">
+                          <span class="update-download-ring"></span>
+                          <svg class="update-download-arrow" viewBox="0 0 16 16">
+                            <path d="M8 3.5v8.5M4.8 8.8 8 12l3.2-3.2" />
+                          </svg>
+                        </span>
+                        <svg class="icon update-done" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="m5 12 4 4L19 6" />
+                        </svg>
+                        <span id="check-update-label">检查更新</span>
+                      </button>
+                    </div>
+                    <progress
+                      class="update-progress"
+                      id="update-progress"
+                      aria-label="更新下载进度"
+                      data-i18n-aria-en="Update download progress"
+                      max="100"
+                      hidden
+                    ></progress>
+                  </div>
+                </div>
+                <p class="notification-note small muted" data-i18n-en="Peerly checks for updates automatically in the background.">
+                  Peerly 会在后台自动检查新版本。
+                </p>
+              </section>
+            </div>
+            <div
+              class="settings-panel"
+              id="agents-overview"
+              role="tabpanel"
+              aria-labelledby="settings-tab-agents"
+              hidden
+            >
+              <div class="settings-panel-head">
+                <p class="muted" data-i18n-en="Manage coding agents connected to Peerly on this Mac; configurations are repaired automatically on launch or when joining a room.">
+                  管理这台电脑接入 Peerly 的编码工具；加入房间或启动时会自动补接配置。
+                </p>
+                <div class="agents-header-actions">
+                  <button class="secondary" id="agents-refresh" type="button" data-i18n-en="Refresh">
+                    刷新检测
+                  </button>
+                  <button class="primary" id="agents-wire-all" type="button" hidden data-i18n-en="Connect all">
+                    全部接入
+                  </button>
+                </div>
+              </div>
+              <section
+                class="notification-section"
+                aria-labelledby="agents-primary-heading"
+              >
+                <h2 id="agents-primary-heading" data-i18n-en="Primary Agents">主力 Agent</h2>
+                <div class="notification-list" id="agents-primary-list">
+                  <div class="notification-row">
+                    <div class="notification-row-copy">
+                      <p class="muted" data-i18n-en="Detecting installed coding tools…">正在检测本机已安装的编码工具…</p>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <p class="notification-note small muted" id="agents-footnote" data-i18n-en="Multiple connected agents can send and receive messages in the same project; the Default Agent setting only controls which tool opens automatically for new incoming messages.">
+                同一项目下，已接入的多个 Agent 可同时收发消息；项目设置里的「默认 Agent」仅控制来信自动新开会话时使用的工具。
+              </p>
+              <p
+                class="agents-result small"
+                id="agents-result"
+                role="status"
+                hidden
+              ></p>
+              <p
+                class="notification-error"
+                id="agents-error"
+                role="alert"
+              ></p>
+            </div>
+            <div
+              class="settings-panel"
+              id="notifications-overview"
+              role="tabpanel"
+              aria-labelledby="settings-tab-notifications"
+              hidden
+            >
+              <p class="settings-panel-summary muted" data-i18n-en="Manage Peerly notifications on this Mac.">
+                管理这台电脑的 Peerly 提醒。
+              </p>
+              <section
+                class="notification-section"
+                aria-labelledby="notification-channels"
+              >
+                <h2 id="notification-channels" data-i18n-en="Notification Channels">通知渠道</h2>
+                <div class="notification-list">
+                  <div class="notification-row">
+                    <div class="notification-row-copy">
+                      <h3 data-i18n-en="Feishu">飞书</h3>
+                      <p class="muted" data-i18n-en="Receive pending alerts in Feishu.">用飞书接收待处理提醒。</p>
+                    </div>
+                    <div class="notification-row-actions">
+                      <span
+                        class="notification-status"
+                        id="channel-feishu-status"
+                        role="status"
+                        >正在读取…</span
+                      >
+                      <button
+                        class="primary"
+                        id="channel-feishu-open"
+                        aria-label="连接飞书"
+                        type="button"
+                        disabled
+                      >
+                        连接
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <p class="notification-note small muted" data-i18n-en="When external notifications are off or fail to deliver, Peerly alerts you locally on this Mac.">
+                  外部通知未启用或发送失败时，Peerly 会在这台电脑上提醒。
+                </p>
+                <p
+                  class="notification-error"
+                  id="notification-error"
+                  role="alert"
+                ></p>
+              </section>
+            </div>
+            <div
+              class="settings-panel"
+              id="notifications-detail"
+              role="tabpanel"
+              aria-labelledby="notifications-detail-title"
+              hidden
+            >
+              <div>
+                <button
+                  class="notification-back"
+                  id="notifications-back"
+                  type="button"
+                >
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m15 6-6 6 6 6" />
+                  </svg>
+                  <span data-i18n-en="Back to Notifications">返回通知</span>
+                </button>
+              </div>
+              <header class="settings-sub-header">
+                <h2 id="notifications-detail-title" tabindex="-1" data-i18n-en="Feishu">飞书</h2>
+              </header>
+              <div class="notification-section notification-list">
+                <div class="notification-flow">
+                  <img
+                    id="notification-qr"
+                    alt="用飞书扫描此二维码"
+                    data-i18n-alt-en="Scan this QR code with Feishu"
+                    width="152"
+                    height="152"
+                    hidden
+                  />
+                  <div class="notification-flow-copy">
+                    <div class="notification-binding">
+                      <h2 data-i18n-en="Connection Status">连接状态</h2>
+                      <span
+                        class="notification-status"
+                        id="notification-binding-status"
+                      ></span>
+                    </div>
+                    <div id="notification-scan" hidden>
+                      <h2 data-i18n-en="Scan with Feishu">用飞书扫一扫</h2>
+                      <p
+                        class="notification-note small muted"
+                        id="notification-expiry"
+                      ></p>
+                    </div>
+                    <p id="notification-state" role="status">正在读取连接状态…</p>
+                    <div class="notification-actions">
+                      <button
+                        class="primary"
+                        id="notification-confirm"
+                        data-feishu-action="confirm"
+                        type="button"
+                        hidden
+                        data-i18n-en="I received the test card — enable notifications"
+                      >
+                        我已收到测试卡，启用通知
+                      </button>
+                      <button
+                        class="primary"
+                        id="notification-begin"
+                        data-feishu-action="begin"
+                        type="button"
+                        hidden
+                      >
+                        连接飞书
+                      </button>
+                      <button
+                        class="secondary"
+                        id="notification-test"
+                        data-feishu-action="test"
+                        type="button"
+                        hidden
+                      >
+                        发送测试卡
+                      </button>
+                      <button
+                        class="secondary"
+                        id="notification-cancel"
+                        data-feishu-action="cancel"
+                        type="button"
+                        hidden
+                        data-i18n-en="Cancel"
+                      >
+                        取消
+                      </button>
+                    </div>
+                    <p
+                      class="notification-note small muted"
+                      id="notification-approval"
+                      hidden
+                      data-i18n-en="Confirm in the Feishu Developer Console that the bot is enabled, the app is published, and your account is within its availability scope. Contact your admin if approval is required."
+                    >
+                      在飞书开发者后台确认机器人已启用、应用已发布，且你的账号在应用可用范围内。企业要求审批时，请联系管理员。
+                    </p>
+                  </div>
+                </div>
+                <div class="notification-row" id="notification-callback" hidden>
+                  <div class="notification-row-copy">
+                    <h2 data-i18n-en="Click-to-Open">单击跳转</h2>
+                    <p class="muted" data-i18n-en="Click a Feishu notification card to open the corresponding session on this Mac.">
+                      点击飞书通知卡片，在这台 Mac 上打开对应会话。
+                    </p>
+                  </div>
+                  <div class="notification-row-actions">
+                    <span
+                      class="notification-status"
+                      id="notification-callback-status"
+                    ></span>
+                    <button
+                      class="secondary"
+                      id="notification-callback_upgrade"
+                      data-feishu-action="callback_upgrade"
+                      type="button"
+                      hidden
+                      data-i18n-en="Enable Click-to-Open"
+                    >
+                      启用单击跳转
+                    </button>
+                    <button
+                      class="secondary"
+                      id="notification-callback_test"
+                      data-feishu-action="callback_test"
+                      type="button"
+                      hidden
+                      data-i18n-en="Send jump test card"
+                    >
+                      发送跳转测试卡
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="notification-actions notification-management">
+                <button
+                  class="danger"
+                  id="notification-disconnect"
+                  data-feishu-action="disconnect"
+                  type="button"
+                  hidden
+                  data-i18n-en="Disconnect"
+                >
+                  断开连接
+                </button>
+                <a
+                  id="notification-console"
+                  href="https://open.feishu.cn/app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  hidden
+                  data-i18n-en="Open Feishu Developer Console"
+                  >打开飞书开发者后台</a
+                >
+              </div>
+              <p
+                class="notification-error"
+                id="notification-detail-error"
+                role="alert"
+              ></p>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+    <div class="modal-shade" id="modal-shade" aria-hidden="true" hidden></div>
+    <dialog id="modal"></dialog>
+    <div class="toast" id="toast" role="status" hidden></div>
+  </body>
+</html>

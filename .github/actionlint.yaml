@@ -1,0 +1,5 @@
+self-hosted-runner:
+  labels:
+    - maxgent-eks-use1
+    - maxgent-eks-use1-checks
+    - moclaw-macos-arm64
