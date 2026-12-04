@@ -1435,9 +1435,9 @@ mod mac {
         #[test]
         fn peerly_tray_offers_room_entry_before_join_and_window_after_join() {
             assert_eq!(window_menu_entry(false, true, Lang::Zh), Some(("open_room", "加入或创建房间…")));
-            assert_eq!(window_menu_entry(true, true, Lang::Zh), Some(("open_window", "打开 Peerly")));
+            assert_eq!(window_menu_entry(true, true, Lang::Zh), Some(("open_window", "打开 Starling")));
             assert_eq!(window_menu_entry(false, true, Lang::En), Some(("open_room", "Join or create a room…")));
-            assert_eq!(window_menu_entry(true, true, Lang::En), Some(("open_window", "Open Peerly")));
+            assert_eq!(window_menu_entry(true, true, Lang::En), Some(("open_window", "Open Starling")));
             assert_eq!(window_menu_entry(false, false, Lang::Zh), None);
             assert_eq!(window_menu_entry(true, false, Lang::Zh), None);
             assert_eq!(open_window_message("open_room"), Some(serde_json::json!({"open_window": "room"})));
