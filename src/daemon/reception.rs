@@ -1677,7 +1677,7 @@ mod scenarios {
             }
         }
         let prompt = given(&runs, 0);
-        assert!(prompt.starts_with("Peerly started this session in the project api"), "{prompt}");
+        assert!(prompt.starts_with("Starling started this session in the project api"), "{prompt}");
         assert!(prompt.contains("fixed the token expiry") && prompt.contains(&msg.body), "{prompt}");
         // Its refs whole, and it is told to keep them so in its answer.
         assert!(prompt.contains(cite) && prompt.contains("copy it whole, never shortened"), "{prompt}");
@@ -2132,8 +2132,8 @@ mod scenarios {
             assert!(letter.starts_with(&format!("{}bob\n", render::BUBBLE_HEAD)), "{shown}");
             assert!(!letter.contains(&first.id), "{shown}");
             assert!(shown.contains(&first.body) && shown.contains(render::RECEPTION_TAG), "{shown}");
-            assert!(!shown.contains("Peerly started") && !shown.contains("history_search"), "{shown}");
-            assert!(told.starts_with("Peerly started this session in the project api"), "{told}");
+            assert!(!shown.contains("Starling started") && !shown.contains("history_search"), "{shown}");
+            assert!(told.starts_with("Starling started this session in the project api"), "{told}");
             assert!(
                 told.contains(&first.id) && told.contains("reply_to") && !told.contains(render::BUBBLE_HEAD),
                 "{told}"
@@ -2634,7 +2634,7 @@ mod scenarios {
         let key = claude_key(&runs, 0).await;
         let prompt = given(&runs, 0);
         assert!(
-            prompt.starts_with("Peerly started this session") && prompt.find(&first.body) < prompt.find(&also.body)
+            prompt.starts_with("Starling started this session") && prompt.find(&first.body) < prompt.find(&also.body)
         );
         let rec = reception(&d, &first.id);
         assert_eq!((rec.kind, rec.session_key.as_deref()), (ReceptionKind::Person, Some(key.as_str())));

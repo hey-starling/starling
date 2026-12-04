@@ -1407,14 +1407,14 @@ mod tests {
             udp: None,
         };
         let l = LinkInfo { team: "vibes".into(), url: join_url("rn1-AAAA"), ticket: "rn1-AAAA".into() };
-        assert!(team_value(&t, &l, None).unwrap_err().to_string().contains("restart the Peerly daemon"));
+        assert!(team_value(&t, &l, None).unwrap_err().to_string().contains("restart the Starling daemon"));
         t.id = "00112233445566778899aabbccddeeff".into();
         let v = team_value(&t, &l, Some(vec!["Claude Code"])).unwrap();
         assert_eq!(
             (v["team_id"].as_str(), v["team_name"].as_str()),
             (Some("00112233445566778899aabbccddeeff"), Some("vibes"))
         );
-        assert_eq!(v["invite_line"], "Join Peerly: https://relay.maxgent.cc/join/#rn1-AAAA");
+        assert_eq!(v["invite_line"], "Join Starling: https://relay.maxgent.cc/join/#rn1-AAAA");
         assert_eq!(
             (v["members"][0]["verified"].as_bool(), v["members"][0]["has_proof"].as_bool()),
             (Some(true), Some(true))

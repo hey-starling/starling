@@ -272,10 +272,10 @@ pub(crate) mod tests {
             good.split('.').nth(2).unwrap()
         );
         assert!(err(&mixed).contains("signature doesn't verify"));
-        assert!(err(&with(&|c| c["aud"] = json!("reason"))).contains("isn't from Peerly"));
-        assert!(err(&with(&|c| c["iss"] = json!("https://evil.example"))).contains("isn't from Peerly"));
+        assert!(err(&with(&|c| c["aud"] = json!("reason"))).contains("isn't from Starling"));
+        assert!(err(&with(&|c| c["iss"] = json!("https://evil.example"))).contains("isn't from Starling"));
         // Reason's own issuer, but not the network's.
-        assert!(err(&with(&|c| c["iss"] = json!("https://reasonmachines.com"))).contains("isn't from Peerly"));
+        assert!(err(&with(&|c| c["iss"] = json!("https://reasonmachines.com"))).contains("isn't from Starling"));
         assert!(err(&with(&|c| c["exp"] = json!(crate::util::now_ms() / 1000 - 1))).contains("expired"));
         assert!(err(&proof("user_1", "alex", &SecretKey::generate().public())).contains("for another machine"));
         for name in ["", "Alex", "alex smith", &"a".repeat(41)] {
@@ -285,7 +285,7 @@ pub(crate) mod tests {
             sign_with(signer(), json!({"alg": "RS256", "kid": "other", "typ": TYPE}), claims("user_1", "alex", &me));
         assert!(err(&unknown).contains("doesn't know"));
         let alg = sign_with(signer(), json!({"alg": "none", "kid": KID, "typ": TYPE}), claims("user_1", "alex", &me));
-        assert!(err(&alg).contains("not a Peerly sign-in proof"));
+        assert!(err(&alg).contains("not a Starling sign-in proof"));
         for damaged in ["", "a.b", "a.b.c.d", &good[..good.len() - 4]] {
             assert!(verify(damaged, &me).is_err(), "{damaged:?}");
         }
@@ -352,12 +352,12 @@ pub(crate) mod tests {
             let input = format!("{}.{}", enc(&json!({"alg": "HS256", "kid": KID, "typ": TYPE})), enc(&c));
             let tag = ring::hmac::sign(&ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret), input.as_bytes());
             let jws = format!("{input}.{}", BASE64URL_NOPAD.encode(tag.as_ref()));
-            assert!(verify(&jws, &me).unwrap_err().to_string().contains("not a Peerly sign-in proof"));
+            assert!(verify(&jws, &me).unwrap_err().to_string().contains("not a Starling sign-in proof"));
         }
         // Unsigned.
         for sig in ["", "AAAA"] {
             let jws = format!("{}.{}.{sig}", enc(&json!({"alg": "none", "kid": KID, "typ": TYPE})), enc(&c));
-            assert!(verify(&jws, &me).unwrap_err().to_string().contains("not a Peerly sign-in proof"));
+            assert!(verify(&jws, &me).unwrap_err().to_string().contains("not a Starling sign-in proof"));
         }
         // Another RSA scheme's name, over a good RS256 signature.
         let good = proof("user_1", "alex", &me);

@@ -1254,7 +1254,7 @@ exit 1"#
         let news = |title: &str, body: &str| Some((title.to_string(), body.to_string()));
         assert_eq!(
             update_news(&path, "1.0.13", 61_000, false, crate::i18n::Lang::Zh),
-            news("Peerly 已更新到 1.0.13", "从 1.0.12 升级")
+            news("Starling 已更新到 1.0.13", "从 1.0.12 升级")
         );
         assert!(!path.exists());
         assert_eq!(update_news(&path, "1.0.13", 61_000, false, crate::i18n::Lang::Zh), None, "once");
@@ -1262,17 +1262,20 @@ exit 1"#
         note("1.0.13", 1_000);
         assert_eq!(
             update_news(&path, "1.0.13", 61_000, true, crate::i18n::Lang::Zh),
-            news("Peerly 已更新到 1.0.13", "已开着的 Claude Code 会话运行 /reload-plugins 刷新 @ 列表")
+            news("Starling 已更新到 1.0.13", "已开着的 Claude Code 会话运行 /reload-plugins 刷新 @ 列表")
         );
         note("1.0.13", 1_000);
         assert_eq!(
             update_news(&path, "1.0.13", 61_000, false, crate::i18n::Lang::En),
-            news("Peerly updated to 1.0.13", "Updated from 1.0.12")
+            news("Starling updated to 1.0.13", "Updated from 1.0.12")
         );
         note("1.0.13", 1_000);
         assert_eq!(
             update_news(&path, "1.0.13", 61_000, true, crate::i18n::Lang::En),
-            news("Peerly updated to 1.0.13", "Run /reload-plugins in open Claude Code sessions to refresh the @ list")
+            news(
+                "Starling updated to 1.0.13",
+                "Run /reload-plugins in open Claude Code sessions to refresh the @ list"
+            )
         );
         note("1.0.13", 1_000);
         assert_eq!(update_news(&path, "1.0.12", 61_000, false, crate::i18n::Lang::Zh), None, "it didn't take");

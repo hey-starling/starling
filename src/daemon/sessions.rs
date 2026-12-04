@@ -1449,7 +1449,7 @@ mod tests {
         }
         let fyi = d.send("codex:other".into(), &me, "fyi", None, false, false, None, Vec::new()).await.unwrap();
         let note = &fyi.recipients[0].note;
-        assert!(note.ends_with("it only sees it when it checks its inbox (it has no Peerly hooks)"), "{note}");
+        assert!(note.ends_with("it only sees it when it checks its inbox (it has no Starling hooks)"), "{note}");
         let method = d.inner.lock().unwrap().store.record_by_id(&fyi.ids[0]).unwrap().unwrap().delivery_method;
         assert_eq!(method.as_deref(), Some("pull"));
         // Outside the registered projects, it isn't let on.

@@ -2617,7 +2617,7 @@ mod tests {
         let manifest = d.join("address-files.json");
         crate::address_files::sync(&manifest, std::slice::from_ref(&project), &[], None, &p, &BTreeMap::new());
         let line = std::fs::read_to_string(project.join(".rn/陈汉斌（chenhanbin1101）")).unwrap();
-        assert!(line.starts_with("Peerly 地址 chenhanbin1101@mbp：陈汉斌（chenhanbin1101） 的电脑 mbp"), "{line}");
+        assert!(line.starts_with("Starling 地址 chenhanbin1101@mbp：陈汉斌（chenhanbin1101） 的电脑 mbp"), "{line}");
         let ctx = Context { cwd: Some(project.clone()), manifest: Some(manifest.clone()), ..Default::default() };
         assert_eq!(
             send_of(read(".rn/陈汉斌（chenhanbin1101） 最近在忙什么", &p, &ctx)),
