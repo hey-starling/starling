@@ -41,7 +41,7 @@ qrcode = { version = "0.14", default-features = false }
 # Codex compresses older session files (`.jsonl.zst`); a decoder in Rust, no C toolchain.
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 rmcp = { version = "3.5", features = ["server", "macros", "transport-io"] }
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
