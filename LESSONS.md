@@ -1,4 +1,4 @@
-<!-- reviewed-through: 6ab682d (2026-12-01 21:16 +0800) -->
+<!-- reviewed-through: a08b07a (2026-12-04 14:40 +0800) -->
 # 合并后的教训
 
 大部分改动由 agent 写、agent 合。每天合进 main 的改动都会复盘一遍（`nightly-review`），找出返工的、不该合的、验证太薄的，结论记在这里。改代码前先读。每条是一句规则，后面是证据；Seen 记它出现过的日子。同一条在 3 个不同的日子出现，就升级到 [验收规则](.agents/rules/acceptance.md)。
