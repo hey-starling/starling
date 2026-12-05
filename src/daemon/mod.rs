@@ -1062,6 +1062,7 @@ impl Daemon {
                 json!(self.board_start(project, workflow_id, title, goal, stages)?)
             }
             Request::BoardAdvance { board_id, action } => json!(self.board_advance(board_id, action)?),
+            Request::BoardRecoverAuth { board_id } => json!(self.board_recover_auth(&board_id).await?),
         })
     }
 

@@ -806,13 +806,26 @@ impl Daemon {
         }
         w.failed += 1;
         let failed = w.failed;
+        let is_codex_auth = w.agent == "codex" && crate::hosts::codex::is_auth_error(&f.reason);
         let Some(wait) = RETRY_MS.get(failed as usize - 1) else {
             let why = Why::new("retry_gave_up", format!("{}; its turn failed {failed} times: given up", f.evidence()))
                 .with("reason", &f.reason)
                 .with("times", failed);
             return self.give_up(g, id, why, &format!(" {failed} times ({})", f.reason), now);
         };
-        let at = f.retry_at.map_or(now + wait, after_reset);
+        if is_codex_auth && failed == 1 {
+            let given = self.cfg().new_session.codex.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    if let Some(bin) = super::offline::resuming_codex(given)
+                        && let Err(e) = crate::hosts::codex::restart_managed_daemon(&bin)
+                    {
+                        log(&format!("codex auth self-heal daemon restart: {e:#}"));
+                    }
+                });
+            }
+        }
+        let at = if is_codex_auth && failed == 1 { now + 3_000 } else { f.retry_at.map_or(now + wait, after_reset) };
         w.retry = Some(Retry { at, reason: f.reason.clone() });
         let why = Why::new("turn_failed", format!("{}; handed over again in {}", f.evidence(), util::ago(now, at)))
             .with("reason", &f.reason)

@@ -302,6 +302,7 @@ impl Gui {
                 | Request::BoardDetail { .. }
                 | Request::BoardStart { .. }
                 | Request::BoardAdvance { .. }
+                | Request::BoardRecoverAuth { .. }
                 | Request::Board { action: BoardRequestAction::Archive { .. }, .. }
         ) {
             return response(
