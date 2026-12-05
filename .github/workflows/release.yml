@@ -141,6 +141,8 @@ jobs:
           echo signed > "signing/$TARGET.status"
           cert="$(sed -n 's/^certificate-sha1=//p' "$RUNNER_TEMP/signed.txt")"
           if [ -n "$cert" ]; then echo "$cert" > "signing/$TARGET.cert"; fi
+          team="$(sed -n 's/^team=//p' "$RUNNER_TEMP/signed.txt")"
+          if [ -n "$team" ]; then echo "$team" > "signing/$TARGET.team"; fi
       # Developer ID builds, with the notary secrets: Apple checks the build, so that Gatekeeper lets it run even when it
       # was downloaded in a browser. A bare binary can't carry the ticket; Gatekeeper looks it up online.
       - name: Notarize (macOS, Developer ID)

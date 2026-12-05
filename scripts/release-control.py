@@ -176,23 +176,42 @@ WINDOWS = ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc")
 CLI_SIGNING_CERT = "2a3f04d234083a91d711dd315cd12057fbeede57"
 
 
-def check_installer_pin(installer):
-    pins = re.findall(r'^release_cert="([0-9a-f]{40})"$', installer.read_text(), re.MULTILINE)
-    if pins != [CLI_SIGNING_CERT]:
-        raise ReleaseError("the CLI installer must retain its existing signing-certificate pin")
+def check_installer_pin(installer, expected=None):
+    pins = re.findall(r'^release_cert="([^"]*)"$', installer.read_text(), re.MULTILINE)
+    allowed = ([CLI_SIGNING_CERT], [""]) if expected is None else ([expected],)
+    if pins not in allowed:
+        raise ReleaseError("the CLI installer must retain its existing signing-certificate pin or stay unpinned for Developer ID signing")
 
 
 def pin_installer(installer, signing):
     certificates = []
+    teams = []
     for target in MACOS:
-        cert, status = signing / (target + ".cert"), signing / (target + ".status")
-        if not cert.is_file() or not status.is_file() or status.read_text().strip() != "signed":
-            raise ReleaseError(f"missing legacy CLI signing evidence: {target}")
-        if cert.read_text().strip().lower() != CLI_SIGNING_CERT:
-            raise ReleaseError(f"legacy CLI signing identity changed: {target}")
-        certificates.append(str(cert))
+        cert, team, status = (signing / (target + suffix) for suffix in (".cert", ".team", ".status"))
+        if not status.is_file() or status.read_text().strip() != "signed":
+            raise ReleaseError(f"missing macOS CLI signing status: {target}")
+        has_cert, has_team = cert.is_file(), team.is_file()
+        if has_cert == has_team:
+            raise ReleaseError(f"missing or ambiguous macOS CLI signing evidence: {target}")
+        if has_cert:
+            if cert.read_text().strip().lower() != CLI_SIGNING_CERT:
+                raise ReleaseError(f"legacy CLI signing identity changed: {target}")
+            certificates.append(str(cert))
+        else:
+            team_id = team.read_text().strip()
+            if not re.fullmatch(r"[A-Z0-9]{10}", team_id):
+                raise ReleaseError(f"invalid CLI developer team: {target}")
+            teams.append(team_id)
+    if certificates and teams:
+        raise ReleaseError("macOS CLI builds must use the same signing mode")
+    if teams:
+        if len(set(teams)) != 1:
+            raise ReleaseError("macOS CLI builds must use the same developer team")
+        check_installer_pin(installer, expected="")
+        return "team"
     run("sh", str(Path(__file__).with_name("pin-signing-cert.sh")), str(installer), *certificates)
-    check_installer_pin(installer)
+    check_installer_pin(installer, expected=CLI_SIGNING_CERT)
+    return "cert"
 
 
 def assets_for(version):
@@ -306,8 +325,10 @@ def main():
                 source_plan(values, args.source_output)
             print(json.dumps(values))
         elif args.operation == "pin-installer":
-            pin_installer(args.installer, args.signing)
-            print("CLI installer retains its existing certificate pin")
+            if pin_installer(args.installer, args.signing) == "team":
+                print("CLI builds use Developer ID team signing; installer stays unpinned")
+            else:
+                print("CLI installer retains its existing certificate pin")
         elif args.operation == "check-assets":
             check_assets(args.assets, args.version)
             print("All CLI and signed Starling assets verified")
