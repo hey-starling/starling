@@ -360,12 +360,25 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Writes an executable test script through a child process so this process never holds a writable fd on it
+    /// (avoids Linux `ETXTBSY` when another parallel test thread forks concurrently).
+    fn write_script(path: &Path, body: &str) {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "--"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
     fn temp_script(name: &str, body: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("rn-agy-sidecar-{name}-{}", ulid::Ulid::generate()));
         fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("agentapi");
-        fs::write(&bin, body).unwrap();
-        util::chmod(&bin, 0o755).unwrap();
+        write_script(&bin, body);
         (dir, bin)
     }
 
@@ -397,12 +410,10 @@ mod tests {
         let ls_dir = std::env::temp_dir().join(format!("rn-agy-ls-{}", ulid::Ulid::generate()));
         fs::create_dir_all(&ls_dir).unwrap();
         let ls_bin = ls_dir.join("language_server");
-        fs::write(
+        write_script(
             &ls_bin,
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/ls_args.txt\"\nprintf '{\"ok\":true}\\n'\n",
-        )
-        .unwrap();
-        util::chmod(&ls_bin, 0o755).unwrap();
+        );
         deliver_via_agentapi(&ls_bin, id, "t", "hi").await.unwrap();
         let ls_args = fs::read_to_string(ls_dir.join("ls_args.txt")).unwrap();
         assert_eq!(ls_args, format!("agentapi\nsend-message\n--title=t\n--\n{id}\nhi\n"));
@@ -412,12 +423,10 @@ mod tests {
         let agy_dir = std::env::temp_dir().join(format!("rn-agy-cli-{}", ulid::Ulid::generate()));
         fs::create_dir_all(&agy_dir).unwrap();
         let agy_bin = agy_dir.join("agy");
-        fs::write(
+        write_script(
             &agy_bin,
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/agy_args.txt\"\nprintf '{\"ok\":true}\\n'\n",
-        )
-        .unwrap();
-        util::chmod(&agy_bin, 0o755).unwrap();
+        );
         deliver_via_agentapi(&agy_bin, id, "t", "hi").await.unwrap();
         let agy_args = fs::read_to_string(agy_dir.join("agy_args.txt")).unwrap();
         assert_eq!(agy_args, format!("agentapi\nsend-message\n--title=t\n--\n{id}\nhi\n"));
