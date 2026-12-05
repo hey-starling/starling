@@ -349,7 +349,7 @@ test("initial load failure and retry-load request native reconnect in Peerly win
     refreshHostAgents: async () => {},
     toast() {},
     authenticate: async () => {
-      throw Error("无法连接 Peerly，请关闭窗口后重新打开。");
+      throw Error("无法连接 Starling，请关闭窗口后重新打开。");
     },
     nativeBridge: {
       async postMessage(msg) {
@@ -378,13 +378,13 @@ test("initial load failure and retry-load request native reconnect in Peerly win
   // First initial-load failure automatically asks Peerly to reconnect once.
   await vm.runInContext("initialize()", ctx);
   assert.deepEqual(posted, [{ op: "reconnect", pane: "room" }]);
-  assert.match(elements["#content"].innerHTML, /正在重新连接 Peerly/);
+  assert.match(elements["#content"].innerHTML, /正在重新连接 Starling/);
 
   // If reconnect doesn't reload the window within timeout, fall back to the error UI with retry button.
   assert.equal(timers.length, 1);
   timers[0].fn();
   assert.match(elements["#content"].innerHTML, /data-action="retry-load"/);
-  assert.match(elements["#content"].innerHTML, /无法连接 Peerly/);
+  assert.match(elements["#content"].innerHTML, /无法连接 Starling/);
 
   // Clicking retry-load asks nativeBridge to reconnect again rather than retrying the dead port.
   await vm.runInContext("retryLoad()", ctx);
@@ -397,7 +397,7 @@ test("initial load failure and retry-load request native reconnect in Peerly win
   bridgeShouldSucceed = false;
   await vm.runInContext("retryLoad()", ctx);
   assert.equal(posted.length, 3);
-  assert.match(elements["#content"].innerHTML, /无法连接 Peerly/);
+  assert.match(elements["#content"].innerHTML, /无法连接 Starling/);
 });
 
 test("dragging inside non-interactive panel areas requests native window drag while controls and selectable text stay untouched", () => {
