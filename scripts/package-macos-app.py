@@ -40,8 +40,8 @@ on run argv
         set icon size of theOptions to 104
         set text size of theOptions to 12
         set background picture of theOptions to file ".background:background.tiff" of theDisk
-        set position of item "Starling.app" of theDisk to {92, 172}
-        set position of item "Applications" of theDisk to {568, 172}
+        set position of item "Starling.app" of theDisk to {115, 204}
+        set position of item "Applications" of theDisk to {545, 204}
         update theDisk without registering applications
         delay 1
         close theWindow
