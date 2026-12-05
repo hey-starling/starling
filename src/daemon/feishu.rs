@@ -134,8 +134,11 @@ impl Daemon {
 
     fn feishu_notice_needed(&self, notice: &super::attention::FeishuNotice) -> Result<bool> {
         // A later ask is its own request: an earlier message receipt must not swallow it.
-        if !notice.requested || notice.independent {
+        if notice.independent {
             return Ok(true);
+        }
+        if !notice.requested {
+            return Ok(false);
         }
         let g = self.lock_inner();
         let Some(r) = g.store.record_by_id(&notice.message_id)? else { return Ok(false) };

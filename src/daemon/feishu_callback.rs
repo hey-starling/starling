@@ -231,7 +231,8 @@ mod tests {
         let binding = Feishu { ready: true, callback_ready: true, ..crate::feishu::tests::binding() };
         let d = Arc::new(super::super::test_daemon(Config { feishu: Some(binding.clone()), ..Default::default() }));
         super::super::test_team(&d);
-        let mut message = Message { id: id.into(), ..Message::plain("bob/api", d.addr("all"), "a request") };
+        let mut message =
+            Message { id: id.into(), notify: true, ..Message::plain("bob/api", d.addr("all"), "a request") };
         {
             let g = d.lock_inner();
             let context = d.message_context(

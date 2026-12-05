@@ -150,8 +150,14 @@ async fn a_sent_notification_keeps_approval_pending_and_unbinding_restores_its_l
 async fn ordinary_requests_are_not_hidden_by_explicit_notification_routing() {
     let d = daemon(Some(ready_binding()));
     let msg = seed(&d, "01ORDINARY", "inbox", false);
+    seed(&d, "01ORDINARYHELD", "held", false);
+    seed(&d, "01ORDINARYHOST", "held_by_host", false);
     assert_eq!(listed(&d, true).await.len(), 1);
-    assert_eq!(d.attention().unwrap().items.len(), 1);
+    assert_eq!(d.attention().unwrap().items.len(), 3);
+    assert!(
+        d.feishu_notices().unwrap().is_empty(),
+        "ordinary inbox/held messages without notify must not push to Feishu"
+    );
     assert!(d.lock_inner().store.notification_channel(&msg.id).unwrap().is_none());
 }
 
