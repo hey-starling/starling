@@ -626,14 +626,14 @@ mod tests {
         d.presence.polled();
         let msg = recorded(&d, message("alice/api", &d.addr("api"), true), Direction::Incoming, "handed_to_session");
         let (shown, note) = d.notify(&msg, &d.lock_inner());
-        assert!(shown && note.starts_with("shown in Peerly's desktop"), "{note}");
+        assert!(shown && note.starts_with("shown in Starling's desktop"), "{note}");
         assert!(d.popped.lock().unwrap().is_empty());
         let (shown, note) = d.alert("new_session:one", "Started", "background work", BannerClick::List);
         assert!(shown && note.starts_with("popped up in Peerly"), "{note}");
         // A notice about a message from here: the island shows that message once it is recorded as not arriving.
         let sent = recorded(&d, message(&d.addr("writer"), "bob/web", false), Direction::Outgoing, "expired");
         let notice = Message { reply_to: Some(sent.id.clone()), ..message("bob/web", &d.addr("writer"), true) };
-        assert!(d.notify_notice(&notice, &d.lock_inner()).1.starts_with("shown in Peerly's desktop"));
+        assert!(d.notify_notice(&notice, &d.lock_inner()).1.starts_with("shown in Starling's desktop"));
         let pending = recorded(&d, message(&d.addr("other"), "bob/api", false), Direction::Outgoing, "received");
         let notice = Message { reply_to: Some(pending.id.clone()), ..message("bob/api", &d.addr("other"), true) };
         assert!(d.notify_notice(&notice, &d.lock_inner()).1.starts_with("popped up in Peerly"));
@@ -717,7 +717,7 @@ mod tests {
             .status(&msg.id, "inbox", util::now_ms(), &Why::new("no_session", "for the person"))
             .unwrap();
         let (shown, note) = d.remind(&d.lock_inner(), &msg.id, "inbox", "Waiting in your inbox", &msg.body);
-        assert!(shown && note.starts_with("shown in Peerly's desktop"), "{note}");
+        assert!(shown && note.starts_with("shown in Starling's desktop"), "{note}");
         assert_eq!(d.popped.lock().unwrap().len(), 1);
         let card = d.attention().unwrap().items.remove(0);
         assert_eq!(card.reminders, [ReminderKey { message_id: msg.id.clone(), reason: "inbox".into() }]);

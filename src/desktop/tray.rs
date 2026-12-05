@@ -101,8 +101,8 @@ mod mac {
     /// only at their next turn in Claude Code or Codex of what it would have shown.
     fn banners_off(lang: Lang) -> &'static str {
         lang.pick(
-            "Peerly 的通知已关闭：可在「系统设置 › 通知」里打开 Peerly",
-            "Peerly notifications are off: enable Peerly in System Settings › Notifications",
+            "Starling 的通知已关闭：可在「系统设置 › 通知」里打开 Starling",
+            "Starling notifications are off: enable Starling in System Settings › Notifications",
         )
     }
 
@@ -642,7 +642,7 @@ mod mac {
             }
         }
         if crate::desktop::peerly::app().is_some() {
-            items.push(Box::new(MenuItem::with_id("quit", lang.pick("退出 Peerly", "Quit Peerly"), true, None)));
+            items.push(Box::new(MenuItem::with_id("quit", lang.pick("退出 Starling", "Quit Starling"), true, None)));
         } else {
             items.push(Box::new(MenuItem::with_id(
                 "hide",
@@ -1435,9 +1435,9 @@ mod mac {
         #[test]
         fn peerly_tray_offers_room_entry_before_join_and_window_after_join() {
             assert_eq!(window_menu_entry(false, true, Lang::Zh), Some(("open_room", "加入或创建房间…")));
-            assert_eq!(window_menu_entry(true, true, Lang::Zh), Some(("open_window", "打开 Peerly")));
+            assert_eq!(window_menu_entry(true, true, Lang::Zh), Some(("open_window", "打开 Starling")));
             assert_eq!(window_menu_entry(false, true, Lang::En), Some(("open_room", "Join or create a room…")));
-            assert_eq!(window_menu_entry(true, true, Lang::En), Some(("open_window", "Open Peerly")));
+            assert_eq!(window_menu_entry(true, true, Lang::En), Some(("open_window", "Open Starling")));
             assert_eq!(window_menu_entry(false, false, Lang::Zh), None);
             assert_eq!(window_menu_entry(true, false, Lang::Zh), None);
             assert_eq!(open_window_message("open_room"), Some(serde_json::json!({"open_window": "room"})));
