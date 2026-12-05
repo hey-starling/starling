@@ -87,9 +87,9 @@ class FakeTools:
         if argv[:2] == ["hdiutil", "create"]:
             folder = Path(argv[argv.index("-srcfolder") + 1])
             assert argv[argv.index("-format") + 1] == "UDRW"
-            assert sorted(path.name for path in folder.iterdir()) == [".background", "Applications", "Peerly.app"]
+            assert sorted(path.name for path in folder.iterdir()) == [".background", "Applications", "Starling.app"]
             assert (folder / "Applications").readlink() == Path("/Applications")
-            assert (folder / "Peerly.app/Contents/_CodeSignature/CodeResources").is_file()
+            assert (folder / "Starling.app/Contents/_CodeSignature/CodeResources").is_file()
             assert (folder / ".background/background.tiff").read_bytes() == RELEASE.PACKAGER.BACKGROUND.read_bytes()
             Path(argv[-1]).write_bytes(b"writable fake dmg")
         if argv[:2] == ["hdiutil", "attach"]:
@@ -127,19 +127,19 @@ class ReleaseTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="peerly-release-test-")
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        self.app = self.root / "input with spaces/Peerly.app"
+        self.app = self.root / "input with spaces/Starling.app"
         (self.app / "Contents/MacOS").mkdir(parents=True)
         (self.app / "Contents/Resources").mkdir()
         self.info = self.app / "Contents/Info.plist"
         self.plist = {
-            "CFBundleName": "Peerly", "CFBundleDisplayName": "Peerly", "CFBundleIdentifier": RELEASE.APP_ID,
-            "CFBundleExecutable": "Peerly", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.2.3",
-            "CFBundleVersion": "1.2.3fc1", "PeerlyReleaseVersion": "1.2.3-rc.1", "LSMinimumSystemVersion": "12.0",
+            "CFBundleName": "Starling", "CFBundleDisplayName": "Starling", "CFBundleIdentifier": RELEASE.APP_ID,
+            "CFBundleExecutable": "Starling", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.2.3",
+            "CFBundleVersion": "1.2.3fc1", "StarlingReleaseVersion": "1.2.3-rc.1", "LSMinimumSystemVersion": "12.0",
             "NSPrincipalClass": "NSApplication", "NSLocalNetworkUsageDescription": "local peers",
             "NSAppleEventsUsageDescription": "locate original terminal",
         }
         self.info.write_bytes(plistlib.dumps(self.plist))
-        for relative in ("Contents/MacOS/Peerly", "Contents/Resources/reason-network"):
+        for relative in ("Contents/MacOS/Starling", "Contents/Resources/starling"):
             executable = self.app / relative
             executable.write_bytes(b"synthetic executable; never run")
             executable.chmod(0o755)
@@ -227,7 +227,7 @@ class ReleaseTests(unittest.TestCase):
             if call[0] in ("hdiutil", "osascript"):
                 steps.append(" ".join(call[:2]))
             elif call[0] == "codesign":
-                label = "engine" if call[-1].endswith("reason-network") else "app" if call[-1].endswith(".app") else "launcher" if call[-1].endswith("/Peerly") else "dmg"
+                label = "engine" if call[-1].endswith("starling") else "app" if call[-1].endswith(".app") else "launcher" if call[-1].endswith("/Starling") else "dmg"
                 steps.append(("sign " if "--sign" in call else "verify ") + label)
             elif call[0] in ("xcrun", "spctl"):
                 steps.append(" ".join(call[:3]))
@@ -240,7 +240,7 @@ class ReleaseTests(unittest.TestCase):
                                  "xcrun stapler staple", "xcrun stapler validate", "spctl --assess --type", "spctl --assess --type",
                                  "zip app"])
         staples = [call[-1] for call in calls if call[:2] == ["xcrun", "stapler"]]
-        self.assertTrue(staples[0].endswith(".dmg") and staples[2].endswith("Peerly.app"), staples)
+        self.assertTrue(staples[0].endswith(".dmg") and staples[2].endswith("Starling.app"), staples)
         for call in (call for call in calls if call[0] == "codesign" and "--sign" in call):
             self.assertIn("--timestamp", call)
             self.assertIn("--keychain", call)
@@ -257,10 +257,10 @@ class ReleaseTests(unittest.TestCase):
         metadata = json.loads(dmg.with_name(dmg.name + ".signing.json").read_text())
         self.assertEqual(metadata["sha256"], digest)
         self.assertEqual(metadata["notarization_id"], SUBMISSION)
-        self.assertEqual(metadata["bundle_id"], "com.maxgent.peerly")
-        self.assertEqual(metadata["engine_id"], "com.maxgent.peerly.engine")
+        self.assertEqual(metadata["bundle_id"], "com.starling.app")
+        self.assertEqual(metadata["engine_id"], "com.starling.app.engine")
         # Peerly's updates: the stapled app, zipped, with its own checksum.
-        update = dmg.with_name("Peerly-1.2.3-rc.1-aarch64-apple-darwin.zip")
+        update = dmg.with_name("Starling-1.2.3-rc.1-aarch64-apple-darwin.zip")
         zipped = hashlib.sha256(update.read_bytes()).hexdigest()
         self.assertEqual(update.read_bytes(), b"zipped signed app + stapled ticket")
         self.assertEqual(update.with_name(update.name + ".sha256").read_text(), f"{zipped}  {update.name}\n")
@@ -290,17 +290,17 @@ class ReleaseTests(unittest.TestCase):
         icon = self.app / RELEASE.APP_ICON
         image = b"ic12" + (16).to_bytes(4, "big") + b"synthic!"
         icon.write_bytes(b"icns" + (8 + len(image)).to_bytes(4, "big") + image)
-        self.info.write_bytes(plistlib.dumps(dict(self.plist, CFBundleIconFile="Peerly")))
+        self.info.write_bytes(plistlib.dumps(dict(self.plist, CFBundleIconFile="Starling")))
         self.assertEqual(RELEASE.validate_app(self.app, self.args.version, self.args.target), self.app.resolve())
         self.assertTrue(self.release().is_file())
         accepted = icon.read_bytes()
         for case, data, plist in (
             ("icon without key", accepted, self.plist),
             ("another icon name", accepted, dict(self.plist, CFBundleIconFile="Other")),
-            ("not icns", b"\x89PNG" + accepted[4:], dict(self.plist, CFBundleIconFile="Peerly")),
-            ("wrong length", accepted + b"payload", dict(self.plist, CFBundleIconFile="Peerly")),
-            ("too large", b"icns" + (5 << 20).to_bytes(4, "big") + bytes((5 << 20) - 8), dict(self.plist, CFBundleIconFile="Peerly")),
-            ("key without icon", None, dict(self.plist, CFBundleIconFile="Peerly")),
+            ("not icns", b"\x89PNG" + accepted[4:], dict(self.plist, CFBundleIconFile="Starling")),
+            ("wrong length", accepted + b"payload", dict(self.plist, CFBundleIconFile="Starling")),
+            ("too large", b"icns" + (5 << 20).to_bytes(4, "big") + bytes((5 << 20) - 8), dict(self.plist, CFBundleIconFile="Starling")),
+            ("key without icon", None, dict(self.plist, CFBundleIconFile="Starling")),
         ):
             with self.subTest(case=case):
                 self.tools.calls.clear()
@@ -391,7 +391,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_links_plugins_special_files_and_privileged_permissions_are_rejected(self):
-        engine = self.app / "Contents/Resources/reason-network"
+        engine = self.app / "Contents/Resources/starling"
         content = engine.read_bytes()
         outside = self.root / "synthetic outside engine"
         outside.write_bytes(content)
@@ -458,7 +458,7 @@ class ReleaseTests(unittest.TestCase):
             self.release()
         self.args.output = str(self.output)
         self.output.mkdir()
-        destination = self.output / f"Peerly-{self.args.version}-{self.args.target}.dmg"
+        destination = self.output / f"Starling-{self.args.version}-{self.args.target}.dmg"
         destination.write_bytes(b"existing release")
         with self.assertRaisesRegex(RELEASE.ReleaseError, "already exists"):
             self.release()
@@ -479,7 +479,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("--team-id", submit[0])
         self.assertIn(TEAM, submit[0])
         self.assertNotIn("--key", submit[0])
-        self.assertTrue((self.output / f"Peerly-{self.args.version}-{self.args.target}.dmg").is_file())
+        self.assertTrue((self.output / f"Starling-{self.args.version}-{self.args.target}.dmg").is_file())
 
     def test_missing_all_or_partial_apple_id_notarization_credentials_fail(self):
         for name in RELEASE.API_KEY_SECRET_NAMES:

@@ -114,7 +114,7 @@ jobs:
           P12: ${{ secrets.MACOS_SIGN_P12_BASE64 || secrets.MOCLAW_APPLE_CERTIFICATE }}
           P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD || secrets.MOCLAW_APPLE_CERTIFICATE_PASSWORD }}
           REASON_NETWORK_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-          BIN: target/${{ matrix.target }}/release/reason-network
+          BIN: target/${{ matrix.target }}/release/starling
           TARGET: ${{ matrix.target }}
         run: |
           set -o pipefail
@@ -149,7 +149,7 @@ jobs:
           APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID || secrets.MOCLAW_APPLE_ID }}
           TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID || secrets.MOCLAW_APPLE_TEAM_ID }}
           PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD || secrets.MOCLAW_APPLE_PASSWORD }}
-          BIN: target/${{ matrix.target }}/release/reason-network
+          BIN: target/${{ matrix.target }}/release/starling
         run: |
           set -o pipefail
           if [ -z "$APPLE_ID" ] || [ -z "$TEAM_ID" ] || [ -z "$PASSWORD" ]; then
@@ -177,24 +177,24 @@ jobs:
           mkdir -p dist
           # On Linux, owned by root (0:0), not the runner's user: tar run as root otherwise tries to give the file to that
           # user. (The runners' bsdtar on macOS may not take these flags.)
-          tar ${{ runner.os == 'Linux' && '--owner=0 --group=0 --numeric-owner' || '' }} -czf dist/reason-network-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release reason-network
-          cd dist && shasum -a 256 reason-network-${{ matrix.target }}.tar.gz > reason-network-${{ matrix.target }}.tar.gz.sha256
+          tar ${{ runner.os == 'Linux' && '--owner=0 --group=0 --numeric-owner' || '' }} -czf dist/starling-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release starling
+          cd dist && shasum -a 256 starling-${{ matrix.target }}.tar.gz > starling-${{ matrix.target }}.tar.gz.sha256
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "reason-network-${{ matrix.target }}.zip"
+          $name = "starling-${{ matrix.target }}.zip"
           New-Item -ItemType Directory dist | Out-Null
-          Compress-Archive target/${{ matrix.target }}/release/reason-network.exe dist/$name
+          Compress-Archive target/${{ matrix.target }}/release/starling.exe dist/$name
           # One LF-terminated line, as shasum writes it (Out-File would end it in CRLF, which `shasum -c` refuses).
           Set-Content -NoNewline -Encoding ascii dist/$name.sha256 "$((Get-FileHash dist/$name -Algorithm SHA256).Hash.ToLower())  $name`n"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reason-network-${{ matrix.target }}
+          name: starling-${{ matrix.target }}
           path: dist/*
 
   prepare-peerly:
-    name: Prepare Peerly (${{ matrix.target }})
+    name: Prepare Starling (${{ matrix.target }})
     needs: [validate, build]
     strategy:
       fail-fast: false
@@ -215,25 +215,25 @@ jobs:
           name: release-source-${{ github.run_attempt }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: reason-network-${{ matrix.target }}
+          name: starling-${{ matrix.target }}
           path: engine-download
       - name: Verify and unpack this run's CLI build
         working-directory: engine-download
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          shasum -a 256 -c "reason-network-$TARGET.tar.gz.sha256"
+          shasum -a 256 -c "starling-$TARGET.tar.gz.sha256"
           mkdir engine
-          tar -xzf "reason-network-$TARGET.tar.gz" -C engine
+          tar -xzf "starling-$TARGET.tar.gz" -C engine
       - name: Build app without Apple credentials
         env:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           python3 scripts/package-macos-app.py --app-only \
-            --binary engine-download/engine/reason-network \
+            --binary engine-download/engine/starling \
             --target "$TARGET" --version "$VERSION" --output app-build
-          python3 scripts/release-control.py prepare-app --app app-build/Peerly.app \
+          python3 scripts/release-control.py prepare-app --app app-build/Starling.app \
             --source release-source.json --target "$TARGET" --output unsigned
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -242,7 +242,7 @@ jobs:
           if-no-files-found: error
 
   peerly:
-    name: Sign Peerly (${{ matrix.target }})
+    name: Sign Starling (${{ matrix.target }})
     needs: [validate, prepare-peerly, test-macos]
     environment: release
     strategy:
@@ -288,7 +288,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: >-
-          python3 scripts/sign-peerly.py --app input/Peerly.app
+          python3 scripts/sign-peerly.py --app input/Starling.app
           --target "$TARGET" --version "$VERSION" --output desktop-dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -309,7 +309,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          pattern: reason-network-*
+          pattern: starling-*
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

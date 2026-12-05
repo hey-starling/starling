@@ -573,7 +573,7 @@ impl ReasonNetworkMcp {
     #[tool(description = "Check for and install the latest {BRAND} release on this machine via the local daemon. \
                           Follows this machine's execution_mode: in auto mode it starts immediately; in review mode \
                           it always asks your user (via native popup or Feishu card) for approval first.")]
-    async fn update_peerly(
+    async fn update_starling(
         &self,
         Parameters(a): Parameters<UpdatePeerlyArgs>,
         ctx: RequestContext<RoleServer>,

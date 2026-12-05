@@ -3473,7 +3473,7 @@ mod tests {
         );
         assert_eq!(r.text.lines().count(), 1);
         assert!(!r.text.contains('\u{FFFD}'));
-        assert!(r.text.contains("`reason-network sent` 查看") && !r.text.contains("已送达"));
+        assert!(r.text.contains("`starling sent` 查看") && !r.text.contains("已送达"));
         assert_eq!(r.delivered_session, None);
     }
 

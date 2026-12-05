@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 TARGETS = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
-BUNDLE_ID = "com.maxgent.peerly"
+BUNDLE_ID = "com.starling.app"
 SOURCE = Path(__file__).resolve().parents[1] / "desktop" / "macos" / "Peerly.swift"
 # Rendered from desktop/macos/art/*.svg: the Dock icon, and the DMG window's 660x420 background (@1x and @2x).
 ICON = SOURCE.with_name("Peerly.icns")
@@ -40,7 +40,7 @@ on run argv
         set icon size of theOptions to 104
         set text size of theOptions to 12
         set background picture of theOptions to file ".background:background.tiff" of theDisk
-        set position of item "Peerly.app" of theDisk to {92, 172}
+        set position of item "Starling.app" of theDisk to {92, 172}
         set position of item "Applications" of theDisk to {568, 172}
         update theDisk without registering applications
         delay 1
@@ -67,22 +67,22 @@ def mac_versions(version):
 def info_plist(version):
     short, build = mac_versions(version)
     return {
-        "CFBundleName": "Peerly",
-        "CFBundleDisplayName": "Peerly",
+        "CFBundleName": "Starling",
+        "CFBundleDisplayName": "Starling",
         "CFBundleIdentifier": BUNDLE_ID,
-        "CFBundleExecutable": "Peerly",
+        "CFBundleExecutable": "Starling",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": short,
         "CFBundleVersion": build,
-        "PeerlyReleaseVersion": version,
+        "StarlingReleaseVersion": version,
         "LSMinimumSystemVersion": "12.0",
         "LSMultipleInstancesProhibited": True,
         "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",
-        "CFBundleIconFile": "Peerly",
-        "CFBundleURLTypes": [{"CFBundleURLName": BUNDLE_ID + ".messages", "CFBundleURLSchemes": ["peerly"], "CFBundleTypeRole": "Viewer"}],
-        "NSLocalNetworkUsageDescription": "Peerly connects coding agent sessions with teammates on your local network.",
-        "NSAppleEventsUsageDescription": "Peerly locates the existing Terminal or iTerm session when you open a conversation.",
+        "CFBundleIconFile": "Starling",
+        "CFBundleURLTypes": [{"CFBundleURLName": BUNDLE_ID + ".messages", "CFBundleURLSchemes": ["starling"], "CFBundleTypeRole": "Viewer"}],
+        "NSLocalNetworkUsageDescription": "Starling connects coding agent sessions with teammates on your local network.",
+        "NSAppleEventsUsageDescription": "Starling locates the existing Terminal or iTerm session when you open a conversation.",
     }
 
 
@@ -96,22 +96,22 @@ def build_app(binary, target, version, output):
     binary = binary.resolve(strict=True)
     if not binary.is_file():
         raise ValueError("--binary must name a file")
-    destination = output / "Peerly.app"
+    destination = output / "Starling.app"
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"output already exists: {destination}")
     verify_arch(binary, target)
-    with tempfile.TemporaryDirectory(prefix=".peerly-app-", dir=output) as temporary:
-        app = Path(temporary) / "Peerly.app"
+    with tempfile.TemporaryDirectory(prefix=".starling-app-", dir=output) as temporary:
+        app = Path(temporary) / "Starling.app"
         contents = app / "Contents"
-        executable = contents / "MacOS" / "Peerly"
+        executable = contents / "MacOS" / "Starling"
         resources = contents / "Resources"
         executable.parent.mkdir(parents=True)
         resources.mkdir()
         with (contents / "Info.plist").open("wb") as handle:
             plistlib.dump(info_plist(version), handle, sort_keys=True)
-        shutil.copy2(binary, resources / "reason-network")
-        (resources / "reason-network").chmod(0o755)
-        shutil.copy2(ICON, resources / "Peerly.icns")
+        shutil.copy2(binary, resources / "starling")
+        (resources / "starling").chmod(0o755)
+        shutil.copy2(ICON, resources / "Starling.icns")
         subprocess.run([
             "swiftc", "-O", "-target", f"{TARGETS[target]}-apple-macosx12.0",
             "-module-cache-path", str(Path(temporary) / "module-cache"),
@@ -129,23 +129,23 @@ def build_dmg(app, target, version, output):
     for key in ("CFBundleIdentifier", "CFBundleExecutable", "CFBundleShortVersionString", "CFBundleVersion"):
         if actual.get(key) != expected[key]:
             raise ValueError(f"input app has unexpected {key}")
-    verify_arch(app / "Contents" / "MacOS" / "Peerly", target)
-    verify_arch(app / "Contents" / "Resources" / "reason-network", target)
-    destination = output / f"Peerly-{version}-{target}.dmg"
+    verify_arch(app / "Contents" / "MacOS" / "Starling", target)
+    verify_arch(app / "Contents" / "Resources" / "starling", target)
+    destination = output / f"Starling-{version}-{target}.dmg"
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"output already exists: {destination}")
-    with tempfile.TemporaryDirectory(prefix=".peerly-dmg-", dir=output) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".starling-dmg-", dir=output) as temporary:
         temporary = Path(temporary)
         staging = temporary / "contents"
         staging.mkdir()
-        shutil.copytree(app, staging / "Peerly.app", symlinks=True)
+        shutil.copytree(app, staging / "Starling.app", symlinks=True)
         (staging / "Applications").symlink_to("/Applications", target_is_directory=True)
         (staging / ".background").mkdir()
         shutil.copy2(BACKGROUND, staging / ".background" / "background.tiff")
         # Laid out on a writable copy, then compressed: Finder can only record the window on a volume it can write.
         writable, mount = temporary / "writable.dmg", temporary / "mount"
         subprocess.run([
-            "hdiutil", "create", "-volname", "Peerly", "-srcfolder", str(staging),
+            "hdiutil", "create", "-volname", "Starling", "-srcfolder", str(staging),
             "-format", "UDRW", "-fs", "HFS+", str(writable),
         ], check=True)
         subprocess.run([

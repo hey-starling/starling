@@ -9,12 +9,12 @@
 use anyhow::{Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 
-/// Peerly's bundle identifier.
-pub const BUNDLE_ID: &str = "com.maxgent.peerly";
+/// Starling's bundle identifier.
+pub const BUNDLE_ID: &str = "com.starling.app";
 /// Where the engine is inside the app.
-const ENGINE: &str = "Contents/Resources/reason-network";
-/// The command line's reason-network from before Peerly, kept beside Peerly's data when the link takes its place.
-const KEPT: &str = "reason-network.before-peerly";
+const ENGINE: &str = "Contents/Resources/starling";
+/// The command line's starling from before Starling.app, kept beside Starling's data when the link takes its place.
+const KEPT: &str = "starling.before-app";
 
 /// The Peerly app this engine is inside (its `.app`), if it is: none for any other install, nor for other apps
 /// carrying a copy (a local preview build has an identifier of its own).
@@ -154,7 +154,7 @@ pub enum InstallStage {
 /// The release asset Peerly updates from on this Mac: the notarized app, zipped (`ditto -c -k --keepParent`).
 pub(crate) fn asset(version: &str) -> String {
     let target = if cfg!(target_arch = "aarch64") { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" };
-    format!("Peerly-{version}-{target}.zip")
+    format!("Starling-{version}-{target}.zip")
 }
 
 /// Replaces Peerly (`app`) with the one of release `tag` (`version`, as it says it is). Only an app Apple notarized,
@@ -221,7 +221,7 @@ pub async fn install(
         }
         run(Command::new("ditto").args(["-x", "-k"]).arg(stage.join(&zip)).arg(stage.join("app")), "ditto", false)
             .await?;
-        let new = stage.join("app/Peerly.app");
+        let new = stage.join("app/Starling.app");
         let info = std::fs::read_to_string(new.join("Contents/Info.plist"))?;
         if plist_string(&info, "CFBundleIdentifier").as_deref() != Some(BUNDLE_ID)
             || plist_string(&info, "PeerlyReleaseVersion").as_deref() != Some(version)
@@ -385,14 +385,14 @@ mod tests {
     #[test]
     fn only_the_engine_inside_peerly_is_peerlys() {
         let dir = scratch("app");
-        let engine = bundle(&dir, "Peerly.app", BUNDLE_ID);
-        assert_eq!(app_of(&engine), Some(dir.join("Peerly.app")));
+        let engine = bundle(&dir, "Starling.app", BUNDLE_ID);
+        assert_eq!(app_of(&engine), Some(dir.join("Starling.app")));
         // Renamed, it is still Peerly.
         let renamed = bundle(&dir, "Peerly 2.app", BUNDLE_ID);
         assert_eq!(app_of(&renamed), Some(dir.join("Peerly 2.app")));
         // A local preview carrying a copy, a copy elsewhere in the app, the command line: not Peerly's.
         assert_eq!(app_of(&bundle(&dir, "Reason Island.app", "com.maxgent.reason-island.local")), None);
-        let elsewhere = dir.join("Peerly.app/Contents/MacOS/reason-network");
+        let elsewhere = dir.join("Starling.app/Contents/MacOS/starling");
         std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
         std::fs::write(&elsewhere, "engine").unwrap();
         assert_eq!(app_of(&elsewhere), None);
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn the_command_line_becomes_a_link_to_peerlys_engine_keeping_the_one_before() {
         let dir = scratch("link");
-        let engine = bundle(&dir, "Peerly.app", BUNDLE_ID);
+        let engine = bundle(&dir, "Starling.app", BUNDLE_ID);
         let (cli, keep) = (dir.join("bin/reason-network"), dir.join("Peerly"));
         std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
         std::fs::write(&cli, "the command line on its own").unwrap();
@@ -438,11 +438,11 @@ mod tests {
     #[test]
     fn the_new_app_takes_the_old_ones_place_whole() {
         let dir = scratch("swap");
-        bundle(&dir, "Peerly.app", BUNDLE_ID);
-        let new = dir.join("stage/Peerly.app");
+        bundle(&dir, "Starling.app", BUNDLE_ID);
+        let new = dir.join("stage/Starling.app");
         std::fs::create_dir_all(new.join("Contents")).unwrap();
         std::fs::write(new.join("Contents/Info.plist"), "new").unwrap();
-        let (app, old) = (dir.join("Peerly.app"), dir.join(".Peerly.app.old"));
+        let (app, old) = (dir.join("Starling.app"), dir.join(".Starling.app.old"));
         swap(&app, &new, &old).unwrap();
         assert_eq!(std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap(), "new");
         assert!(!old.exists() && !new.exists());
@@ -460,18 +460,18 @@ mod tests {
         let real: String =
             ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect();
         assert!(sum_matches(
-            &format!("{real}  Peerly-1.2.3-aarch64-apple-darwin.zip\n"),
-            "Peerly-1.2.3-aarch64-apple-darwin.zip",
+            &format!("{real}  Starling-1.2.3-aarch64-apple-darwin.zip\n"),
+            "Starling-1.2.3-aarch64-apple-darwin.zip",
             bytes
         ));
         assert!(!sum_matches(
-            &format!("{real}  Peerly-1.2.3-x86_64-apple-darwin.zip\n"),
-            "Peerly-1.2.3-aarch64-apple-darwin.zip",
+            &format!("{real}  Starling-1.2.3-x86_64-apple-darwin.zip\n"),
+            "Starling-1.2.3-aarch64-apple-darwin.zip",
             bytes
         ));
         assert!(!sum_matches(
-            &format!("{hex}  Peerly-1.2.3-aarch64-apple-darwin.zip\n"),
-            "Peerly-1.2.3-aarch64-apple-darwin.zip",
+            &format!("{hex}  Starling-1.2.3-aarch64-apple-darwin.zip\n"),
+            "Starling-1.2.3-aarch64-apple-darwin.zip",
             bytes
         ));
     }
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn only_a_developer_team_counts_as_one() {
         assert_eq!(
-            team("Executable=/Applications/Peerly.app\nTeamIdentifier=ABCDE12345\nSealed Resources version=2"),
+            team("Executable=/Applications/Starling.app\nTeamIdentifier=ABCDE12345\nSealed Resources version=2"),
             Some("ABCDE12345".into())
         );
         assert_eq!(team("Identifier=reason_network-ac5ad7c1e15aca5f\nTeamIdentifier=not set"), None);
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(download_percent(150, 100), 100);
 
         let dir = scratch("progress");
-        let zip = "Peerly-1.2.3-aarch64-apple-darwin.zip";
+        let zip = "Starling-1.2.3-aarch64-apple-darwin.zip";
         std::fs::write(dir.join(format!("{zip}.sha256")), "checksum line\n").unwrap();
         assert_eq!(downloaded_bytes(&dir, zip), 0);
         std::fs::write(dir.join("download.part"), "1234").unwrap();

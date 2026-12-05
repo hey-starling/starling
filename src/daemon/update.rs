@@ -193,8 +193,8 @@ impl Daemon {
                 bail!(
                     "{}",
                     lang.pick(
-                        "自动接待会话不能升级本机 Peerly，请在回信中告知对方需要本人处理。",
-                        "Automatic reception sessions cannot update Peerly; reply that the owner needs to handle it.",
+                        "自动接待会话不能升级本机 Starling，请在回信中告知对方需要本人处理。",
+                        "Automatic reception sessions cannot update Starling; reply that the owner needs to handle it.",
                     )
                 );
             }
@@ -202,8 +202,8 @@ impl Daemon {
         let mode = self.cfg().execution_mode_for(None);
         if mode == crate::config::ExecutionMode::Review {
             let question = lang.pick(
-                "升级本机 Peerly 到最新版本并重启后台服务？",
-                "Update Peerly on this machine to the latest version and restart the background service?",
+                "升级本机 Starling 到最新版本并重启后台服务？",
+                "Update Starling on this machine to the latest version and restart the background service?",
             );
             match self.ask_decision(key, question.into(), about).await? {
                 super::ask::AskOutcome::Answered { answer: super::ask::Answer::Approved(_), .. } => {}
@@ -216,26 +216,26 @@ impl Daemon {
         Ok(match snapshot.check {
             Check::Checking | Check::Downloading | Check::Installing => lang
                 .pick(
-                    "已开始检查并升级 Peerly，如有新版本将自动下载安装并在空闲时重启。",
-                    "Checking for a Peerly update; if a newer release is available it will download, install, and restart when idle.",
+                    "已开始检查并升级 Starling，如有新版本将自动下载安装并在空闲时重启。",
+                    "Checking for a Starling update; if a newer release is available it will download, install, and restart when idle.",
                 )
                 .into(),
             Check::Current => lang.pick(
-                format!("Peerly 已是最新版本（{}）。", version()),
-                format!("Peerly is already up to date ({}).", version()),
+                format!("Starling 已是最新版本（{}）。", version()),
+                format!("Starling is already up to date ({}).", version()),
             ),
             Check::Installed(v) => lang.pick(
-                format!("Peerly 已安装新版本 {v}，即将重启生效。"),
-                format!("Peerly {v} is installed and will restart shortly."),
+                format!("Starling 已安装新版本 {v}，即将重启生效。"),
+                format!("Starling {v} is installed and will restart shortly."),
             ),
             Check::Unavailable(why) | Check::Skipped(why) => lang.pick(
-                format!("当前环境不支持自动升级 Peerly：{why}"),
-                format!("Automatic Peerly updates are unavailable here: {why}"),
+                format!("当前环境不支持自动升级 Starling：{why}"),
+                format!("Automatic Starling updates are unavailable here: {why}"),
             ),
             Check::Failed(why) => {
-                lang.pick(format!("升级 Peerly 失败：{why}"), format!("Peerly update failed: {why}"))
+                lang.pick(format!("升级 Starling 失败：{why}"), format!("Starling update failed: {why}"))
             }
-            Check::Idle => lang.pick("已触发 Peerly 更新检查。", "Triggered Peerly update check.").into(),
+            Check::Idle => lang.pick("已触发 Starling 更新检查。", "Triggered Starling update check.").into(),
         })
     }
 
@@ -584,7 +584,7 @@ pub(crate) async fn report(enabled: bool) -> Vec<String> {
             );
             if let Some(app) = crate::desktop::peerly::app() {
                 line += &format!(
-                    "\n  this is Peerly's engine: an update replaces {}, the command line with it",
+                    "\n  this is Starling's engine: an update replaces {}, the command line with it",
                     app.display()
                 );
             }
@@ -1239,13 +1239,13 @@ exit 1"#,
 
         use std::os::unix::fs::PermissionsExt;
         let dir = Scratch::new("peerly-check");
-        let app = dir.0.join("Peerly.app");
-        let engine = app.join("Contents/Resources/reason-network");
+        let app = dir.0.join("Starling.app");
+        let engine = app.join("Contents/Resources/starling");
         std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
         std::fs::copy(std::env::current_exe().unwrap(), &engine).unwrap();
         std::fs::write(
             app.join("Contents/Info.plist"),
-            "<plist><dict><key>CFBundleIdentifier</key><string>com.maxgent.peerly</string></dict></plist>",
+            "<plist><dict><key>CFBundleIdentifier</key><string>com.starling.app</string></dict></plist>",
         )
         .unwrap();
         let zip_name = crate::desktop::peerly::asset("99.0.0");

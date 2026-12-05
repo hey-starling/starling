@@ -18,7 +18,7 @@ use std::{
 };
 
 /// The plugin as Claude Code knows it: `<plugin>@<marketplace>`, both ours.
-pub const PLUGIN: &str = "reason-network@reason-network";
+pub const PLUGIN: &str = "starling@starling";
 
 /// How long a `claude …` command may take: one that hangs doesn't hold up setup, doctor or the daemon for good.
 const CLAUDE_WAIT: Duration = Duration::from_secs(20);
@@ -486,12 +486,12 @@ mod tests {
             format!("{}@{}", market["plugins"][0]["name"].as_str().unwrap(), market["name"]).replace('"', ""),
             PLUGIN
         );
-        assert_eq!(market["plugins"][0]["source"], "./reason-network");
-        let manifest: Value = serde_json::from_str(&get("reason-network/.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(market["plugins"][0]["source"], "./starling");
+        let manifest: Value = serde_json::from_str(&get("starling/.claude-plugin/plugin.json")).unwrap();
         assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
-        let hooks: Value = serde_json::from_str(&get("reason-network/hooks/hooks.json")).unwrap();
+        let hooks: Value = serde_json::from_str(&get("starling/hooks/hooks.json")).unwrap();
         assert_eq!(hooks["modules"], json!(["./register.ts"]));
-        let module = get("reason-network/hooks/register.ts");
+        let module = get("starling/hooks/register.ts");
         assert!(module.contains(r#"const ENGINE = "/opt/rn/reason-network""#) && !module.contains("__ENGINE_EXE__"));
         // A Windows path, quoted for the module's string.
         let win = super::files(Path::new(r#"C:\Users\a "b"\rn.exe"#));
@@ -552,7 +552,7 @@ mod tests {
         let bin = d.join("claude");
         std::fs::write(
             &bin,
-            "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\ncase \"$1 $2\" in\n  \"plugin list\") echo '[{\"id\":\"reason-network@reason-network\",\"version\":\"1.0.9\",\"enabled\":true}]' ;;\n  \"plugin update\") echo '{\"outcome\":\"failed\",\"failureCode\":\"marketplace_unreachable\"}'; exit 1 ;;\nesac\n",
+            "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\ncase \"$1 $2\" in\n  \"plugin list\") echo '[{\"id\":\"starling@starling\",\"version\":\"1.0.9\",\"enabled\":true}]' ;;\n  \"plugin update\") echo '{\"outcome\":\"failed\",\"failureCode\":\"marketplace_unreachable\"}'; exit 1 ;;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -580,8 +580,8 @@ mod tests {
             std::fs::write(dir.join(&p), text).unwrap();
         }
         assert_eq!(folder_behind(&dir, exe), None);
-        let manifest = dir.join("reason-network/.claude-plugin/plugin.json");
-        std::fs::write(&manifest, r#"{ "name": "reason-network", "version": "1.0.9" }"#).unwrap();
+        let manifest = dir.join("starling/.claude-plugin/plugin.json");
+        std::fs::write(&manifest, r#"{ "name": "starling", "version": "1.0.9" }"#).unwrap();
         let line = folder_behind(&dir, exe).unwrap();
         assert!(line.contains("whose files are another build's (1.0.9), not this one's"), "{line}");
         assert!(line.ends_with("/reload-plugins, or when they start again"), "{line}");
@@ -598,7 +598,7 @@ mod tests {
             line.contains("still says 1.0.9: sessions load") && line.contains(&format!("which is {VERSION}")),
             "{line}"
         );
-        assert!(line.ends_with("`reason-network setup` now"), "{line}");
+        assert!(line.ends_with("`starling setup` now"), "{line}");
     }
 
     /// The desktop app's own Claude Code, the newest it keeps, when the terminal has none.

@@ -36,7 +36,7 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> String {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_starling"));
         c.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.home())
@@ -76,7 +76,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let _ = Command::new(env!("CARGO_BIN_EXE_reason-network"))
+        let _ = Command::new(env!("CARGO_BIN_EXE_starling"))
             .env_clear()
             .env("HOME", self.home())
             .env("REASON_NETWORK_HOME", self.root.join("state"))
@@ -104,7 +104,7 @@ fn setup_then_remove_leaves_a_home_without_these_files_as_it_was() {
         ".copilot/mcp-config.json",
         ".config/opencode/opencode.json",
     ] {
-        assert!(set_up.get(file).is_some_and(|t| t.contains("reason-network")), "{file} set up: {set_up:?}");
+        assert!(set_up.get(file).is_some_and(|t| t.contains("starling")), "{file} set up: {set_up:?}");
         let path = h.home().join(file).display().to_string();
         assert_eq!(h.made()[&path]["file"], true, "{file} recorded as setup's");
     }

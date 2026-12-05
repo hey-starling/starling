@@ -52,7 +52,7 @@ impl Home {
     /// This engine's daemon (`service`: as its login service starts it).
     fn daemon(&mut self, service: bool) -> u32 {
         let log = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("daemon.log")).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_reason-network"))
+        let child = Command::new(env!("CARGO_BIN_EXE_starling"))
             .arg("daemon")
             .args(service.then_some("--service"))
             .env_clear()

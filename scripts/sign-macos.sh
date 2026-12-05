@@ -21,10 +21,10 @@
 # release workflow writes into the install.sh it publishes.
 set -eu
 
-identifier=com.maxgent.reason-network
-bin="${1:-target/release/reason-network}"
-keychain="${REASON_NETWORK_SIGN_KEYCHAIN:-}"
-identity="${REASON_NETWORK_SIGN_IDENTITY:-}"
+identifier=com.starling.cli
+bin="${1:-target/release/starling}"
+keychain="${STARLING_SIGN_KEYCHAIN:-${REASON_NETWORK_SIGN_KEYCHAIN:-}}"
+identity="${STARLING_SIGN_IDENTITY:-${REASON_NETWORK_SIGN_IDENTITY:-}}"
 
 die() { printf 'sign-macos: %s\n' "$*" >&2; exit 1; }
 

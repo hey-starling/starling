@@ -332,8 +332,8 @@ mod tests {
         assert_eq!(prompt_hooked(&groups, "codex"), Some((1, 1)));
         assert_eq!(prompt_hooked(&groups, agent::CLAUDE_CODE), None);
         assert_eq!(prompt_hooked(&Value::Null, "codex"), None);
-        assert!(plugin_on(&json!({ "enabledPlugins": { "reason-network@reason-network": true } })));
-        assert!(!plugin_on(&json!({ "enabledPlugins": { "reason-network@reason-network": false } })));
+        assert!(plugin_on(&json!({ "enabledPlugins": { "starling@starling": true } })));
+        assert!(!plugin_on(&json!({ "enabledPlugins": { "starling@starling": false } })));
         assert!(!plugin_on(&json!({})));
     }
 

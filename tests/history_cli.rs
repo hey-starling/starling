@@ -40,7 +40,7 @@ impl Lab {
     }
 
     fn run(&self, agent: Option<(&str, &str)>, args: &[&str]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_starling"));
         c.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.root.join("home"))
@@ -101,7 +101,7 @@ fn setup_lets_agents_use_the_history_tools_without_asking_but_never_the_command(
     )
     .unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_starling"));
     c.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", lab.root.join("home"))
@@ -126,7 +126,7 @@ fn setup_lets_agents_use_the_history_tools_without_asking_but_never_the_command(
     let allow: Vec<&str> =
         settings["permissions"]["allow"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
     for t in TOOLS {
-        assert!(allow.contains(&format!("mcp__reason-network__{t}").as_str()), "{t}: {allow:?}");
+        assert!(allow.contains(&format!("mcp__starling__{t}").as_str()), "{t}: {allow:?}");
     }
     // Judged by each rule's shape: the binary's path in a command rule can say anything.
     let commands: Vec<&&str> = allow.iter().filter(|r| r.starts_with("Bash(")).collect();
@@ -134,13 +134,13 @@ fn setup_lets_agents_use_the_history_tools_without_asking_but_never_the_command(
 
     // Codex: the tools are approved, everything else of ours asks; its rules let through only `send`.
     let config: toml::Value = toml::from_str(&fs::read_to_string(codex_dir.join("config.toml")).unwrap()).unwrap();
-    let ours = &config["mcp_servers"]["reason-network"];
+    let ours = &config["mcp_servers"]["starling"];
     assert_eq!(ours["default_tools_approval_mode"].as_str(), Some("prompt"));
     for t in TOOLS {
         assert_eq!(ours["tools"][t]["approval_mode"].as_str(), Some("approve"), "{t}");
     }
     let rules = fs::read_to_string(codex_dir.join("rules/reason-network.rules")).unwrap();
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_reason-network")).canonicalize().unwrap();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_starling")).canonicalize().unwrap();
     let patterns: Vec<serde_json::Value> = rules
         .lines()
         .filter_map(|l| l.strip_prefix("prefix_rule(pattern = ")?.split_once(", decision")?.0.parse().ok())

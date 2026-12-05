@@ -22,7 +22,7 @@ const READ_TIMEOUT_MS = 3_000
 // as well. One that failed sooner never got that far.
 const UNSURE_AFTER_MS = 2_000
 const UNSURE =
-  `${BRAND}：结果不确定：发送没有说结果就停了，消息可能已经发出。请用 \`reason-network sent\` 查看，不要重发`
+  `${BRAND}：结果不确定：发送没有说结果就停了，消息可能已经发出。请用 \`starling sent\` 查看，不要重发`
 
 // A teammate with nothing to pick yet (`handle`, their name), and why.
 type Waiting = { handle: string; hint: string }

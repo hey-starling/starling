@@ -4422,7 +4422,7 @@ mod tests {
             panic!("expected Event::Deliver");
         };
         assert_eq!(key, "claude-code:b");
-        assert!(text.contains("mcp__reason-network__send_message") && !text.contains("回复：执行"), "{text}");
+        assert!(text.contains("mcp__starling__send_message") && !text.contains("回复：执行"), "{text}");
         let method = d.inner.lock().unwrap().store.record_by_id(&r.ids[0]).unwrap().unwrap().delivery_method;
         assert_eq!(method.as_deref(), Some("session_subprocess"));
     }

@@ -44,16 +44,14 @@ use std::{
 
 pub use brand::BRAND;
 
-/// The name agents know this by: their MCP server, plugin and extension files, hook names.
-// TODO(brand): binary name, MCP server key (`mcp__reason-network__*`), skill dir, and `REASON_NETWORK_*` env vars stay
-// `reason-network` until migrated alongside `LEGACY_NAME` so existing host permissions and running sessions keep working.
-pub const AGENT_NAME: &str = "reason-network";
+/// The name agents know this by: binary name, MCP server, plugin and extension files, hook names.
+pub const AGENT_NAME: &str = "starling";
 /// Teammate-facing usage skill shared by MCP server instructions and host skill installers (`{BRAND}` interpolated).
 const SKILL_TEMPLATE: &str = include_str!("skill.md");
 pub(crate) fn skill() -> String {
     brand::apply(SKILL_TEMPLATE)
 }
-/// The name this engine used before it was `reason-network`: `setup` takes out what this binary wired in under it, and
+/// The name this engine used before it was `starling`: `setup` takes out what this binary wired in under it, and
 /// `paths` moves the state it kept under it.
 pub const LEGACY_NAME: &str = "tincan";
 
@@ -70,7 +68,7 @@ pub fn managed() -> bool {
     })
 }
 
-/// The command people type, for messages (`{CLI}`): `reason network` with the Reason CLI, `reason-network` on its own.
+/// The command people type, for messages (`{CLI}`): `reason network` with the Reason CLI, `starling` on its own.
 pub struct Command;
 pub const CLI: Command = Command;
 impl std::fmt::Display for Command {
@@ -80,7 +78,7 @@ impl std::fmt::Display for Command {
 }
 
 /// The engine as a command agents can run here: its full path where the Reason CLI manages it (whose `reason network`
-/// doesn't take every engine command and flag), `reason-network` on its own.
+/// doesn't take every engine command and flag), `starling` on its own.
 pub struct Engine;
 pub const ENGINE: Engine = Engine;
 impl std::fmt::Display for Engine {
@@ -92,7 +90,7 @@ impl std::fmt::Display for Engine {
     }
 }
 
-/// The one line that installs this engine on its own (without signing in to Reason) and runs `reason-network <args>`: for
+/// The one line that installs this engine on its own (without signing in to Reason) and runs `starling <args>`: for
 /// macOS and Linux, and for Windows. `gh` can read the private release; a plain `curl` cannot.
 pub fn install_lines(args: &str) -> [String; 2] {
     [
@@ -122,7 +120,7 @@ fn windows_installer_command(gh_display: &str, tag: &str) -> String {
     )
 }
 
-/// What `reason-network upgrade` tells a person who cannot see the private release. The daemon only logs `reason`.
+/// What `starling upgrade` tells a person who cannot see the private release. The daemon only logs `reason`.
 fn upgrade_unavailable(reason: &str) -> String {
     format!("{reason}. Install gh (https://cli.github.com/) or run `gh auth login`, then try `{CLI} upgrade` again.")
 }
@@ -164,7 +162,7 @@ pub fn invite_line(link: &str) -> String {
 
 #[derive(Parser)]
 #[command(
-    name = "reason-network",
+    name = "starling",
     version,
     about = concat!(crate::brand!(), ": your agents, talking to your teammates' agents"),
     after_help = "Run it on its own to get set up, then to see who's working on what."
@@ -1571,7 +1569,7 @@ mod tests {
         assert!(quoted.contains("[scriptblock]::Create($s)"), "{quoted}");
         assert_eq!(
             upgrade_unavailable("gh is not installed"),
-            "gh is not installed. Install gh (https://cli.github.com/) or run `gh auth login`, then try `reason-network upgrade` again."
+            "gh is not installed. Install gh (https://cli.github.com/) or run `gh auth login`, then try `starling upgrade` again."
         );
     }
 }

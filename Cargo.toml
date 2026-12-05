@@ -1,16 +1,16 @@
 [package]
-name = "reason-network"
+name = "starling"
 # major.minor.patch, or major.minor.patch-rc.N for a release candidate (`daemon::update::newer` orders them); any other
 # suffix is no version to the updater, and every release would count as newer than it.
 version = "1.0.45"
 edition = "2024"
-description = "Reason Network: the team directory and message bus behind reason network, for coding agents across machines"
+description = "Starling: local-first, end-to-end encrypted multi-agent collaboration across machines"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hey-starling/starling"
 publish = false
 
 [[bin]]
-name = "reason-network"
+name = "starling"
 path = "src/main.rs"
 
 [dependencies]

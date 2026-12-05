@@ -27,7 +27,7 @@ impl Fixture {
     }
 
     fn command(&self, arg: &str) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_reason-network"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_starling"));
         cmd.arg(arg)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")

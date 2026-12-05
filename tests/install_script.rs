@@ -74,8 +74,8 @@ case " $* " in
       echo "$f: a sealed resource is missing or invalid" >&2
       exit 1
     fi
-    if [ -n "$c" ] && [ "$req" = "identifier \"com.maxgent.reason-network\" and certificate leaf = H\"$c\"" ]; then exit 0; fi
-    if [ -n "$t" ] && [ "$req" = "anchor apple generic and certificate leaf[subject.OU] = \"$t\" and identifier \"com.maxgent.reason-network\"" ]; then exit 0; fi
+    if [ -n "$c" ] && [ "$req" = "identifier \"com.starling.cli\" and certificate leaf = H\"$c\"" ]; then exit 0; fi
+    if [ -n "$t" ] && [ "$req" = "anchor apple generic and certificate leaf[subject.OU] = \"$t\" and identifier \"com.starling.cli\"" ]; then exit 0; fi
     echo "$f: test-requirement: code failed to satisfy specified code requirement(s)" >&2
     exit 1 ;;
 esac
@@ -121,8 +121,8 @@ fn install_noting_runs(
     script(&fake.join("uname"), r#"case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac"#);
     script(&fake.join("codesign"), CODESIGN);
     let ran = root.join("new-build-ran");
-    engine(&bin.join("reason-network"), "1.0.0", old);
-    engine_noting_runs(&release.join("reason-network"), "1.0.1", new, &ran);
+    engine(&bin.join("starling"), "1.0.0", old);
+    engine_noting_runs(&release.join("starling"), "1.0.1", new, &ran);
     archive(&release);
 
     let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap());
@@ -143,7 +143,7 @@ fn install_noting_runs(
         cmd.env(k, v);
     }
     let out = cmd.output().unwrap();
-    let left = Command::new(bin.join("reason-network")).output().unwrap();
+    let left = Command::new(bin.join("starling")).output().unwrap();
     let new_ran = ran.exists();
     let _ = fs::remove_dir_all(&root);
     (
@@ -156,9 +156,9 @@ fn install_noting_runs(
 
 /// Packs `release/reason-network` as the Apple silicon archive, with its checksum beside it.
 fn archive(release: &Path) {
-    let archive = "reason-network-aarch64-apple-darwin.tar.gz";
+    let archive = "starling-aarch64-apple-darwin.tar.gz";
     let pack = format!(
-        "tar -czf {archive} reason-network && rm reason-network && \
+        "tar -czf {archive} starling && rm starling && \
          {{ shasum -a 256 {archive} 2>/dev/null || sha256sum {archive}; }} > {archive}.sha256"
     );
     assert!(Command::new("sh").arg("-c").arg(pack).current_dir(release).status().unwrap().success());
@@ -201,7 +201,7 @@ fn fakes(fake: &Path) {
 }
 
 fn pack(release: &Path, version: &str) {
-    engine(&release.join("reason-network"), version, Sig::None);
+    engine(&release.join("starling"), version, Sig::None);
     archive(release);
 }
 
@@ -236,11 +236,11 @@ fn a_local_archive_installs_without_downloading() {
     // If the script reaches the network, these fail the install.
     script(&fake.join("curl"), r#"echo "curl should not run: $*" >&2; exit 1"#);
     script(&fake.join("gh"), r#"echo "gh should not run: $*" >&2; exit 1"#);
-    engine(&bin.join("reason-network"), "1.0.0", Sig::None);
+    engine(&bin.join("starling"), "1.0.0", Sig::None);
     pack(&release, "1.0.2");
-    let archive = release.join("reason-network-aarch64-apple-darwin.tar.gz");
+    let archive = release.join("starling-aarch64-apple-darwin.tar.gz");
     let out = run_install(&root, &fake, &bin, &[("REASON_NETWORK_ARCHIVE", &archive)]);
-    let left = Command::new(bin.join("reason-network")).output().unwrap();
+    let left = Command::new(bin.join("starling")).output().unwrap();
     let _ = fs::remove_dir_all(&root);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "reason-network 1.0.2");
@@ -252,7 +252,7 @@ fn a_local_archive_installs_without_downloading() {
 fn peerlys_command_line_is_left_to_peerly() {
     let root = scratch("peerly");
     let (fake, release, bin) = (root.join("fake"), root.join("release"), root.join("bin"));
-    let engine_at = root.join("Applications/Peerly.app/Contents/Resources/reason-network");
+    let engine_at = root.join("Applications/Starling.app/Contents/Resources/starling");
     for d in [&fake, &release, &bin, &engine_at.parent().unwrap().to_path_buf()] {
         fs::create_dir_all(d).unwrap();
     }
@@ -260,16 +260,16 @@ fn peerlys_command_line_is_left_to_peerly() {
     script(&fake.join("curl"), r#"echo "curl should not run: $*" >&2; exit 1"#);
     script(&fake.join("gh"), r#"echo "gh should not run: $*" >&2; exit 1"#);
     engine(&engine_at, "1.0.0", Sig::None);
-    std::os::unix::fs::symlink(&engine_at, bin.join("reason-network")).unwrap();
+    std::os::unix::fs::symlink(&engine_at, bin.join("starling")).unwrap();
     pack(&release, "1.0.2");
-    let archive = release.join("reason-network-aarch64-apple-darwin.tar.gz");
+    let archive = release.join("starling-aarch64-apple-darwin.tar.gz");
     let out = run_install(&root, &fake, &bin, &[("REASON_NETWORK_ARCHIVE", &archive)]);
-    let link = fs::read_link(bin.join("reason-network"));
-    let left = Command::new(bin.join("reason-network")).output().unwrap();
+    let link = fs::read_link(bin.join("starling"));
+    let left = Command::new(bin.join("starling")).output().unwrap();
     let _ = fs::remove_dir_all(&root);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(said.contains("it updates with Peerly") && !said.contains("Downloading"), "{said}");
+    assert!(said.contains("it updates with Starling") && !said.contains("Downloading"), "{said}");
     assert_eq!(link.unwrap(), engine_at);
     assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "reason-network 1.0.0");
 }
@@ -284,12 +284,12 @@ fn a_local_archive_for_another_platform_is_refused() {
     fakes(&fake);
     script(&fake.join("curl"), r#"echo "curl should not run: $*" >&2; exit 1"#);
     script(&fake.join("gh"), r#"echo "gh should not run: $*" >&2; exit 1"#);
-    engine(&bin.join("reason-network"), "1.0.0", Sig::None);
-    let archive = release.join("reason-network-x86_64-apple-darwin.tar.gz");
+    engine(&bin.join("starling"), "1.0.0", Sig::None);
+    let archive = release.join("starling-x86_64-apple-darwin.tar.gz");
     fs::write(&archive, b"not-a-tarball").unwrap();
     fs::write(format!("{}.sha256", archive.display()), b"deadbeef\n").unwrap();
     let out = run_install(&root, &fake, &bin, &[("REASON_NETWORK_ARCHIVE", &archive)]);
-    let left = Command::new(bin.join("reason-network")).output().unwrap();
+    let left = Command::new(bin.join("starling")).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr).to_string();
     let _ = fs::remove_dir_all(&root);
     assert!(!out.status.success(), "{err}");
@@ -306,7 +306,7 @@ fn gh_download_installs_the_release_archive() {
     }
     fakes(&fake);
     script(&fake.join("curl"), r#"echo "curl should not run: $*" >&2; exit 1"#);
-    engine(&bin.join("reason-network"), "1.0.0", Sig::None);
+    engine(&bin.join("starling"), "1.0.0", Sig::None);
     pack(&release, "1.0.3");
     let staged = release.display().to_string();
     script(
@@ -326,8 +326,8 @@ if [ "$1" = release ] && [ "$2" = download ]; then
     if [ "$prev" = --repo ]; then [ "$a" = hey-starling/starling ] || {{ echo "bad repo $a" >&2; exit 1; }}; fi
     prev=$a
   done
-  cp "{staged}/reason-network-aarch64-apple-darwin.tar.gz" "$dir/" || exit 1
-  cp "{staged}/reason-network-aarch64-apple-darwin.tar.gz.sha256" "$dir/" || exit 1
+  cp "{staged}/starling-aarch64-apple-darwin.tar.gz" "$dir/" || exit 1
+  cp "{staged}/starling-aarch64-apple-darwin.tar.gz.sha256" "$dir/" || exit 1
   exit 0
 fi
 echo "unexpected: $*" >&2
@@ -336,7 +336,7 @@ exit 1"#
     );
     let gh = fake.join("gh");
     let out = run_install(&root, &fake, &bin, &[("REASON_NETWORK_GH", &gh)]);
-    let left = Command::new(bin.join("reason-network")).output().unwrap();
+    let left = Command::new(bin.join("starling")).output().unwrap();
     let _ = fs::remove_dir_all(&root);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "reason-network 1.0.3");
@@ -352,10 +352,10 @@ fn logged_out_gh_does_not_install_and_names_the_private_repo() {
     fakes(&fake);
     script(&fake.join("gh"), "exit 1");
     script(&fake.join("curl"), r#"echo "curl $*" >> "$HOME/curl.log"; exit 1"#);
-    engine(&bin.join("reason-network"), "1.0.0", Sig::None);
+    engine(&bin.join("starling"), "1.0.0", Sig::None);
     let gh = fake.join("gh");
     let out = run_install(&root, &fake, &bin, &[("REASON_NETWORK_GH", &gh)]);
-    let left = Command::new(bin.join("reason-network")).output().unwrap();
+    let left = Command::new(bin.join("starling")).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     let curl_log = fs::read_to_string(root.join("curl.log")).unwrap_or_default();
     let _ = fs::remove_dir_all(&root);
@@ -547,10 +547,7 @@ fn with_the_real_codesign_a_pinned_release_takes_only_builds_signed_with_its_cer
             let said = String::from_utf8_lossy(&out.stdout).to_string();
             eprintln!("{said}");
             assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
-            assert!(
-                said.contains("designated requirement: identifier \"com.maxgent.reason-network\" and certificate"),
-                "{said}"
-            );
+            assert!(said.contains("designated requirement: identifier \"com.starling.cli\" and certificate"), "{said}");
             roots.push(said.lines().find_map(|l| l.strip_prefix("certificate-sha1=")).unwrap().to_string());
         }
     }
@@ -571,8 +568,8 @@ fn with_the_real_codesign_a_pinned_release_takes_only_builds_signed_with_its_cer
             fs::create_dir_all(d).unwrap();
         }
         script(&fake.join("uname"), r#"case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac"#);
-        engine(&installed.join("reason-network"), "1.0.0", Sig::None);
-        fs::copy(root.join(bin), release.join("reason-network")).unwrap();
+        engine(&installed.join("starling"), "1.0.0", Sig::None);
+        fs::copy(root.join(bin), release.join("starling")).unwrap();
         archive(&release);
         let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap());
         let out = Command::new("sh")

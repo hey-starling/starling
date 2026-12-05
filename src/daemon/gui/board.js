@@ -194,7 +194,7 @@ function computeBoardProgress(board, tasks) {
 function taskOpenUrl(task) {
   if (!task?.can_open) return null;
   if (task.open_message_id) {
-    return `peerly://messages/${encodeURIComponent(task.open_message_id)}`;
+    return `starling://messages/${encodeURIComponent(task.open_message_id)}`;
   }
   if (task.agent === "codex" && task.host_session_id) {
     return `codex://threads/${encodeURIComponent(task.host_session_id)}`;
@@ -205,7 +205,7 @@ function taskOpenUrl(task) {
 function pendingItemOpenUrl(item) {
   const messageId = item?.action?.message_id;
   if (!messageId) return null;
-  return `peerly://messages/${encodeURIComponent(messageId)}`;
+  return `starling://messages/${encodeURIComponent(messageId)}`;
 }
 
 function renderSeqBody(text, esc = boardDefaultEsc) {

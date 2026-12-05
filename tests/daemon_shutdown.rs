@@ -64,7 +64,7 @@ impl Fixture {
     fn start(&mut self) {
         let log = fs::OpenOptions::new().create(true).append(true).open(self.root.join("daemon.log")).unwrap();
         self.daemon = Some(
-            Command::new(env!("CARGO_BIN_EXE_reason-network"))
+            Command::new(env!("CARGO_BIN_EXE_starling"))
                 .arg("daemon")
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")

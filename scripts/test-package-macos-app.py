@@ -36,9 +36,9 @@ def check():
         elif arguments[:2] == ["hdiutil", "create"]:
             staging = Path(arguments[arguments.index("-srcfolder") + 1])
             assert arguments[arguments.index("-format") + 1] == "UDRW"
-            assert sorted(path.name for path in staging.iterdir()) == [".background", "Applications", "Peerly.app"]
+            assert sorted(path.name for path in staging.iterdir()) == [".background", "Applications", "Starling.app"]
             assert (staging / "Applications").readlink() == Path("/Applications")
-            assert (staging / "Peerly.app/Contents/Resources/reason-network").read_bytes() == b"read-only engine"
+            assert (staging / "Starling.app/Contents/Resources/starling").read_bytes() == b"read-only engine"
             assert (staging / ".background/background.tiff").read_bytes() == package.BACKGROUND.read_bytes()
             Path(arguments[-1]).write_bytes(b"mock writable image")
         elif arguments[:2] == ["hdiutil", "attach"]:
@@ -69,18 +69,18 @@ def check():
             argv = ["--binary", str(binary), "--target", target, "--version", "1.2.3-rc.4", "--output", str(output)]
             with patch.object(package.subprocess, "run", command), contextlib.redirect_stdout(io.StringIO()):
                 assert package.main(argv + ["--app-only"]) == 0
-                app = output / "Peerly.app"
+                app = output / "Starling.app"
                 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-                assert info["CFBundleName"] == "Peerly"
-                assert info["CFBundleIdentifier"] == "com.maxgent.peerly"
+                assert info["CFBundleName"] == "Starling"
+                assert info["CFBundleIdentifier"] == "com.starling.app"
                 assert info["CFBundleVersion"] == "1.2.3fc4"
                 assert info["CFBundleShortVersionString"] == "1.2.3"
-                assert info["PeerlyReleaseVersion"] == "1.2.3-rc.4"
+                assert info["StarlingReleaseVersion"] == "1.2.3-rc.4"
                 assert info["LSMinimumSystemVersion"] == "12.0" and info["NSLocalNetworkUsageDescription"]
                 assert info["NSAppleEventsUsageDescription"]
-                assert info["CFBundleIconFile"] == "Peerly"
-                assert info["CFBundleURLTypes"] == [{"CFBundleURLName": "com.maxgent.peerly.messages", "CFBundleURLSchemes": ["peerly"], "CFBundleTypeRole": "Viewer"}]
-                assert (app / "Contents/Resources/Peerly.icns").read_bytes() == package.ICON.read_bytes()
+                assert info["CFBundleIconFile"] == "Starling"
+                assert info["CFBundleURLTypes"] == [{"CFBundleURLName": "com.starling.app.messages", "CFBundleURLSchemes": ["starling"], "CFBundleTypeRole": "Viewer"}]
+                assert (app / "Contents/Resources/Starling.icns").read_bytes() == package.ICON.read_bytes()
                 assert calls[-2] == ["/usr/bin/lipo", str(binary.resolve()), "-verify_arch", arch]
                 assert f"{arch}-apple-macosx12.0" in calls[-1]
                 assert Path(calls[-1][calls[-1].index("-module-cache-path") + 1]).is_relative_to(output.resolve())
@@ -88,13 +88,13 @@ def check():
                 app_before = snapshot(app)
                 start = len(calls)
                 assert package.main(["--dmg-from-app", str(app), "--target", target, "--version", "1.2.3-rc.4", "--output", str(output)]) == 0
-                assert calls[start] == ["/usr/bin/lipo", str(app.resolve() / "Contents/MacOS/Peerly"), "-verify_arch", arch]
-                assert calls[start + 1] == ["/usr/bin/lipo", str(app.resolve() / "Contents/Resources/reason-network"), "-verify_arch", arch]
+                assert calls[start] == ["/usr/bin/lipo", str(app.resolve() / "Contents/MacOS/Starling"), "-verify_arch", arch]
+                assert calls[start + 1] == ["/usr/bin/lipo", str(app.resolve() / "Contents/Resources/starling"), "-verify_arch", arch]
                 assert [call[:2] for call in calls[start + 2:]] == [
                     ["hdiutil", "create"], ["hdiutil", "attach"], ["osascript", "-e"], ["hdiutil", "detach"], ["hdiutil", "convert"]]
                 assert snapshot(app) == app_before
-                assert (output / f"Peerly-1.2.3-rc.4-{target}.dmg").read_bytes() == b"mock disk image"
-                assert sorted(path.name for path in output.iterdir()) == ["Peerly-1.2.3-rc.4-" + target + ".dmg", "Peerly.app"]
+                assert (output / f"Starling-1.2.3-rc.4-{target}.dmg").read_bytes() == b"mock disk image"
+                assert sorted(path.name for path in output.iterdir()) == ["Starling-1.2.3-rc.4-" + target + ".dmg", "Starling.app"]
                 with contextlib.redirect_stderr(io.StringIO()):
                     assert package.main(argv + ["--app-only"]) == 1  # signed/existing output stays intact
                 assert snapshot(app) == app_before

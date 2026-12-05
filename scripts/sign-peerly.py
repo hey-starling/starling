@@ -33,7 +33,7 @@ from urllib.parse import unquote, urlparse
 import uuid
 
 
-APP_ID = "com.maxgent.peerly"
+APP_ID = "com.starling.app"
 ENGINE_ID = APP_ID + ".engine"
 TARGETS = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
 SIGN_SECRET_NAMES = (
@@ -42,13 +42,13 @@ SIGN_SECRET_NAMES = (
 API_KEY_SECRET_NAMES = ("APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER")
 APPLE_ID_SECRET_NAMES = ("PEERLY_APPLE_ID", "PEERLY_APPLE_PASSWORD")
 SECRET_NAMES = SIGN_SECRET_NAMES + API_KEY_SECRET_NAMES + APPLE_ID_SECRET_NAMES
-APP_FILES = {"Contents/Info.plist", "Contents/MacOS/Peerly", "Contents/Resources/reason-network"}
+APP_FILES = {"Contents/Info.plist", "Contents/MacOS/Starling", "Contents/Resources/starling"}
 # Optional, so apps built before Reason added it still sign; when present, Info.plist names it in CFBundleIconFile.
-APP_ICON = "Contents/Resources/Peerly.icns"
+APP_ICON = "Contents/Resources/Starling.icns"
 APP_DIRS = {"Contents", "Contents/MacOS", "Contents/Resources"}
 PLIST_KEYS = {
     "CFBundleName", "CFBundleDisplayName", "CFBundleIdentifier", "CFBundleExecutable",
-    "CFBundlePackageType", "CFBundleShortVersionString", "CFBundleVersion", "PeerlyReleaseVersion",
+    "CFBundlePackageType", "CFBundleShortVersionString", "CFBundleVersion", "StarlingReleaseVersion",
     "LSMinimumSystemVersion", "LSMultipleInstancesProhibited", "NSHighResolutionCapable",
     "CFBundleURLTypes", "NSPrincipalClass", "NSLocalNetworkUsageDescription", "NSAppleEventsUsageDescription", "CFBundleIconFile",
 }
@@ -210,8 +210,8 @@ def validate_app(value, version, target):
     if target not in TARGETS:
         raise ReleaseError("unsupported target")
     app = Path(value)
-    if app.name != "Peerly.app" or app.is_symlink() or not app.is_dir():
-        raise ReleaseError("input must be a regular Peerly.app directory")
+    if app.name != "Starling.app" or app.is_symlink() or not app.is_dir():
+        raise ReleaseError("input must be a regular Starling.app directory")
     app = app.resolve()
     found = set()
     for path in itertools.chain((app,), app.rglob("*")):
@@ -244,21 +244,21 @@ def validate_app(value, version, target):
     except (OSError, ValueError):
         raise ReleaseError("app Info.plist could not be read") from None
     expected = {
-        "CFBundleName": "Peerly", "CFBundleDisplayName": "Peerly", "CFBundleIdentifier": APP_ID,
-        "CFBundleExecutable": "Peerly", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": short,
-        "CFBundleVersion": build, "PeerlyReleaseVersion": version, "LSMinimumSystemVersion": "12.0",
+        "CFBundleName": "Starling", "CFBundleDisplayName": "Starling", "CFBundleIdentifier": APP_ID,
+        "CFBundleExecutable": "Starling", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": short,
+        "CFBundleVersion": build, "StarlingReleaseVersion": version, "LSMinimumSystemVersion": "12.0",
         "NSPrincipalClass": "NSApplication",
     }
     if not isinstance(info, dict) or set(info) - PLIST_KEYS or any(info.get(k) != v for k, v in expected.items()):
         raise ReleaseError("app identity, version, or Info.plist keys do not match the signing contract")
-    if info.get("CFBundleIconFile") != ("Peerly" if icon else None):
+    if info.get("CFBundleIconFile") != ("Starling" if icon else None):
         raise ReleaseError("app icon and CFBundleIconFile do not match the signing contract")
     if "CFBundleURLTypes" in info and info["CFBundleURLTypes"] != PACKAGER.info_plist(version)["CFBundleURLTypes"]:
         raise ReleaseError("app URL handlers do not match the message-only signing contract")
     for name in ("NSLocalNetworkUsageDescription", "NSAppleEventsUsageDescription"):
         if not isinstance(info.get(name), str) or not info[name].strip():
             raise ReleaseError("app is missing a required permission usage description")
-    for relative in ("Contents/MacOS/Peerly", "Contents/Resources/reason-network"):
+    for relative in ("Contents/MacOS/Starling", "Contents/Resources/starling"):
         executable = app / relative
         if not executable.stat().st_mode & 0o111:
             raise ReleaseError("app executable is missing its execute permission")
@@ -273,8 +273,8 @@ def release(args, env):
     output = Path(args.output).resolve()
     if output == original_app or original_app in output.parents:
         raise ReleaseError("output must not be inside the input app")
-    name = f"Peerly-{args.version}-{args.target}.dmg"
-    zip_name = f"Peerly-{args.version}-{args.target}.zip"
+    name = f"Starling-{args.version}-{args.target}.dmg"
+    zip_name = f"Starling-{args.version}-{args.target}.zip"
     destinations = [output / name, output / (name + ".sha256"), output / (name + ".signing.json"),
                     output / zip_name, output / (zip_name + ".sha256")]
     if any(path.exists() or path.is_symlink() for path in destinations):
@@ -289,7 +289,7 @@ def release(args, env):
         keychain = temporary / "signing.keychain-db"
         staging = temporary / "dist"
         staging.mkdir()
-        app = staging / "Peerly.app"
+        app = staging / "Starling.app"
         shutil.copytree(original_app, app, symlinks=True)
         validate_app(app, args.version, args.target)
         entitlements = temporary / "entitlements.plist"
@@ -314,7 +314,7 @@ def release(args, env):
             run("authorize codesign", ["/usr/bin/security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:",
                                        "-s", "-k", password, str(keychain)])
             identity = identity_for(run("find Developer ID identity", ["/usr/bin/security", "find-identity", "-v", "-p", "codesigning", str(keychain)]), team)
-            engine = app / "Contents/Resources/reason-network"
+            engine = app / "Contents/Resources/starling"
             sign = ["/usr/bin/codesign", "--force", "--sign", identity, "--keychain", str(keychain)]
             for label, path, identifier in (("engine", engine, ENGINE_ID), ("app", app, APP_ID)):
                 run(f"sign {label}", [*sign, "--options", "runtime", "--timestamp", "--identifier", identifier,
@@ -322,7 +322,7 @@ def release(args, env):
                 run(f"verify {label}", ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
                                         requirement(identifier, team), str(path)])
             run("verify launcher", ["/usr/bin/codesign", "--verify", "--strict", "-R", requirement(APP_ID, team),
-                                    str(app / "Contents/MacOS/Peerly")])
+                                    str(app / "Contents/MacOS/Starling")])
             try:
                 dmg = PACKAGER.build_dmg(app, args.target, args.version, staging)
             except (OSError, ValueError):
@@ -383,7 +383,7 @@ def release(args, env):
         zip_checksum = staging / (zip_name + ".sha256")
         zip_checksum.write_text(f"{zip_digest}  {zip_name}\n")
         metadata = staging / (name + ".signing.json")
-        metadata.write_text(json.dumps({"product": "Peerly", "version": args.version, "target": args.target,
+        metadata.write_text(json.dumps({"product": "Starling", "version": args.version, "target": args.target,
                                        "bundle_id": APP_ID, "engine_id": ENGINE_ID, "team_id": team,
                                        "notarization_id": submission_id, "sha256": digest,
                                        "zip_sha256": zip_digest}, indent=2) + "\n")

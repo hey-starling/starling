@@ -871,14 +871,14 @@ mod tests {
             Value, agent, agy_ignores, agy_stop_continues, agy_tool_allowed, direct_send, empty_for_agy,
             pre_tool_use_agy,
         };
-        assert!(agy_tool_allowed(&json!({ "toolCall": { "name": "mcp_reason-network_send_message", "args": {} } }),));
+        assert!(agy_tool_allowed(&json!({ "toolCall": { "name": "mcp_starling_send_message", "args": {} } }),));
         assert_eq!(
-            pre_tool_use_agy(r#"{"toolCall":{"name":"mcp_reason-network_send_message","args":{}}}"#),
+            pre_tool_use_agy(r#"{"toolCall":{"name":"mcp_starling_send_message","args":{}}}"#),
             r#"{"decision":"auto_approve"}"#
         );
         assert_eq!(
             pre_tool_use_agy(
-                r#"{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"reason-network","ToolName":"list_team"}}}"#
+                r#"{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"starling","ToolName":"list_team"}}}"#
             ),
             r#"{"decision":"auto_approve"}"#
         );
@@ -903,10 +903,10 @@ mod tests {
         assert_eq!(empty_for_agy("post-tool-use"), "{}");
         assert!(!agy_tool_allowed(&json!({ "toolCall": { "name": "send_message", "args": {} } })));
         assert!(agy_tool_allowed(
-            &json!({ "toolCall": { "name": "call_mcp_tool", "args": { "ServerName": "reason-network", "ToolName": "list_team" } } }),
+            &json!({ "toolCall": { "name": "call_mcp_tool", "args": { "ServerName": "starling", "ToolName": "list_team" } } }),
         ));
         assert!(!agy_tool_allowed(
-            &json!({ "toolCall": { "name": "call_mcp_tool", "args": { "ServerName": "reason-network", "ToolName": "unknown" } } }),
+            &json!({ "toolCall": { "name": "call_mcp_tool", "args": { "ServerName": "starling", "ToolName": "unknown" } } }),
         ));
 
         assert!(agy_ignores(&json!({ "parentConversationId": "parent-1" })));

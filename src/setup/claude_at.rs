@@ -31,7 +31,7 @@ pub fn report(bin: &Path) -> Vec<String> {
         return vec![format!(
             "  - its @ doesn't list teammates yet: their address files go in {} while this machine is in a \
              team and Claude Code runs our prompt hook or plugin (the daemon writes them)",
-            util::tilde(&skills.join("reason-network").display().to_string())
+            util::tilde(&skills.join(crate::AGENT_NAME).display().to_string())
         )];
     };
     let shown = util::tilde(&dir.display().to_string());

@@ -36,7 +36,7 @@ fn a_daemon_keeps_logging_and_serving_after_rotating_its_inherited_stderr() {
     for _ in 0..160 {
         log.write_all(&[b'x'; 65536]).unwrap();
     }
-    let child = Command::new(env!("CARGO_BIN_EXE_reason-network"))
+    let child = Command::new(env!("CARGO_BIN_EXE_starling"))
         .arg("daemon")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
