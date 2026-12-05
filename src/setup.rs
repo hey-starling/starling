@@ -2572,6 +2572,70 @@ pub fn set_codex_sandbox_network_access(enabled: bool) -> Result<bool> {
     set_codex_sandbox_network_access_in(&crate::hosts::codex::home(), enabled)
 }
 
+/// Ensures each project folder in `dirs` has `trust_level = "trusted"` under `[projects."<path>"]` in
+/// `<codex_home>/config.toml`, preserving comments, formatting, and any explicit `untrusted` setting.
+/// No-ops when `<codex_home>` does not exist (Codex not installed). Returns how many entries were added.
+pub fn ensure_codex_trusted_dirs_in(codex_home: &Path, dirs: &[String]) -> Result<usize> {
+    if dirs.is_empty() || !codex_home.is_dir() {
+        return Ok(0);
+    }
+    let path = codex_home.join("config.toml");
+    let text = if path.is_file() { std::fs::read_to_string(&path)? } else { String::new() };
+    let mut doc = text.parse::<toml_edit::DocumentMut>().context("parsing ~/.codex/config.toml")?;
+    let mut added = 0usize;
+    let mut normalized = Vec::new();
+    for raw in dirs {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == crate::config::NO_PROJECT_NAME {
+            continue;
+        }
+        let expanded = crate::config::expand_home(trimmed);
+        let p = Path::new(&expanded);
+        let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let mut s = canonical.to_string_lossy().into_owned();
+        while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
+            s.pop();
+        }
+        if !s.is_empty() && !normalized.contains(&s) {
+            normalized.push(s);
+        }
+    }
+    if normalized.is_empty() {
+        return Ok(0);
+    }
+    let projects_entry = doc.entry("projects").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+    let Some(projects_table) = projects_entry.as_table_like_mut() else {
+        bail!("projects in {} is not a TOML table", path.display());
+    };
+    for dir in normalized {
+        let already_set = projects_table
+            .get(&dir)
+            .and_then(|item| item.get("trust_level"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| !v.trim().is_empty());
+        if already_set {
+            continue;
+        }
+        let entry = projects_table.entry(&dir).or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let Some(table) = entry.as_table_like_mut() else { continue };
+        table.insert("trust_level", toml_edit::value("trusted"));
+        added += 1;
+    }
+    if added > 0 {
+        let mut out = doc.to_string();
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        write_file(&path, &out, false)?;
+    }
+    Ok(added)
+}
+
+/// Ensures each project folder in `dirs` is trusted in the local `~/.codex/config.toml` when Codex is present.
+pub fn ensure_codex_trusted_dirs(dirs: &[String]) -> Result<usize> {
+    ensure_codex_trusted_dirs_in(&crate::hosts::codex::home(), dirs)
+}
+
 /// Snapshot of supported primary local coding agent host statuses for Peerly's "本机 Agent" panel.
 pub fn host_agents_status(exe: &Path) -> crate::proto::HostAgentsReport {
     if Config::read().headless {
@@ -3927,5 +3991,55 @@ mod tests {
         assert!(!codex_sandbox_network_access_in(&dir));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_codex_trusted_dirs_adds_missing_and_preserves_untrusted_and_comments() {
+        let root = std::env::temp_dir().join(format!("rn-codex-trust-{}", ulid::Ulid::generate()));
+        let missing_home = root.join("no-codex");
+        assert_eq!(ensure_codex_trusted_dirs_in(&missing_home, &["/tmp/a".into()]).unwrap(), 0);
+        assert!(!missing_home.exists(), "must not create ~/.codex when Codex is not installed");
+
+        let codex_home = root.join("codex");
+        let p1 = root.join("repo-one");
+        let p2 = root.join("repo-two");
+        let p_untrusted = root.join("repo-blocked");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        std::fs::create_dir_all(&p_untrusted).unwrap();
+
+        let p1_canon = p1.canonicalize().unwrap().to_string_lossy().into_owned();
+        let p2_canon = p2.canonicalize().unwrap().to_string_lossy().into_owned();
+        let blocked_canon = p_untrusted.canonicalize().unwrap().to_string_lossy().into_owned();
+
+        let cfg = codex_home.join("config.toml");
+        let blocked_key = toml_edit::Key::new(&blocked_canon);
+        std::fs::write(
+            &cfg,
+            format!(
+                "# keep this comment\nmodel = \"gpt-6.2-sol\"\n\n[projects.{blocked_key}]\ntrust_level = \"untrusted\"\n"
+            ),
+        )
+        .unwrap();
+
+        let added = ensure_codex_trusted_dirs_in(
+            &codex_home,
+            &[p1.to_string_lossy().into_owned(), p2.to_string_lossy().into_owned(), blocked_canon.clone()],
+        )
+        .unwrap();
+        assert_eq!(added, 2);
+
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        assert!(text.contains("# keep this comment"));
+        let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["projects"][&p1_canon]["trust_level"].as_str(), Some("trusted"));
+        assert_eq!(doc["projects"][&p2_canon]["trust_level"].as_str(), Some("trusted"));
+        assert_eq!(doc["projects"][&blocked_canon]["trust_level"].as_str(), Some("untrusted"));
+
+        // Second call is a no-op.
+        assert_eq!(ensure_codex_trusted_dirs_in(&codex_home, &[p1_canon, p2_canon, blocked_canon]).unwrap(), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

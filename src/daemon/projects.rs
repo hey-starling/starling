@@ -354,6 +354,12 @@ impl Daemon {
             )?;
         }
         self.reload_config();
+        if !cfg!(test) {
+            let dirs: Vec<String> = project.folder_paths().map(str::to_string).collect();
+            if let Err(e) = crate::setup::ensure_codex_trusted_dirs(&dirs) {
+                super::log(&format!("syncing Codex trusted dirs for {}: {e:#}", project.name()));
+            }
+        }
         Ok(ProjectSaved {
             project,
             state: if new { "added" } else { "updated" }.into(),
