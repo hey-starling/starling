@@ -2,7 +2,9 @@
 //! merely written recently. A shared app-server can hold several threads after their TUI has closed.
 
 pub mod app_server;
+pub(crate) mod host;
 mod turn;
+pub(crate) use host::CodexHost;
 pub use turn::turn_running;
 
 use anyhow::Result;

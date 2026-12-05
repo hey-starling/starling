@@ -2,6 +2,9 @@
 //! files an Antigravity process holds open read-write, never closed history files. Metadata (`title`, `workspace_uris`,
 //! `archived`, subagent links) is read strictly read-only from `conversation_summaries.db`.
 
+pub(crate) mod host;
+pub(crate) use host::AgyHost;
+
 use crate::hosts::codex::{Session, uuid};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
