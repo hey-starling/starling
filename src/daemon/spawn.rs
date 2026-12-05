@@ -1972,6 +1972,10 @@ impl Daemon {
                 )
                 .with("session", name);
                 self.failed(&ids, &job.project, why);
+            } else if let Some(msg) = job.msgs.first()
+                && let Some(bid) = msg.board_id.as_deref()
+            {
+                self.on_board_stage_launch_failed(bid, msg, &why.text);
             }
             return;
         };
