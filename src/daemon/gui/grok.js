@@ -241,7 +241,7 @@ function mountGrokProjects({ call, esc, toast, confirm, onEnter, onLeave, onRece
   const field = (name, label, value, extra = "") =>
     `<label class="grok-field"><span>${label}</span><input name="${name}" value="${esc(value)}" ${extra}></label>`;
   const BRAND =
-    typeof globalThis !== "undefined" && globalThis.PEERLY_BRAND ? globalThis.PEERLY_BRAND : "Peerly";
+    typeof globalThis !== "undefined" && globalThis.PEERLY_BRAND ? globalThis.PEERLY_BRAND : "Starling";
 
   function accountCard(view) {
     const account = view.account;
