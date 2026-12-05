@@ -3001,25 +3001,28 @@ mod tests {
         )
         .unwrap();
         let bid = created.board.board_id;
-        record_board_msg(&d, "m-auth", "chunlin/terminal", "chunlin/starling-codex-lead", &bid, 1000, true, None);
+        let t0 = created.board.created_at;
+        let fail_at = t0 + 1;
+        record_board_msg(&d, "m-auth", "chunlin/terminal", "chunlin/starling-codex-lead", &bid, t0, true, None);
         {
             let g = d.lock_inner();
             let why = crate::store::Why::new("turn_failed", "unauthorized")
                 .with("reason", "unauthorized: Your access token could not be refreshed. Please sign in again.");
-            g.store.status("m-auth", "turn_failed", 2000, &why).unwrap();
+            g.store.status("m-auth", "turn_failed", fail_at, &why).unwrap();
         }
-        let detail = d.board_detail_with(&bid, None, None, None, 2500).unwrap();
+        let detail = d.board_detail_with(&bid, None, None, None, fail_at + 100).unwrap();
         let err = detail.auth_error.as_ref().expect("unresolved Codex unauthorized must surface on detail");
         assert_eq!(err.agent, "codex");
-        assert_eq!(err.at, 2000);
+        assert_eq!(err.at, fail_at);
         assert!(err.message.contains("unauthorized"));
         assert!(detail.board.auth_error);
 
-        let list = d.boards_at(false, 2500).unwrap();
+        let list = d.boards_at(false, fail_at + 100).unwrap();
         let row = list.iter().find(|b| b.board_id == bid).unwrap();
         assert!(row.auth_error);
 
         // Once a newer board event lands after the failure, the auth banner clears automatically.
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let _ = d
             .board_action(
                 "codex:lead".into(),
