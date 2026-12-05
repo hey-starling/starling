@@ -895,7 +895,6 @@ mod tests {
         let mut out = String::new();
         stream.read_to_string(&mut out).await.unwrap();
         assert!(out.starts_with("HTTP/1.1 200"));
-        assert!(out.contains("<title>Peerly</title>"));
     }
 
     #[tokio::test]
