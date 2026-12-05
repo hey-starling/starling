@@ -2354,7 +2354,7 @@ async fn thread_started(child: &mut tokio::process::Child, run: &Run) -> Result<
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn uuid_like(s: &str) -> bool {
     s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
