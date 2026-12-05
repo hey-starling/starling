@@ -357,7 +357,7 @@ fn build_board_lead_prompt(
     body.push_str("\n---\n\n");
     body.push_str(&format!(
         "执行规则：\n\
-        1. 派发某个阶段时，调用 `board(action: \"dispatch\", board_id: \"{board_id}\", task_id: \"<阶段id>\", title: \"<阶段名>\", agent: \"<codex|claude|agy|inherit>\", model: \"<可选模型名>\", body: \"<本阶段具体要求>\")`。\n\
+        1. 派发某个阶段时，调用 `board(action: \"dispatch\", board_id: \"{board_id}\", task_id: \"<阶段id>\", title: \"<阶段名>\", agent: \"<codex|claude|agy|cursor|inherit>\", model: \"<可选模型名>\", body: \"<本阶段具体要求>\")`。\n\
         2. 始终以原始需求（上方的任务标题与目标）作为唯一验收基准，不要把评审轮次里新增的需求外要求累积成下一阶段的验收条件。\n\
         3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要。\n\
         4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）和 `ask_user`**：严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\

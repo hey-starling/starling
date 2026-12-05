@@ -58,22 +58,6 @@ fn block(text: &str) -> String {
     json!({ "decision": "block", "reason": text }).to_string()
 }
 
-struct CursorHooks;
-impl Hooks for CursorHooks {
-    fn env_dir_key(&self) -> Option<&'static str> {
-        Some("CURSOR_PROJECT_DIR")
-    }
-
-    fn can_inject(&self, event: &str) -> bool {
-        event != "user-prompt-submit"
-    }
-
-    fn format_output(&self, _event: &str, ev: &str, text: &str) -> Option<String> {
-        let v = if ev == "stop" { json!({ "followup_message": text }) } else { json!({ "additional_context": text }) };
-        Some(v.to_string())
-    }
-}
-
 struct GrokHooks;
 impl Hooks for GrokHooks {
     fn can_inject(&self, event: &str) -> bool {
@@ -130,17 +114,6 @@ impl Hooks for OpencodeHooks {
         (event == "poll").then(|| text.to_string())
     }
 }
-
-pub static CURSOR: SimpleHost = SimpleHost {
-    id: "cursor",
-    display_name: "Cursor",
-    cli_name: "cursor-agent",
-    multiplexed: true,
-    env_vars: &["CURSOR_AGENT"],
-    session_env: None,
-    client_matcher: |n| n.contains("cursor"),
-    hooks: Some(&CursorHooks),
-};
 
 pub static GROK: SimpleHost = SimpleHost {
     id: "grok",

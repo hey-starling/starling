@@ -90,6 +90,7 @@ pub(super) enum Agent {
     Codex,
     Claude,
     Agy,
+    Cursor,
 }
 
 impl Agent {
@@ -98,16 +99,18 @@ impl Agent {
             "codex" => Some(Agent::Codex),
             "claude" | agent::CLAUDE_CODE => Some(Agent::Claude),
             agent::AGY => Some(Agent::Agy),
+            "cursor" | "cursor-agent" => Some(Agent::Cursor),
             _ => None,
         }
     }
 
-    /// Its name in session keys (`codex:<thread>`, `claude-code:<session>`, `agy:<conversation>`).
+    /// Its name in session keys (`codex:<thread>`, `claude-code:<session>`, `agy:<conversation>`, `cursor:<session>`).
     pub(super) fn kind(self) -> &'static str {
         match self {
             Agent::Codex => "codex",
             Agent::Claude => agent::CLAUDE_CODE,
             Agent::Agy => agent::AGY,
+            Agent::Cursor => "cursor",
         }
     }
 
@@ -116,6 +119,7 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::Claude => "claude",
             Agent::Agy => "agy",
+            Agent::Cursor => "cursor-agent",
         }
     }
 
@@ -1029,13 +1033,16 @@ impl Daemon {
         match named {
             Some(n) => {
                 let a = Agent::named(&n).ok_or_else(|| {
-                    none(format!("[new_session] names the agent '{n}'; it takes codex, claude, or agy"))
+                    none(format!("[new_session] names the agent '{n}'; it takes codex, claude, agy, or cursor"))
                 })?;
                 let bin = at(a)
                     .ok_or_else(|| none(format!("{} isn't installed and set up for {}", a.shown(), crate::BRAND)))?;
                 Ok((a, bin))
             }
-            None => [Agent::Codex, Agent::Claude, Agent::Agy].into_iter().find_map(|a| Some((a, at(a)?))).ok_or(None),
+            None => [Agent::Codex, Agent::Claude, Agent::Agy, Agent::Cursor]
+                .into_iter()
+                .find_map(|a| Some((a, at(a)?)))
+                .ok_or(None),
         }
     }
 
