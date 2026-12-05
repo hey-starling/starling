@@ -45,8 +45,11 @@
 
 ## 验证
 
+- **不在本地跑单测**：不要在本地执行 `cargo test`，单测与集成测试统一交由 GitHub Actions CI 运行。
+- 本地仅做格式化与静态检查：
+
 ```sh
-cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
+cargo fmt && cargo clippy --all-targets -- -D warnings
 ```
 
 PR 的 macOS job 跑 fmt 和 clippy；macOS 的 `cargo test` 在发布工作流里跑。改了打包或签名脚本时，再跑：
