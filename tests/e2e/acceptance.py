@@ -1019,7 +1019,7 @@ def gui_security(gui):
         status, _ = gui.request("/api", dict(id=9, op="projects"), headers)
         expect(status == 403, (headers, status))
     status, value = gui.request("/projects")
-    expect(status == 200 and "<title>Peerly</title>" in value, "Peerly project page unavailable")
+    expect(status == 200 and "<title>Starling</title>" in value, "Starling project page unavailable")
     for legacy in ("/", "/app.js", "/style.css"):
         status, _ = gui.request(legacy)
         expect(status == 404, (legacy, status))
