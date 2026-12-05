@@ -309,6 +309,30 @@ fn last_activity_at(board: &BoardSummary, messages: &[MessageRecord]) -> i64 {
     board.updated_at.max(msg_max)
 }
 
+const STAGE_LAUNCH_ERR_PREFIX_ZH: &str = "启动失败：";
+const STAGE_LAUNCH_ERR_PREFIX_EN: &str = "Launch failed: ";
+
+fn format_stage_launch_error_note(lang: crate::i18n::Lang, reason: &str) -> String {
+    let trimmed = reason.trim();
+    let detail = if trimmed.is_empty() { lang.pick("未知错误", "unknown error") } else { trimmed };
+    format!("{}{detail}", lang.pick(STAGE_LAUNCH_ERR_PREFIX_ZH, STAGE_LAUNCH_ERR_PREFIX_EN))
+}
+
+fn is_stage_launch_error_note(note: &str) -> bool {
+    let trimmed = note.trim();
+    trimmed.starts_with(STAGE_LAUNCH_ERR_PREFIX_ZH) || trimmed.starts_with(STAGE_LAUNCH_ERR_PREFIX_EN)
+}
+
+fn extract_board_task_id(body: &str) -> Option<String> {
+    let needle = "\"task_id\": \"";
+    let start = body.find(needle)? + needle.len();
+    let rest = &body[start..];
+    let end = rest.find('"')?;
+    let id = rest[..end].trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_board_lead_prompt(
     board_id: &str,
     title: &str,
@@ -316,6 +340,7 @@ fn build_board_lead_prompt(
     skill_md: &str,
     worktree: Option<&str>,
     branch: Option<&str>,
+    initial_update: Option<&str>,
 ) -> String {
     let mut body = format!(
         "你是协作黑板「{title}」(`board_id: \"{board_id}\"`) 的后台调度者，负责按下方工作流 Skill 推进任务。\n"
@@ -338,9 +363,14 @@ fn build_board_lead_prompt(
         4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）和 `ask_user`**：严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\
         5. 评审阶段返回 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的才调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话修改；如果评审要求超出原始需求（如新增状态/交互流程、或顺手修原版老问题），或同一评审阶段累计 `blocked` 超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次，不要自动打回，直接调用 `ask_user` 请主人决定。\n\
         6. 如流程要求人工确认或遇到分叉需要主人决策，调用 `ask_user` 请主人决定。\n\
-        7. 全部阶段完成后，在黑板贴一条总结即可结束。\n\n\
-        现在请直接派发第一个阶段（无需先调用 `board(read)`）。"
+        7. 全部阶段完成后，在黑板贴一条总结即可结束。\n\n"
     ));
+    if let Some(update) = initial_update.map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str("第一阶段已由系统直启并回报如下最新进展（无需重复派发已完成阶段）：\n\n");
+        body.push_str(update);
+    } else {
+        body.push_str("现在请直接派发第一个阶段（无需先调用 `board(read)`）。");
+    }
     body
 }
 
@@ -893,8 +923,9 @@ impl Daemon {
             Some((wt, br)) => (Some(wt), Some(br)),
             None => (None, None),
         };
-        // Start with no pre-populated stage rows; each stage appears as the Lead Agent actually dispatches it.
+        // Start with no pre-populated future stage rows; stage-1 is launched directly below so it turns active immediately.
         let tasks: Vec<BoardTaskUpdate> = Vec::new();
+        let first_stage = stages.first().cloned();
         let run = BoardWorkflowRun {
             project: p.name(),
             workflow_id: chosen_wf.map(|w| w.id.clone()),
@@ -906,6 +937,7 @@ impl Daemon {
             lead_session: None,
             worktree: worktree.clone(),
             branch: branch.clone(),
+            skill_md: Some(skill_md.clone()),
         };
 
         {
@@ -925,16 +957,32 @@ impl Daemon {
                 now,
             })?;
             self.save_workflow_run(&g, &board_id, &run)?;
-            self.launch_board_lead(
-                &mut g,
-                &p,
-                &board_id,
-                &title,
-                &goal,
-                &skill_md,
-                worktree.as_deref(),
-                branch.as_deref(),
-            )?;
+            if let Some(stage) = first_stage.as_ref() {
+                self.dispatch_first_stage(
+                    &mut g,
+                    &p,
+                    &caller,
+                    &board_id,
+                    &title,
+                    &goal,
+                    stage,
+                    worktree.as_deref(),
+                    branch.as_deref(),
+                    now,
+                )?;
+            } else {
+                self.launch_board_lead(
+                    &mut g,
+                    &p,
+                    &board_id,
+                    &title,
+                    &goal,
+                    &skill_md,
+                    worktree.as_deref(),
+                    branch.as_deref(),
+                    None,
+                )?;
+            }
         }
         self.board_detail(&board_id)
     }
@@ -943,6 +991,198 @@ impl Daemon {
         self.load_workflow_run(g, board_id)
             .and_then(|r| r.lead_session)
             .is_some_and(|lead| lead == self.addr(session_name))
+    }
+
+    /// Directly dispatches stage-1 at `board_start` without waiting for a hidden Lead Agent cold-start round-trip.
+    /// If launching the stage fails synchronously, records `stage-1` as `blocked` with the exact error reason so the
+    /// UI surfaces the failure state immediately instead of stalling in `active`.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_first_stage(
+        self: &Arc<Self>,
+        g: &mut Inner,
+        p: &crate::config::Project,
+        caller: &CallerIdentity,
+        board_id: &str,
+        title: &str,
+        goal: &str,
+        stage: &crate::config::WorkflowStage,
+        worktree: Option<&str>,
+        branch: Option<&str>,
+        now: i64,
+    ) -> Result<()> {
+        let lang = self.lang();
+        let task_id = "stage-1";
+        let stage_title = if stage.name.trim().is_empty() {
+            lang.pick("执行", "Execute").to_string()
+        } else {
+            stage.name.trim().to_string()
+        };
+        let agent = match stage.agent.trim().to_ascii_lowercase().as_str() {
+            "" | "inherit" => "inherit",
+            "auto" => "auto",
+            "codex" => "codex",
+            "claude" | "claude-code" => "claude",
+            "agy" => "agy",
+            other => {
+                let err = format!("unsupported stage agent '{other}'");
+                self.record_board_stage_failure(g, caller, board_id, task_id, Some(&stage_title), &err, now)?;
+                return Ok(());
+            }
+        };
+        let launch = match self.launch_for_board(p, agent, stage.model.clone(), worktree) {
+            Ok(l) => l,
+            Err(e) => {
+                let reason = format!("{e:#}");
+                self.record_board_stage_failure(g, caller, board_id, task_id, Some(&stage_title), &reason, now)?;
+                return Ok(());
+            }
+        };
+        let note = stage_label(&p.name(), stage);
+        let event_body = lang
+            .pick(
+                &format!("已直启首阶段「{stage_title}」（{note}）"),
+                &format!("Started first stage '{stage_title}' ({note})"),
+            )
+            .to_string();
+        g.store.append_board_event(&BoardEventInput {
+            board_id,
+            op_id: &Ulid::generate().to_string(),
+            author_addr: &caller.author_addr,
+            author_key: &caller.author_key,
+            caller_aliases: &caller.aliases,
+            is_local_owner: true,
+            kind: BoardEventKind::TaskUpsert,
+            body: &event_body,
+            task: Some(&BoardTaskUpdate {
+                task_id: task_id.into(),
+                title: Some(stage_title.clone()),
+                assignee: None,
+                state: Some(BoardTaskState::Active),
+                note: Some(note),
+            }),
+            meta: None,
+            archived: None,
+            files: &[],
+            now,
+        })?;
+        let worker_body = build_board_worker_prompt(
+            board_id,
+            task_id,
+            title,
+            goal,
+            &stage_title,
+            worktree,
+            branch,
+            &stage.instructions,
+        );
+        let msg = Message {
+            id: Ulid::generate().to_string(),
+            from: self.addr("terminal"),
+            from_agent: None,
+            from_repo: None,
+            from_project: Some(p.name()),
+            to: format!("{}/{}", self.person, p.name()),
+            via: None,
+            reply_to: None,
+            body: worker_body,
+            summary: Some(format!("{title} · {stage_title}")),
+            wake: true,
+            notify: false,
+            sent_at: now,
+            approval: None,
+            files: Vec::new(),
+            from_started: false,
+            desk: None,
+            board_id: Some(board_id.to_string()),
+        };
+        self.start_board_stage(g, p.name(), launch, msg);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_board_stage_failure(
+        &self,
+        g: &mut Inner,
+        caller: &CallerIdentity,
+        board_id: &str,
+        task_id: &str,
+        title: Option<&str>,
+        reason: &str,
+        now: i64,
+    ) -> Result<()> {
+        let lang = self.lang();
+        let err_note = format_stage_launch_error_note(lang, reason);
+        let label = title.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(task_id);
+        let event_body =
+            lang.pick(&format!("阶段「{label}」{err_note}"), &format!("Stage '{label}' {err_note}")).to_string();
+        g.store.append_board_event(&BoardEventInput {
+            board_id,
+            op_id: &Ulid::generate().to_string(),
+            author_addr: &caller.author_addr,
+            author_key: &caller.author_key,
+            caller_aliases: &caller.aliases,
+            is_local_owner: true,
+            kind: BoardEventKind::TaskUpsert,
+            body: &event_body,
+            task: Some(&BoardTaskUpdate {
+                task_id: task_id.into(),
+                title: title.map(String::from),
+                assignee: None,
+                state: Some(BoardTaskState::Blocked),
+                note: Some(err_note),
+            }),
+            meta: None,
+            archived: None,
+            files: &[],
+            now,
+        })?;
+        Ok(())
+    }
+
+    /// Surfaces an asynchronous stage or Lead Agent spawn failure onto the board so the task never stays stuck in
+    /// `active` silently.
+    pub(super) fn on_board_stage_launch_failed(&self, board_id: &str, msg: &Message, reason: &str) {
+        let now = util::now_ms();
+        let mut g = self.lock_inner();
+        let Ok(Some(_)) = g.store.board_summary(board_id) else {
+            return;
+        };
+        let Ok(caller) = self.board_caller(&g, "desktop:ui", Some(board_id)) else {
+            return;
+        };
+        if let Some(task_id) = extract_board_task_id(&msg.body) {
+            let existing =
+                g.store.board_tasks(board_id).ok().and_then(|tasks| tasks.into_iter().find(|t| t.task_id == task_id));
+            if existing.as_ref().is_some_and(|t| t.state == BoardTaskState::Done) {
+                return;
+            }
+            let title = existing.as_ref().map(|t| t.title.clone()).filter(|s| !s.trim().is_empty());
+            if let Err(e) =
+                self.record_board_stage_failure(&mut g, &caller, board_id, &task_id, title.as_deref(), reason, now)
+            {
+                super::log(&format!("recording board stage failure for {board_id}/{task_id}: {e:#}"));
+            }
+        } else {
+            let lang = self.lang();
+            let err_note = format_stage_launch_error_note(lang, reason);
+            let event_body =
+                lang.pick(&format!("后台调度者{err_note}"), &format!("Workflow orchestrator {err_note}")).to_string();
+            let _ = g.store.append_board_event(&BoardEventInput {
+                board_id,
+                op_id: &Ulid::generate().to_string(),
+                author_addr: &caller.author_addr,
+                author_key: &caller.author_key,
+                caller_aliases: &caller.aliases,
+                is_local_owner: true,
+                kind: BoardEventKind::Post,
+                body: &event_body,
+                task: None,
+                meta: None,
+                archived: None,
+                files: &[],
+                now,
+            });
+        }
     }
 
     /// Launches the hidden Lead Agent session that reads the workflow Skill and dispatches stages via `board(dispatch)`.
@@ -957,13 +1197,14 @@ impl Daemon {
         skill_md: &str,
         worktree: Option<&str>,
         branch: Option<&str>,
+        initial_update: Option<&str>,
     ) -> Result<()> {
         let mut launch = self.launch_for_board(p, "inherit", None, None)?;
         if launch.agent == super::spawn::Agent::Codex && launch.model.is_none() {
             launch.model = Some(BOARD_LEAD_CODEX_MODEL.to_string());
         }
         launch.headless = true;
-        let body = build_board_lead_prompt(board_id, title, goal, skill_md, worktree, branch);
+        let body = build_board_lead_prompt(board_id, title, goal, skill_md, worktree, branch, initial_update);
         let msg = Message {
             id: Ulid::generate().to_string(),
             from: self.addr("terminal"),
@@ -1043,6 +1284,7 @@ impl Daemon {
             lead_session: None,
             worktree: None,
             branch: None,
+            skill_md: None,
         });
         if run.worktree.as_deref().is_none_or(|w| !Path::new(w).is_dir())
             && let Some((wt, br)) = prepared_wt
@@ -1116,6 +1358,26 @@ impl Daemon {
         if let Some(ref target) = existing_assignee {
             dispatch_aliases.push(target.clone());
         }
+        let launch = if existing_assignee.is_none() {
+            match self.launch_for_board(&p, &agent, model.clone(), run.worktree.as_deref()) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    let reason = format!("{e:#}");
+                    let _ = self.record_board_stage_failure(
+                        &mut g,
+                        &caller,
+                        board_id,
+                        &task_id,
+                        Some(&stage_view.name),
+                        &reason,
+                        now,
+                    );
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let event = g.store.append_board_event(&BoardEventInput {
             board_id,
             op_id: &Ulid::generate().to_string(),
@@ -1179,7 +1441,7 @@ impl Daemon {
             }
             return Ok(event);
         }
-        let launch = self.launch_for_board(&p, &agent, model, run.worktree.as_deref())?;
+        let launch = launch.expect("launch prepared for new worker");
         let msg = Message {
             id: Ulid::generate().to_string(),
             from: self.addr("terminal"),
@@ -1204,7 +1466,100 @@ impl Daemon {
         Ok(event)
     }
 
-    /// Wakes the hidden Lead Agent via Reason Network's native session wakeup whenever a worker finishes or blocks a task.
+    /// Wakes an already-bound Lead Agent, or lazily launches one on demand when stage-1 was launched directly.
+    fn wake_or_launch_board_lead(
+        self: &Arc<Self>,
+        board_id: &str,
+        run: &BoardWorkflowRun,
+        summary: &BoardSummary,
+        wake_body: String,
+        wake_summary: String,
+    ) {
+        if let Some(lead_addr) = run.lead_session.clone().filter(|s| !s.is_empty()) {
+            let this = self.clone();
+            let bid = board_id.to_string();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Err(e) = this
+                        .send_idempotent(
+                            "cli:terminal".into(),
+                            &lead_addr,
+                            &wake_body,
+                            Some(wake_summary),
+                            None,
+                            true,
+                            false,
+                            None,
+                            Vec::new(),
+                            None,
+                            None,
+                            Some(bid.clone()),
+                        )
+                        .await
+                    {
+                        super::log(&format!("board lead wakeup failed for {bid} -> {lead_addr}: {e:#}"));
+                    }
+                });
+            }
+            return;
+        }
+        let Some(p) = self.resolve_project(&run.project) else {
+            super::log(&format!("board lazy lead launch skipped: project '{}' not found", run.project));
+            return;
+        };
+        let skill_md = run
+            .skill_md
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                run.workflow_id
+                    .as_deref()
+                    .and_then(|id| p.workflows.iter().find(|w| w.id == id))
+                    .and_then(|w| w.skill.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| Self::render_stages_as_skill(&run.workflow_name, &run.stages));
+        let mut g = self.lock_inner();
+        if let Err(e) = self.launch_board_lead(
+            &mut g,
+            &p,
+            board_id,
+            &summary.title,
+            &summary.goal,
+            &skill_md,
+            run.worktree.as_deref(),
+            run.branch.as_deref(),
+            Some(&wake_body),
+        ) {
+            let reason = format!("{e:#}");
+            super::log(&format!("board lazy lead launch failed for {board_id}: {reason}"));
+            let now = util::now_ms();
+            if let Ok(caller) = self.board_caller(&g, "desktop:ui", Some(board_id)) {
+                let lang = self.lang();
+                let err_note = format_stage_launch_error_note(lang, &reason);
+                let event_body = lang
+                    .pick(&format!("后台调度者{err_note}"), &format!("Workflow orchestrator {err_note}"))
+                    .to_string();
+                let _ = g.store.append_board_event(&BoardEventInput {
+                    board_id,
+                    op_id: &Ulid::generate().to_string(),
+                    author_addr: &caller.author_addr,
+                    author_key: &caller.author_key,
+                    caller_aliases: &caller.aliases,
+                    is_local_owner: true,
+                    kind: BoardEventKind::Post,
+                    body: &event_body,
+                    task: None,
+                    meta: None,
+                    archived: None,
+                    files: &[],
+                    now,
+                });
+            }
+        }
+    }
+
+    /// Wakes (or lazily launches) the hidden Lead Agent whenever a worker finishes or blocks a task.
     fn maybe_wake_lead_on_post(
         self: &Arc<Self>,
         board_id: &str,
@@ -1219,15 +1574,25 @@ impl Daemon {
             Some(BoardTaskState::Blocked) => "blocked",
             _ => return,
         };
-        let (lead_addr, title, blocked_count) = {
+        let (run, summary, blocked_count) = {
             let g = self.lock_inner();
             let Some(run) = self.load_workflow_run(&g, board_id) else {
                 return;
             };
-            let Some(lead) = run.lead_session.filter(|s| !s.is_empty() && s != caller_addr) else {
+            if run.lead_session.as_deref() == Some(caller_addr) {
+                return;
+            }
+            // Single-stage default workflow with no custom workflow config finishes immediately without needing a Lead.
+            if run.lead_session.is_none()
+                && task.state == Some(BoardTaskState::Done)
+                && run.stages.len() <= 1
+                && run.workflow_id.is_none()
+            {
+                return;
+            }
+            let Some(summary) = g.store.board_summary(board_id).ok().flatten() else {
                 return;
             };
-            let title = g.store.board_summary(board_id).ok().flatten().map(|s| s.title).unwrap_or_default();
             let blocked_count = if task.state == Some(BoardTaskState::Blocked) {
                 g.store
                     .board_events(board_id, None, None)
@@ -1236,51 +1601,27 @@ impl Daemon {
             } else {
                 0
             };
-            (lead, title, blocked_count)
+            (run, summary, blocked_count)
         };
-        let summary = extract_board_summary(post_body, BOARD_WAKE_SUMMARY_MAX_CHARS);
+        let summary_text = extract_board_summary(post_body, BOARD_WAKE_SUMMARY_MAX_CHARS);
         let wake_body = build_board_lead_wake_prompt(
             board_id,
-            &title,
+            &summary.title,
             &task.task_id,
             caller_addr,
             state_label,
             event_seq,
-            &summary,
+            &summary_text,
             blocked_count,
         );
-        let this = self.clone();
-        let bid = board_id.to_string();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                if let Err(e) = this
-                    .send_idempotent(
-                        "cli:terminal".into(),
-                        &lead_addr,
-                        &wake_body,
-                        Some(format!("黑板进展：{title}")),
-                        None,
-                        true,
-                        false,
-                        None,
-                        Vec::new(),
-                        None,
-                        None,
-                        Some(bid.clone()),
-                    )
-                    .await
-                {
-                    super::log(&format!("board lead wakeup failed for {bid} -> {lead_addr}: {e:#}"));
-                }
-            });
-        }
+        self.wake_or_launch_board_lead(board_id, &run, &summary, wake_body, format!("黑板进展：{}", summary.title));
     }
 
-    /// Manually wakes the Lead Agent from the board UI (`"next"` or `"bounce"`).
+    /// Manually wakes (or lazily launches) the Lead Agent from the board UI (`"next"` or `"bounce"`).
     pub(super) fn board_advance(self: &Arc<Self>, board_id: String, action: String) -> Result<BoardDetail> {
         let lang = self.lang();
         let is_bounce = action.trim().eq_ignore_ascii_case("bounce");
-        let (lead_addr, title) = {
+        let (run, summary) = {
             let g = self.lock_inner();
             let Some(run) = self.load_workflow_run(&g, &board_id) else {
                 bail!("{}", lang.pick("这块看板没有绑定工作流", "This board has no attached workflow"));
@@ -1288,47 +1629,23 @@ impl Daemon {
             let Some(summary) = g.store.board_summary(&board_id)? else {
                 bail!("board not found: {board_id}");
             };
-            (run.lead_session, summary.title)
+            (run, summary)
         };
-        if let Some(lead) = lead_addr {
-            let instruction = if is_bounce {
-                format!(
-                    "主人在看板「{title}」(`board_id: \"{board_id}\"`) 点击了「打回修改」，请查看黑板最新记录并派发上一阶段修改。"
-                )
-            } else {
-                format!(
-                    "主人在看板「{title}」(`board_id: \"{board_id}\"`) 确认推进，请查看黑板最新记录并派发下一阶段。"
-                )
-            };
-            let this = self.clone();
-            let bid = board_id.clone();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = this
-                        .send_idempotent(
-                            "cli:terminal".into(),
-                            &lead,
-                            &instruction,
-                            Some(format!("主人指示：{title}")),
-                            None,
-                            true,
-                            false,
-                            None,
-                            Vec::new(),
-                            None,
-                            None,
-                            Some(bid),
-                        )
-                        .await;
-                });
-            }
-        }
+        let title = summary.title.clone();
+        let instruction = if is_bounce {
+            format!(
+                "主人在看板「{title}」(`board_id: \"{board_id}\"`) 点击了「打回修改」，请查看黑板最新记录并派发上一阶段修改。"
+            )
+        } else {
+            format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 确认推进，请查看黑板最新记录并派发下一阶段。")
+        };
+        self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人指示：{title}"));
         self.board_detail(&board_id)
     }
 
-    /// Wakes the workflow Lead Agent to retry a blocked stage after enabling Codex sandbox network access.
+    /// Wakes (or lazily launches) the workflow Lead Agent to retry a blocked stage after enabling Codex sandbox network access.
     pub(super) fn board_retry_stage(self: &Arc<Self>, board_id: &str, task_id: Option<&str>) -> Result<()> {
-        let (lead_addr, title) = {
+        let (run, summary) = {
             let g = self.lock_inner();
             let Some(run) = self.load_workflow_run(&g, board_id) else {
                 return Ok(());
@@ -1336,41 +1653,18 @@ impl Daemon {
             let Some(summary) = g.store.board_summary(board_id)? else {
                 return Ok(());
             };
-            (run.lead_session, summary.title)
+            (run, summary)
         };
-        if let Some(lead) = lead_addr {
-            let target_hint = task_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|id| format!("任务 `{id}`"))
-                .unwrap_or_else(|| "当前阻塞阶段".into());
-            let instruction = format!(
-                "主人已为 Codex 开启「允许沙箱联网」（`sandbox_workspace_write.network_access = true`）。\n\
-                请立即调用 `board(action: \"dispatch\", board_id: \"{board_id}\", ...)` 重试{target_hint}，继续完成之前因沙箱无网受阻的步骤。"
-            );
-            let this = self.clone();
-            let bid = board_id.to_string();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = this
-                        .send_idempotent(
-                            "cli:terminal".into(),
-                            &lead,
-                            &instruction,
-                            Some(format!("重试阶段：{title}")),
-                            None,
-                            true,
-                            false,
-                            None,
-                            Vec::new(),
-                            None,
-                            None,
-                            Some(bid),
-                        )
-                        .await;
-                });
-            }
-        }
+        let target_hint = task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|id| format!("任务 `{id}`"))
+            .unwrap_or_else(|| "当前阻塞阶段".into());
+        let instruction = format!(
+            "主人已为 Codex 开启「允许沙箱联网」（`sandbox_workspace_write.network_access = true`）。\n\
+            请立即调用 `board(action: \"dispatch\", board_id: \"{board_id}\", ...)` 重试{target_hint}，继续完成之前因沙箱无网受阻的步骤。"
+        );
+        self.wake_or_launch_board_lead(board_id, &run, &summary, instruction, format!("重试阶段：{}", summary.title));
         Ok(())
     }
 
@@ -1460,10 +1754,15 @@ impl Daemon {
             open_unavailable_reason: None,
             conflict_with: Vec::new(),
         };
+        let launch_error = (view.task.state == BoardTaskState::Blocked && is_stage_launch_error_note(&view.task.note))
+            .then(|| view.task.note.clone());
         let task_needle = format!("\"task_id\": \"{}\"", view.task.task_id);
         let dispatched_msg = messages.iter().rev().find(|r| r.message.body.contains(&task_needle));
         let mut assignee = view.task.assignee.trim().to_string();
         if assignee.is_empty() {
+            if let Some(err) = launch_error {
+                view.error = Some(err);
+            }
             if let Some(m) = dispatched_msg {
                 if let Some(sess) = m.delivered_session.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     assignee = sess.to_string();
@@ -1476,6 +1775,8 @@ impl Daemon {
             } else {
                 return view;
             }
+        } else if let Some(err) = launch_error {
+            view.error = Some(err);
         }
 
         // Check if a stand-in session took over for this assignee.
@@ -2158,11 +2459,13 @@ mod tests {
             )
             .unwrap();
         let bid = started.board.board_id.clone();
-        // Board does not pre-expose future stages; rows appear dynamically as dispatched.
-        assert!(started.tasks.is_empty());
+        // Stage-1 is launched directly as active; future stages stay hidden until dispatched.
+        assert_eq!(started.tasks.len(), 1);
+        assert_eq!(started.tasks[0].task.task_id, "stage-1");
+        assert_eq!(started.tasks[0].task.state, BoardTaskState::Active);
         assert_eq!(started.workflow.as_ref().unwrap().lead_session, None);
 
-        // Lead Agent dispatches stage-1 on codex / gpt-5.4 -> binds lead_session & activates stage-1.
+        // Lead Agent dispatches stage-1 on codex / gpt-5.4 -> binds lead_session & keeps stage-1 active.
         d.board_action(
             "codex:lead".into(),
             BoardRequestAction::Dispatch {
@@ -2251,6 +2554,7 @@ mod tests {
             "把新建任务页改成居中单输入框",
             "不要阶段预览和底部列表",
             "# 工作流",
+            None,
             None,
             None,
         );
@@ -2489,9 +2793,30 @@ mod tests {
             d.board_start("reason".into(), Some("dev-review".into()), "精简调度".into(), String::new(), None).unwrap();
         let bid = started.board.board_id.clone();
 
-        // Wait briefly for the spawned headless Lead command to record its args.
-        for _ in 0..30 {
-            if args_log.is_file() {
+        // Stage-1 is launched directly; once stage-1 reports done, the headless Lead Agent lazily launches with sol.
+        d.board_action(
+            "codex:worker".into(),
+            BoardRequestAction::Post {
+                board_id: bid.clone(),
+                op_id: None,
+                body: "首阶段完成".into(),
+                task: Some(BoardTaskUpdate {
+                    task_id: "stage-1".into(),
+                    title: None,
+                    assignee: Some(d.addr("worker")),
+                    state: Some(BoardTaskState::Done),
+                    note: None,
+                }),
+                meta: None,
+                files: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        // Wait briefly for the lazily spawned headless Lead command to record its args.
+        for _ in 0..40 {
+            let logged = std::fs::read_to_string(&args_log).unwrap_or_default();
+            if logged.contains("-m gpt-6.2-sol") {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -2713,5 +3038,104 @@ mod tests {
         assert!(!recovered.board.auth_error);
 
         let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_first_stage_surfaces_sync_and_async_launch_errors() {
+        let dir = std::env::temp_dir().join(format!("board-direct-err-{}", Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Synchronous launch failure (no CLI configured for codex): stage-1 is immediately marked blocked with error.
+        let mut p_sync = crate::config::Project::at(dir.display().to_string());
+        p_sync.name = Some("reason".into());
+        p_sync.workflows = vec![crate::config::ProjectWorkflow {
+            id: "dev".into(),
+            name: "开发".into(),
+            stages: vec![crate::config::WorkflowStage {
+                name: "出方案".into(),
+                agent: "codex".into(),
+                model: None,
+                instructions: String::new(),
+                confirm_before_next: false,
+            }],
+            skill: None,
+            layout: None,
+        }];
+        let (d_sync, state_sync) = test_daemon_on_disk(Config { projects: vec![p_sync], ..Default::default() });
+        let d_sync = Arc::new(d_sync);
+        let sync_started = d_sync
+            .board_start("reason".into(), Some("dev".into()), "同步报错测试".into(), String::new(), None)
+            .unwrap();
+        assert_eq!(sync_started.tasks.len(), 1);
+        assert_eq!(sync_started.tasks[0].task.task_id, "stage-1");
+        assert_eq!(sync_started.tasks[0].task.state, BoardTaskState::Blocked);
+        assert!(
+            sync_started.tasks[0].error.as_deref().is_some_and(|e| !e.is_empty()),
+            "expected sync launch error surfaced in task view.error, got: {:?}",
+            sync_started.tasks[0]
+        );
+
+        // 2. Asynchronous launch failure: stage-1 starts Active, then transitions to Blocked with error on spawn failure.
+        let fake_codex = dir.join("fake-codex");
+        std::fs::write(&fake_codex, "#!/bin/sh\nexit 0\n").unwrap();
+        crate::util::chmod(&fake_codex, 0o755).unwrap();
+        let mut p_async = crate::config::Project::at(dir.display().to_string());
+        p_async.name = Some("reason".into());
+        p_async.workflows = vec![crate::config::ProjectWorkflow {
+            id: "dev".into(),
+            name: "开发".into(),
+            stages: vec![crate::config::WorkflowStage {
+                name: "出方案".into(),
+                agent: "codex".into(),
+                model: None,
+                instructions: String::new(),
+                confirm_before_next: false,
+            }],
+            skill: None,
+            layout: None,
+        }];
+        let mut cfg_async = Config { projects: vec![p_async], ..Default::default() };
+        cfg_async.new_session.codex = Some(fake_codex.display().to_string());
+        let (d_async, state_async) = test_daemon_on_disk(cfg_async);
+        let d_async = Arc::new(d_async);
+        let async_started = d_async
+            .board_start("reason".into(), Some("dev".into()), "异步报错测试".into(), String::new(), None)
+            .unwrap();
+        let bid = async_started.board.board_id.clone();
+        assert_eq!(async_started.tasks[0].task.state, BoardTaskState::Active);
+
+        let failed_msg = Message {
+            id: Ulid::generate().to_string(),
+            from: d_async.addr("terminal"),
+            from_agent: None,
+            from_repo: None,
+            from_project: Some("reason".into()),
+            to: format!("{}/reason", d_async.person),
+            via: None,
+            reply_to: None,
+            body: build_board_worker_prompt(&bid, "stage-1", "异步报错测试", "", "出方案", None, None, ""),
+            summary: None,
+            wake: true,
+            notify: false,
+            sent_at: util::now_ms(),
+            approval: None,
+            files: Vec::new(),
+            from_started: false,
+            desk: None,
+            board_id: Some(bid.clone()),
+        };
+        d_async.on_board_stage_launch_failed(&bid, &failed_msg, "codex exited with status 1");
+        let after_fail = d_async.board_detail(&bid).unwrap();
+        assert_eq!(after_fail.tasks[0].task.state, BoardTaskState::Blocked);
+        assert!(
+            after_fail.tasks[0].error.as_deref().is_some_and(|e| e.contains("codex exited with status 1")),
+            "expected async launch error surfaced in task view.error, got: {:?}",
+            after_fail.tasks[0]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&state_sync);
+        let _ = std::fs::remove_dir_all(&state_async);
     }
 }

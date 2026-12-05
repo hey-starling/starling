@@ -1738,6 +1738,9 @@ pub struct BoardWorkflowRun {
     /// Git branch checked out in `worktree` (e.g. `peerly/<short>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Workflow Skill Markdown snapshotted at `board_start` for lazy Lead Agent orchestration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_md: Option<String>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
