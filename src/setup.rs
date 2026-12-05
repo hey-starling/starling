@@ -4014,10 +4014,11 @@ mod tests {
         let blocked_canon = p_untrusted.canonicalize().unwrap().to_string_lossy().into_owned();
 
         let cfg = codex_home.join("config.toml");
+        let blocked_key = toml_edit::Key::new(&blocked_canon);
         std::fs::write(
             &cfg,
             format!(
-                "# keep this comment\nmodel = \"gpt-6.2-sol\"\n\n[projects.\"{blocked_canon}\"]\ntrust_level = \"untrusted\"\n"
+                "# keep this comment\nmodel = \"gpt-6.2-sol\"\n\n[projects.{blocked_key}]\ntrust_level = \"untrusted\"\n"
             ),
         )
         .unwrap();
