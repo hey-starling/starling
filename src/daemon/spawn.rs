@@ -1504,8 +1504,7 @@ impl Daemon {
         // Codex runs in the sandbox its config gives a project it trusts; one it doesn't (or the built-in projectless
         // workspace), only reading, as a session its person opened there would. AGY runs sandboxed in the projectless
         // workspace too.
-        let trusted =
-            codex_trusts(cwd, git.root.as_deref()) || (cwd != &original_cwd && codex_trusts(&original_cwd, None));
+        let trusted = codex_trusts(cwd, git.root.as_deref(), Some(&original_cwd));
         let read_only =
             (*agent == Agent::Codex && (is_no_project || !trusted)) || (*agent == Agent::Agy && is_no_project);
         let mut cmd = tokio::process::Command::new(runner_bin);
@@ -2901,21 +2900,35 @@ fn prepare_isolated_worktree(
     None
 }
 
-fn codex_trusts(cwd: &str, root: Option<&str>) -> bool {
+fn codex_trusts(cwd: &str, root: Option<&str>, original_cwd: Option<&str>) -> bool {
     if cfg!(test) {
         return false;
     }
     let text = std::fs::read_to_string(crate::hosts::codex::home().join("config.toml")).unwrap_or_default();
-    trusted_in(&text, cwd, root)
+    trusted_in(&text, cwd, root, original_cwd)
 }
 
-/// Whether the Codex config `config` marks `cwd` or `root` `trusted` (`[projects."<path>"] trust_level`), by the path
-/// as written or where it really is.
-fn trusted_in(config: &str, cwd: &str, root: Option<&str>) -> bool {
+/// Whether the Codex config `config` marks `cwd`, its git checkout (`root` or the main checkout of a linked worktree),
+/// or `original_cwd` `trusted` (`[projects."<path>"] trust_level`), by the path as written or where it really is.
+/// An explicit non-trusted entry on `cwd` itself always takes precedence.
+fn trusted_in(config: &str, cwd: &str, root: Option<&str>, original_cwd: Option<&str>) -> bool {
     let Ok(doc) = config.parse::<toml::Table>() else { return false };
     let Some(projects) = doc.get("projects").and_then(|p| p.as_table()) else { return false };
     let real = |p: &str| std::fs::canonicalize(p).ok();
-    let folders: Vec<(&str, Option<PathBuf>)> = [Some(cwd), root].into_iter().flatten().map(|f| (f, real(f))).collect();
+    let cwd_real = real(cwd);
+    if projects.iter().any(|(path, p)| {
+        p.get("trust_level").and_then(|t| t.as_str()).is_some_and(|t| t != "trusted")
+            && (cwd == path.as_str() || (cwd_real.is_some() && cwd_real == real(path)))
+    }) {
+        return false;
+    }
+    let checkout_main = crate::git::checkout(std::path::Path::new(cwd)).map(|c| c.main.to_string_lossy().into_owned());
+    let mut folders: Vec<(&str, Option<PathBuf>)> = vec![(cwd, cwd_real)];
+    for extra in [root, checkout_main.as_deref(), original_cwd].into_iter().flatten() {
+        if !extra.is_empty() && !folders.iter().any(|(f, _)| *f == extra) {
+            folders.push((extra, real(extra)));
+        }
+    }
     projects.iter().any(|(path, p)| {
         let at = real(path);
         p.get("trust_level").and_then(|t| t.as_str()) == Some("trusted")
@@ -4467,11 +4480,55 @@ pub(in crate::daemon) mod tests {
             web.display()
         );
         let at = |p: &Path| p.display().to_string();
-        assert!(trusted_in(&config, &at(&api), None));
-        assert!(trusted_in(&config, &at(&api.join("sub")), Some(&at(&api))));
-        assert!(!trusted_in(&config, &at(&web), None));
-        assert!(!trusted_in(&config, &at(&dir), None));
-        assert!(!trusted_in("not toml [", &at(&api), None));
+        assert!(trusted_in(&config, &at(&api), None, None));
+        assert!(trusted_in(&config, &at(&api.join("sub")), Some(&at(&api)), None));
+        assert!(!trusted_in(&config, &at(&web), None, None));
+        assert!(!trusted_in(&config, &at(&dir), None, None));
+        assert!(!trusted_in("not toml [", &at(&api), None, None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn codex_trusts_linked_board_worktree_via_main_checkout_unless_explicitly_untrusted() {
+        let dir = std::env::temp_dir().join(format!("reason-network-wt-trust-{}", Ulid::generate()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run_git(&repo, &["init", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&repo, &["add", "README.md"]);
+        run_git(&repo, &["commit", "-m", "init"]);
+
+        let (wt, _branch) =
+            prepare_board_worktree(&repo.display().to_string(), "01M93GPH1ZXRFRMXD8A840CEAD").expect("board worktree");
+        let repo_key = toml_edit::Key::new(repo.display().to_string()).to_string();
+        let wt_key = toml_edit::Key::new(&wt).to_string();
+
+        // Main checkout is trusted, board worktree is launched with cwd == root == original_cwd == wt.
+        let main_trusted =
+            format!("sandbox_mode = \"workspace-write\"\n[projects.{repo_key}]\ntrust_level = \"trusted\"\n");
+        assert!(trusted_in(&main_trusted, &wt, Some(&wt), Some(&wt)));
+
+        // Explicit untrusted entry on the worktree itself still wins over the main checkout's trust.
+        let wt_untrusted = format!("{main_trusted}[projects.{wt_key}]\ntrust_level = \"untrusted\"\n");
+        assert!(!trusted_in(&wt_untrusted, &wt, Some(&wt), Some(&wt)));
+
+        // Untrusted main checkout keeps the worktree untrusted.
+        let none_trusted = "sandbox_mode = \"workspace-write\"\n";
+        assert!(!trusted_in(none_trusted, &wt, Some(&wt), Some(&wt)));
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
