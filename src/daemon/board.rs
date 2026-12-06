@@ -3560,29 +3560,28 @@ mod tests {
         git_in(&repo, &["remote", "add", "origin", &origin.display().to_string()]);
         git_in(&repo, &["push", "-u", "origin", "main"]);
 
-        let (wt_str, branch) =
-            super::super::spawn::prepare_board_worktree(&repo.display().to_string(), "01M93GPH1ZXRFRMXD8A840CEAD")
-                .expect("board worktree");
-        let wt = Path::new(&wt_str);
+        let branch = "starling/a840cead".to_string();
+        let wt = dir.join("wt-a840cead");
+        git_in(&repo, &["worktree", "add", "-b", &branch, &wt.display().to_string(), "main"]);
 
         // No changes ahead of origin/main must be rejected.
-        assert!(publish_board_worktree_git(wt, Some(&branch), "empty", Some("main"), &[]).is_err());
+        assert!(publish_board_worktree_git(&wt, Some(&branch), "empty", Some("main"), &[]).is_err());
 
         // Sensitive untracked file blocks default stage-all publish.
         std::fs::write(wt.join(".env"), "SECRET=1\n").unwrap();
-        assert!(publish_board_worktree_git(wt, Some(&branch), "leak", Some("main"), &[]).is_err());
+        assert!(publish_board_worktree_git(&wt, Some(&branch), "leak", Some("main"), &[]).is_err());
         std::fs::remove_file(wt.join(".env")).unwrap();
 
         // Normal edit commits and pushes to origin/<branch>.
         std::fs::write(wt.join("feature.txt"), "hello\n").unwrap();
-        let first = publish_board_worktree_git(wt, Some(&branch), "feat: add feature", Some("main"), &[]).unwrap();
+        let first = publish_board_worktree_git(&wt, Some(&branch), "feat: add feature", Some("main"), &[]).unwrap();
         assert!(first.committed);
         assert_eq!(first.branch, branch);
         assert_eq!(first.base, "main");
         assert!(!first.commit_sha.is_empty());
 
         // Second call with clean tree is idempotent and reuses the existing commit.
-        let second = publish_board_worktree_git(wt, Some(&branch), "feat: add feature", Some("main"), &[]).unwrap();
+        let second = publish_board_worktree_git(&wt, Some(&branch), "feat: add feature", Some("main"), &[]).unwrap();
         assert!(!second.committed);
         assert_eq!(second.commit_sha, first.commit_sha);
 
