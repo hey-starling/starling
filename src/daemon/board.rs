@@ -349,7 +349,7 @@ fn build_board_lead_prompt(
         body.push_str(&format!("任务目标：{goal}\n"));
     }
     if let Some(wt) = worktree {
-        let br = branch.unwrap_or("peerly");
+        let br = branch.unwrap_or(crate::BRAND_SLUG);
         body.push_str(&format!("任务共享工作树：`{wt}`（分支 `{br}`，所有派发阶段自动共用此目录）\n"));
     }
     body.push_str("\n---\n");
@@ -390,7 +390,7 @@ fn build_board_worker_prompt(
         worker_body.push_str(&format!("总目标：{goal}\n"));
     }
     if let Some(wt) = worktree {
-        let br = branch.unwrap_or("peerly");
+        let br = branch.unwrap_or(crate::BRAND_SLUG);
         worker_body.push_str(&format!(
             "任务工作目录（共享 worktree，分支 `{br}`）：`{wt}`\n（本任务所有阶段共用此目录，请只在此目录内阅读、修改、测试与提交，不要改动主目录）\n"
         ));

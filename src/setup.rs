@@ -2685,7 +2685,7 @@ fn ensure_local_bin_in_shell_rc(user_home: &Path, shell: Option<&str>) -> Result
     if !updated.is_empty() && !updated.ends_with('\n') {
         updated.push('\n');
     }
-    updated.push_str("# Added by Peerly for agy CLI\nexport PATH=\"$HOME/.local/bin:$PATH\"\n");
+    updated.push_str(&format!("# Added by {} for agy CLI\nexport PATH=\"$HOME/.local/bin:$PATH\"\n", crate::BRAND));
     std::fs::write(&rc, updated)?;
     Ok(true)
 }

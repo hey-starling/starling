@@ -2454,7 +2454,15 @@ fn ensure_git_info_exclude(main_repo: &std::path::Path, entry: &str) {
     let _ = std::fs::write(&exclude, updated);
 }
 
-const BOARD_WORKTREES_DIR: &str = ".peerly-worktrees";
+const BOARD_WORKTREES_DIR: &str = concat!(".", crate::brand_slug!(), "-worktrees");
+
+fn is_board_worktrees_dir(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| crate::brand::all_slugs().any(|slug| n == format!(".{slug}-worktrees")))
+}
+
+fn is_our_worktree_branch(branch: &str) -> bool {
+    crate::brand::all_slugs().any(|slug| branch.starts_with(&format!("{slug}/")))
+}
 
 fn short_id_suffix(id: &str) -> String {
     let short: String = id
@@ -2474,7 +2482,7 @@ fn short_id_suffix(id: &str) -> String {
     }
 }
 
-/// Creates or reuses a single shared git worktree `<repo>/.peerly-worktrees/<short>` branched from the latest remote
+/// Creates or reuses a single shared git worktree `<repo>/.starling-worktrees/<short>` branched from the latest remote
 /// default branch (`origin/HEAD` -> `origin/main` -> `main` -> `HEAD`) so every stage on a board shares one baseline.
 pub(super) fn prepare_board_worktree(cwd: &str, board_id: &str) -> Option<(String, String)> {
     let expanded = crate::config::expand_home(cwd);
@@ -2499,14 +2507,15 @@ pub(super) fn prepare_board_worktree(cwd: &str, board_id: &str) -> Option<(Strin
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|b| !b.is_empty())
-            .unwrap_or_else(|| format!("peerly/{short}"));
+            .unwrap_or_else(|| format!("{}/{short}", crate::BRAND_SLUG));
         return Some((wt.display().to_string(), branch));
     }
     fetch_origin_quiet(&main_str);
     let base_ref = default_base_ref(&main_str);
     let extra = ulid::Ulid::generate().to_string().to_ascii_lowercase().chars().rev().take(4).collect::<String>();
+    let slug = crate::BRAND_SLUG;
     let attempts =
-        [(wt, format!("peerly/{short}")), (root.join(format!("{short}-{extra}")), format!("peerly/{short}-{extra}"))];
+        [(wt, format!("{slug}/{short}")), (root.join(format!("{short}-{extra}")), format!("{slug}/{short}-{extra}"))];
     for (target, branch) in attempts {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -2541,7 +2550,7 @@ pub(super) fn remove_clean_board_worktree(
     if !path.is_dir() {
         return false;
     }
-    let under_board_dir = path.parent().and_then(|p| p.file_name()).is_some_and(|n| n == BOARD_WORKTREES_DIR);
+    let under_board_dir = path.parent().and_then(|p| p.file_name()).is_some_and(is_board_worktrees_dir);
     if !under_board_dir || in_use.contains(&crate::config::real(path)) {
         return false;
     }
@@ -2555,7 +2564,7 @@ pub(super) fn remove_clean_board_worktree(
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    if !branch.starts_with("peerly/") {
+    if !is_our_worktree_branch(&branch) {
         return false;
     }
     if expected_branch.is_some_and(|b| !b.is_empty() && b != branch) {
@@ -2697,7 +2706,7 @@ fn prune_clean_worktrees(state_home: &std::path::Path, max_age: Duration, in_use
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
-        if !branch.starts_with("peerly/") {
+        if !is_our_worktree_branch(&branch) {
             continue;
         }
         let dirty = std::process::Command::new("git")
@@ -2783,15 +2792,16 @@ fn prepare_isolated_worktree(
     }
     fetch_origin_quiet(cwd);
     let base_ref = default_base_ref(cwd);
+    let branch_slug = crate::BRAND_SLUG;
     let attempts = [
-        (wt, format!("peerly/{short}")),
+        (wt, format!("{branch_slug}/{short}")),
         (
             root.join(format!(
                 "{dir_name}-{}",
                 ulid::Ulid::generate().to_string().to_ascii_lowercase().chars().rev().take(4).collect::<String>()
             )),
             format!(
-                "peerly/{short}-{}",
+                "{branch_slug}/{short}-{}",
                 ulid::Ulid::generate().to_string().to_ascii_lowercase().chars().rev().take(4).collect::<String>()
             ),
         ),
@@ -4726,7 +4736,7 @@ pub(in crate::daemon) mod tests {
             .args(["branch", "--show-current"])
             .output()
             .unwrap();
-        assert!(String::from_utf8_lossy(&branch.stdout).trim().starts_with("peerly/"));
+        assert!(String::from_utf8_lossy(&branch.stdout).trim().starts_with(&format!("{}/", crate::BRAND_SLUG)));
 
         // Retrying the same message reuses the existing isolated worktree instead of falling back to main checkout.
         let retried = prepare_isolated_worktree(
@@ -4809,7 +4819,7 @@ pub(in crate::daemon) mod tests {
         let wt_path = std::path::Path::new(&wt);
         assert!(wt_path.is_dir());
         assert!(crate::config::real(wt_path).starts_with(crate::config::real(&repo.join(BOARD_WORKTREES_DIR))));
-        assert!(branch.starts_with("peerly/"));
+        assert!(branch.starts_with(&format!("{}/", crate::BRAND_SLUG)));
         assert_eq!(
             std::fs::read_to_string(wt_path.join("version.txt")).unwrap(),
             "v2\n",

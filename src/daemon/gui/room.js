@@ -1563,9 +1563,10 @@ function mountRoom({
         await nativeBridge.postMessage({ op: "reconnect", pane: "room" });
         reconnectTimer = setTimeout(() => {
           reconnecting = false;
+          const brand = globalThis.peerlyI18n?.brand?.() || "Starling";
           toast(roomT(
-            "房间已切换，如果界面未刷新请关闭并重新打开 Starling 窗口。",
-            "Room switched. If the window does not refresh, close and reopen Peerly.",
+            `房间已切换，如果界面未刷新请关闭并重新打开 ${brand} 窗口。`,
+            `Room switched. If the window does not refresh, close and reopen ${brand}.`,
           ), true);
           void client.refresh();
         }, 12000);

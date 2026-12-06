@@ -42,7 +42,7 @@ use std::{
     time::Duration,
 };
 
-pub use brand::BRAND;
+pub use brand::{BRAND, BRAND_SLUG};
 
 /// The name agents know this by: binary name, MCP server, plugin and extension files, hook names.
 pub const AGENT_NAME: &str = "starling";

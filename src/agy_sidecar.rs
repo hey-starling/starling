@@ -208,7 +208,7 @@ async fn create_via_conversation_service(
     if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
         req.insert("model".into(), Value::String(m.to_string()));
     }
-    req.insert("tags".into(), json!(["peerly"]));
+    req.insert("tags".into(), json!([crate::BRAND_SLUG]));
     req.insert("prompt".into(), json!([{"text": final_prompt}]));
     let resp = ls_post_json(addr, csrf, "CreateConversation", &Value::Object(req)).await?;
     let id = resp
@@ -506,7 +506,7 @@ mod tests {
         assert!(sent[0].get("projectId").is_none(), "unmatched project should omit projectId");
         assert_eq!(sent[0]["title"], "出方案 · 测试");
         assert_eq!(sent[0]["model"], "gemini-4-neon-high");
-        assert_eq!(sent[0]["tags"], json!(["peerly"]));
+        assert_eq!(sent[0]["tags"], json!([crate::BRAND_SLUG]));
         let prompt_text = sent[0]["prompt"][0]["text"].as_str().unwrap();
         assert!(prompt_text.contains("工作目录：/tmp/codex-only-repo"));
         assert!(prompt_text.contains("请先读黑板"));
