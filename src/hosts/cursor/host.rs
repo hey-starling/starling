@@ -1,6 +1,6 @@
 //! `Host`, `Hooks`, and `Runner` implementation for Cursor CLI (`cursor-agent` / `agent`).
 
-use crate::hosts::registry::{Hooks, Host, OfflineResume, Runner, SpawnReq};
+use crate::hosts::registry::{Hooks, Host, OfflineResume, PickReq, Runner, SpawnReq};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -102,6 +102,35 @@ impl Runner for CursorHost {
     fn offline_resume_mode(&self) -> OfflineResume {
         OfflineResume::HeadlessSpawn
     }
+
+    fn own_picker_model(&self) -> Option<String> {
+        own_model_from_cli_config(
+            &std::fs::read_to_string(crate::paths::user_home().join(".cursor/cli-config.json")).unwrap_or_default(),
+        )
+    }
+
+    fn picker_args(&self, req: &PickReq<'_>) -> Option<Vec<String>> {
+        let mut args: Vec<String> =
+            ["-p", "--mode", "ask", "--output-format", "json", "--workspace", &req.dir.display().to_string()]
+                .into_iter()
+                .map(String::from)
+                .collect();
+        if let Some(model) = req.model.map(str::trim).filter(|m| !m.is_empty()) {
+            args.extend(["--model".into(), model.into()]);
+        }
+        Some(args)
+    }
+}
+
+pub(crate) fn own_model_from_cli_config(config: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(config).ok()?;
+    let raw = v["model"]
+        .as_str()
+        .or_else(|| v["model"]["modelId"].as_str())
+        .or_else(|| v["defaultModel"].as_str())
+        .map(str::trim)?;
+    (!raw.is_empty() && !raw.eq_ignore_ascii_case("auto") && !raw.eq_ignore_ascii_case("default"))
+        .then(|| raw.to_string())
 }
 
 #[cfg(test)]
@@ -144,5 +173,36 @@ mod tests {
         assert_eq!(CursorHost.parse_started_id(init).as_deref(), Some("8f1c9a2e-1234-4567-89ab-cdef01234567"));
         let non_init = r#"{"type":"assistant","session_id":"8f1c9a2e-1234-4567-89ab-cdef01234567"}"#;
         assert_eq!(CursorHost.parse_started_id(non_init), None);
+    }
+
+    #[test]
+    fn cursor_picker_args_and_own_model_parsing() {
+        let req = PickReq {
+            dir: Path::new("/tmp/empty"),
+            schema_path: Path::new(""),
+            answer_path: Path::new(""),
+            schema: &Value::Null,
+            system: "",
+            model: Some("claude-4-sonnet"),
+            effort: "high",
+        };
+        assert_eq!(
+            CursorHost.picker_args(&req).unwrap(),
+            [
+                "-p",
+                "--mode",
+                "ask",
+                "--output-format",
+                "json",
+                "--workspace",
+                "/tmp/empty",
+                "--model",
+                "claude-4-sonnet"
+            ]
+        );
+        assert_eq!(own_model_from_cli_config(r#"{"model":"claude-4-sonnet"}"#).as_deref(), Some("claude-4-sonnet"));
+        assert_eq!(own_model_from_cli_config(r#"{"model":{"modelId":"gpt-5"}}"#).as_deref(), Some("gpt-5"));
+        assert_eq!(own_model_from_cli_config(r#"{"model":"auto"}"#), None);
+        assert_eq!(own_model_from_cli_config("{}"), None);
     }
 }

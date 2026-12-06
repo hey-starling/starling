@@ -72,6 +72,8 @@ function formatBoardAuthor(authorAddr, tasks = []) {
     host = "Claude Code";
   } else if (agentKey === "agy" || /(?:^|[-_])agy(?:[-_]|$)/.test(tail)) {
     host = "AGY";
+  } else if (agentKey === "cursor" || /(?:^|[-_])cursor(?:[-_]|$)/.test(tail)) {
+    host = "Cursor";
   } else if (tail === "terminal") {
     host = boardT("终端", "Terminal");
   }
@@ -361,6 +363,8 @@ function boardAgentLabel(agent) {
       return "Claude Code";
     case "agy":
       return "AGY";
+    case "cursor":
+      return "Cursor";
     case "auto":
       return boardT("自动", "Auto");
     default:
@@ -373,6 +377,7 @@ const BOARD_HOSTS = [
   { id: "agy", zh: "AGY", en: "AGY", short: "AGY" },
   { id: "claude", zh: "Claude Code", en: "Claude Code", short: "CC" },
   { id: "codex", zh: "Codex", en: "Codex", short: "CDX" },
+  { id: "cursor", zh: "Cursor", en: "Cursor", short: "CSR" },
 ];
 const BOARD_FALLBACK_MODELS = {
   inherit: [],
@@ -384,6 +389,12 @@ const BOARD_FALLBACK_MODELS = {
   codex: [
     { id: "gpt-5.4", label: "GPT-5.4" },
     { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
+  ],
+  cursor: [
+    { id: "auto", label: "Auto" },
+    { id: "claude-4-sonnet", label: "Claude 4 Sonnet" },
+    { id: "claude-4-opus", label: "Claude 4 Opus" },
+    { id: "gpt-5", label: "GPT-5" },
   ],
 };
 
@@ -814,7 +825,9 @@ function renderTaskRowHtml(task, esc, inlineActionsHtml = "") {
         ? boardT("打开 CC", "Open CC")
         : agent === "agy"
           ? boardT("打开 AGY", "Open AGY")
-          : boardT("打开会话", "Open session");
+          : agent === "cursor"
+            ? boardT("打开 Cursor", "Open Cursor")
+            : boardT("打开会话", "Open session");
   const unavailableReason = task.open_unavailable_reason || "";
 
   const isCompactState = safeState === "done" || safeState === "queued";

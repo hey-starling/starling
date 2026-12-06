@@ -90,13 +90,13 @@ impl Daemon {
         }
         // The same check as the other switches, before anything is written.
         if let Some(agent) = edit.new_session_agent.as_deref()
-            && !matches!(agent, "auto" | "codex" | "claude" | "agy")
+            && !matches!(agent, "auto" | "codex" | "claude" | "agy" | "cursor")
         {
             bail!(
                 "{}",
                 lang.pick(
-                    "新开会话只能选自动、Codex、Claude 或 AGY",
-                    "Default agent must be auto, Codex, Claude, or AGY"
+                    "新开会话只能选自动、Codex、Claude、AGY 或 Cursor",
+                    "Default agent must be auto, Codex, Claude, AGY, or Cursor"
                 )
             );
         }
@@ -167,6 +167,7 @@ fn page_agent(name: &str) -> Option<&'static str> {
         "codex" => Some("codex"),
         "claude" | crate::hosts::agent::CLAUDE_CODE => Some("claude"),
         crate::hosts::agent::AGY => Some("agy"),
+        "cursor" | "cursor-agent" => Some("cursor"),
         _ => None,
     }
 }

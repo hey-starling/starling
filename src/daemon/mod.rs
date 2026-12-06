@@ -1081,6 +1081,7 @@ impl Daemon {
             if !agy_models.is_empty() {
                 report.models.insert("agy".to_string(), agy_models);
             }
+            report.models.insert("cursor".to_string(), Self::discover_cursor_models());
             report.models.insert(
                 "claude".to_string(),
                 vec![
@@ -1155,6 +1156,50 @@ impl Daemon {
             let _ = CACHE.set(list.clone());
         }
         list
+    }
+
+    /// Discovers live selectable models from `cursor-agent models`, falling back to common Cursor models.
+    fn discover_cursor_models() -> Vec<crate::proto::HostModelOption> {
+        static CACHE: std::sync::OnceLock<Vec<crate::proto::HostModelOption>> = std::sync::OnceLock::new();
+        if let Some(cached) = CACHE.get() {
+            return cached.clone();
+        }
+        let discovered: Vec<crate::proto::HostModelOption> = crate::hosts::cursor::find_bin()
+            .and_then(|bin| std::process::Command::new(bin).arg("models").output().ok())
+            .filter(|out| out.status.success())
+            .map(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter_map(|line| {
+                        let line = line.trim();
+                        if line.is_empty() || line.starts_with("Available") || line.starts_with("Tip:") {
+                            return None;
+                        }
+                        let (id, label) =
+                            line.split_once('\t').or_else(|| line.split_once(" - ")).unwrap_or((line, line));
+                        let id = id.trim().trim_start_matches(['*', '-', '•', ' ']);
+                        let label = label.trim();
+                        if id.is_empty() || id.contains(' ') {
+                            return None;
+                        }
+                        Some(crate::proto::HostModelOption {
+                            id: id.to_string(),
+                            label: if label.is_empty() { id.to_string() } else { label.to_string() },
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !discovered.is_empty() {
+            let _ = CACHE.set(discovered.clone());
+            return discovered;
+        }
+        vec![
+            crate::proto::HostModelOption { id: "auto".into(), label: "Auto".into() },
+            crate::proto::HostModelOption { id: "claude-4-sonnet".into(), label: "Claude 4 Sonnet".into() },
+            crate::proto::HostModelOption { id: "claude-4-opus".into(), label: "Claude 4 Opus".into() },
+            crate::proto::HostModelOption { id: "gpt-5".into(), label: "GPT-5".into() },
+        ]
     }
 
     async fn setup_host_agents(
