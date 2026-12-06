@@ -2325,7 +2325,7 @@ fi"#;
         d.set_config(cfg);
         let msg = Message { to: "alex/api".into(), sent_at: util::now_ms(), ..message("and again") };
         let note = d.receive(bob.public(), msg).unwrap().1;
-        assert!(note.ends_with("none of the codex, claude, or agy CLIs is installed here"), "{note}");
+        assert!(note.ends_with("none of the codex, claude, agy, or cursor CLIs is installed here"), "{note}");
     }
 
     #[cfg(unix)]
