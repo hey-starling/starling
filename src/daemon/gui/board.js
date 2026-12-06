@@ -354,78 +354,7 @@ function renderBoardSummaryRow(board, esc, now) {
   `;
 }
 
-function boardAgentLabel(agent) {
-  switch (String(agent || "inherit").toLowerCase()) {
-    case "codex":
-      return "Codex";
-    case "claude":
-    case "claude-code":
-      return "Claude Code";
-    case "agy":
-      return "AGY";
-    case "cursor":
-      return "Cursor";
-    case "auto":
-      return boardT("自动", "Auto");
-    default:
-      return boardT("跟随项目", "Project default");
-  }
-}
-
-const BOARD_HOSTS = [
-  { id: "inherit", zh: "跟随项目", en: "Project default", short: "默" },
-  { id: "agy", zh: "AGY", en: "AGY", short: "AGY" },
-  { id: "claude", zh: "Claude Code", en: "Claude Code", short: "CC" },
-  { id: "codex", zh: "Codex", en: "Codex", short: "CDX" },
-  { id: "cursor", zh: "Cursor", en: "Cursor", short: "CSR" },
-];
-const BOARD_FALLBACK_MODELS = {
-  inherit: [],
-  agy: [],
-  claude: [
-    { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-  ],
-  codex: [
-    { id: "gpt-5.4", label: "GPT-5.4" },
-    { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
-  ],
-  cursor: [
-    { id: "auto", label: "Auto" },
-    { id: "claude-4-sonnet", label: "Claude 4 Sonnet" },
-    { id: "claude-4-opus", label: "Claude 4 Opus" },
-    { id: "gpt-5", label: "GPT-5" },
-  ],
-};
-
-function boardModelOptions(agent, hostModels) {
-  const key = String(agent || "inherit").toLowerCase();
-  const norm = key === "claude-code" ? "claude" : key;
-  const live = hostModels?.[norm];
-  if (Array.isArray(live) && live.length) return live;
-  return BOARD_FALLBACK_MODELS[norm] || [];
-}
-
-function boardHostInfo(agent) {
-  const key = String(agent || "inherit").toLowerCase();
-  const norm = key === "claude-code" ? "claude" : key;
-  return BOARD_HOSTS.find((h) => h.id === norm) || BOARD_HOSTS[0];
-}
-
-function parseWorkflowBlocks(rawLayout) {
-  if (!rawLayout) return null;
-  let parsed = rawLayout;
-  if (typeof rawLayout === "string") {
-    try {
-      parsed = JSON.parse(rawLayout);
-    } catch {
-      return null;
-    }
-  }
-  return Array.isArray(parsed?.blocks) && parsed.blocks.length ? parsed.blocks : null;
-}
-
-function renderBoardDropdown({ id, value, options, openId, pickAction, extraAttrs = "", esc }) {
+function renderBoardDropdown({ id, label, value, options, openId, pickAction, esc }) {
   const isOpen = openId === id;
   const active = options.find((o) => o.value === value) || options[0] || { value: "", label: "" };
   const menuHtml = isOpen
@@ -433,7 +362,7 @@ function renderBoardDropdown({ id, value, options, openId, pickAction, extraAttr
         ${options
           .map((o) => {
             const selected = o.value === active.value;
-            return `<button type="button" class="board-dd-opt${selected ? " is-selected" : ""}" role="option" aria-selected="${selected ? "true" : "false"}" data-board-action="${pickAction}" data-val="${esc(o.value)}"${extraAttrs}>
+            return `<button type="button" class="board-dd-opt${selected ? " is-selected" : ""}" role="option" aria-selected="${selected ? "true" : "false"}" data-board-action="${pickAction}" data-val="${esc(o.value)}">
               <span>${esc(o.label)}</span>
               ${selected ? `<span class="board-dd-check" aria-hidden="true">✓</span>` : ""}
             </button>`;
@@ -443,7 +372,7 @@ function renderBoardDropdown({ id, value, options, openId, pickAction, extraAttr
     : "";
   return `
     <div class="board-dd${isOpen ? " is-open" : ""}" data-board-dd="${esc(id)}">
-      <button type="button" class="board-dd-trigger" data-board-action="toggle-dd" data-dd-id="${esc(id)}" aria-expanded="${isOpen ? "true" : "false"}">
+      <button type="button" class="board-dd-trigger" data-board-action="toggle-dd" data-dd-id="${esc(id)}" aria-label="${esc(label)}: ${esc(active.label)}" aria-expanded="${isOpen ? "true" : "false"}">
         <span class="board-dd-val">${esc(active.label)}</span>
         <span class="board-dd-caret" aria-hidden="true">▾</span>
       </button>
@@ -452,7 +381,7 @@ function renderBoardDropdown({ id, value, options, openId, pickAction, extraAttr
   `;
 }
 
-function renderBoardCreatePanelHtml(createForm, projects, esc, hostModels = {}) {
+function renderBoardCreatePanelHtml(createForm, projects, esc) {
   const list = Array.isArray(projects) ? projects.filter((p) => p && p.name !== "-no-project") : [];
   if (!list.length) {
     return `
@@ -465,22 +394,6 @@ function renderBoardCreatePanelHtml(createForm, projects, esc, hostModels = {}) 
     list.find((p) => (p.name || p.path) === createForm.project) || list[0];
   const projectKey = chosenProject.name || chosenProject.path;
   const workflows = Array.isArray(chosenProject.workflows) ? chosenProject.workflows : [];
-  const stages = Array.isArray(createForm.stages) && createForm.stages.length
-    ? createForm.stages
-    : [
-        {
-          name: boardT("执行", "Execute"),
-          agent: "inherit",
-          model: "",
-          instructions: "",
-          confirm_before_next: false,
-        },
-      ];
-  const sel =
-    typeof createForm.selectedStage === "number" && createForm.selectedStage >= 0 && createForm.selectedStage < stages.length
-      ? createForm.selectedStage
-      : null;
-
   const openDd = createForm.openDd || null;
 
   const projectOpts = list.map((p) => {
@@ -492,174 +405,26 @@ function renderBoardCreatePanelHtml(createForm, projects, esc, hostModels = {}) 
     ? workflows.map((w) => ({ value: w.id, label: w.name }))
     : [{ value: "", label: boardT("默认单阶段（未配置工作流）", "Default single stage (no workflow configured)") }];
 
-  const chosenWorkflow = workflows.find((w) => w.id === createForm.workflowId) || null;
-  const blocks = parseWorkflowBlocks(createForm.layout ?? chosenWorkflow?.layout);
-  const blockStageCount = blocks
-    ? blocks.reduce(
-        (acc, b) =>
-          acc + (b?.type === "loop" ? (Array.isArray(b.stages) ? b.stages.length : 0) : 1),
-        0,
-      )
-    : 0;
-  const hasStructuredBlocks =
-    Boolean(blocks) &&
-    blockStageCount === stages.length &&
-    blocks.some((b) => b?.type === "loop" || b?.type === "branch");
-
-  const renderStageNode = (s, i, extraBadgeHtml = "") => {
-    const active = sel === i;
-    const h = boardHostInfo(s.agent);
-    const sub = s.model ? s.model : boardT(h.zh, h.en);
-    return `
-      <button type="button" class="wf-node${active ? " is-active" : ""}" data-board-action="create-select-stage" data-stage-index="${i}">
-        <span class="wf-circle">
-          <span>${esc(h.short)}</span>
-          <span class="wf-circle-idx">${i + 1}</span>
-        </span>
-        <span class="wf-node-name">${esc(s.name || boardT(`阶段 ${i + 1}`, `Stage ${i + 1}`))}</span>
-        <span class="wf-node-sub">${esc(sub)}</span>
-        ${extraBadgeHtml}
-      </button>
-    `;
-  };
-
-  const renderConn = (confirmNext) => `
-    <div class="wf-conn" aria-hidden="true">
-      <div class="wf-conn-line"><span></span><i>›</i></div>
-      ${confirmNext ? `<span class="wf-conn-tag">${esc(boardT("需确认", "Confirm"))}</span>` : ""}
-    </div>
-  `;
-
-  let pipeHtml = "";
-  if (hasStructuredBlocks) {
-    let stageIdx = 0;
-    pipeHtml = blocks
-      .map((block, bIdx) => {
-        let blockHtml = "";
-        let lastConfirm = false;
-        if (block.type === "loop") {
-          const innerCount = Array.isArray(block.stages) ? block.stages.length : 0;
-          const innerParts = [];
-          for (let k = 0; k < innerCount; k += 1) {
-            const i = stageIdx;
-            stageIdx += 1;
-            const st = stages[i];
-            innerParts.push(renderStageNode(st, i));
-            if (k < innerCount - 1) {
-              innerParts.push(renderConn(st?.confirm_before_next));
-            }
-            lastConfirm = Boolean(st?.confirm_before_next);
-          }
-          const maxR = Math.max(1, Number(block.maxRounds || 3));
-          const loopName = (block.name || boardT("循环", "Loop")).trim();
-          blockHtml = `
-            <div class="wf-loop-box" data-wf-loop="1">
-              <div class="wf-loop-head">
-                <span class="wf-loop-title">↻ ${esc(loopName)}</span>
-                <span class="wf-loop-meta">${esc(boardT(`最多 ${maxR} 轮`, `max ${maxR}x`))}</span>
-              </div>
-              <div class="wf-loop-body">${innerParts.join("")}</div>
-            </div>
-          `;
-        } else if (block.type === "branch") {
-          const i = stageIdx;
-          stageIdx += 1;
-          const st = stages[i];
-          const branchCount = (Array.isArray(block.branches) ? block.branches.length : 0) + 1;
-          const pill = `<span class="wf-branch-pill" data-wf-branch="1">⑂ ${esc(boardT(`${branchCount} 路分叉`, `${branchCount} branches`))}</span>`;
-          blockHtml = renderStageNode(st, i, pill);
-          lastConfirm = Boolean(st?.confirm_before_next);
-        } else {
-          const i = stageIdx;
-          stageIdx += 1;
-          const st = stages[i];
-          blockHtml = renderStageNode(st, i);
-          lastConfirm = Boolean(st?.confirm_before_next);
-        }
-        const conn = bIdx < blocks.length - 1 ? renderConn(lastConfirm) : "";
-        return `${blockHtml}${conn}`;
-      })
-      .join("");
-  } else {
-    pipeHtml = stages
-      .map((s, i) => {
-        const conn = i < stages.length - 1 ? renderConn(s.confirm_before_next) : "";
-        return `${renderStageNode(s, i)}${conn}`;
-      })
-      .join("");
-  }
-
-  let inspectorHtml = "";
-  if (sel != null) {
-    const s = stages[sel];
-    const modelOpts = boardModelOptions(s.agent || "inherit", hostModels);
-    const curModel = (s.model || "").trim();
-    const isCustomModel =
-      Boolean(createForm.customModel) || (Boolean(curModel) && !modelOpts.some((m) => m.id === curModel));
-    const selectVal = isCustomModel ? "__custom__" : curModel;
-    inspectorHtml = `
-      <div class="wf-inspector">
-        <div class="wf-inspector-head">
-          <span class="wf-inspector-idx">Agent ${sel + 1} · ${esc(s.name || "")}</span>
-          <button type="button" class="wf-link-btn" data-board-action="create-close-stage">${esc(boardT("收起", "Done"))}</button>
-        </div>
-        <div class="wf-inspector-grid">
-          <span class="wf-field-label">${esc(boardT("宿主", "Host"))}</span>
-          <div class="wf-seg">
-            ${BOARD_HOSTS.map(
-              (h) =>
-                `<button type="button" class="wf-seg-btn${(s.agent || "inherit") === h.id ? " is-active" : ""}" data-board-action="create-set-host" data-stage-index="${sel}" data-val="${h.id}">${esc(boardT(h.zh, h.en))}</button>`,
-            ).join("")}
-          </div>
-          <span class="wf-field-label">${esc(boardT("模型", "Model"))}</span>
-          <div class="wf-model-row">
-            ${renderBoardDropdown({
-              id: `stage-model-${sel}`,
-              value: selectVal,
-              openId: openDd,
-              pickAction: "create-pick-model",
-              extraAttrs: ` data-stage-index="${sel}"`,
-              esc,
-              options: [
-                { value: "", label: boardT("跟随宿主默认", "Host default") },
-                ...modelOpts.map((m) => ({ value: m.id, label: m.label || m.id })),
-                { value: "__custom__", label: boardT("自定义模型…", "Custom model…") },
-              ],
-            })}
-            ${
-              isCustomModel
-                ? `<input type="text" class="wf-model-input" data-stage-field="model" data-stage-index="${sel}" value="${esc(s.model || "")}" placeholder="${esc(boardT("输入模型 ID…", "Enter model ID…"))}">`
-                : ""
-            }
-          </div>
-          <span class="wf-field-label">${esc(boardT("交接", "Handoff"))}</span>
-          <div class="wf-seg">
-            <button type="button" class="wf-seg-btn${!s.confirm_before_next ? " is-active" : ""}" data-board-action="create-set-confirm" data-stage-index="${sel}" data-val="0">${esc(boardT("自动下一步", "Auto next"))}</button>
-            <button type="button" class="wf-seg-btn${s.confirm_before_next ? " is-active" : ""}" data-board-action="create-set-confirm" data-stage-index="${sel}" data-val="1">${esc(boardT("等我确认", "Confirm first"))}</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
+  const prompt = boardT("描述你想交给 Agent 完成的任务…", "Describe the task for agents…");
 
   return `
     <div class="board-create-card" data-board-create="1">
-      <div class="board-create-row">
-        <div class="board-create-field">
-          <span>${esc(boardT("项目", "Project"))}</span>
+      <textarea class="board-create-input" data-create-field="title" rows="3" aria-label="${esc(boardT("任务", "Task"))}" placeholder="${esc(prompt)}">
+${esc(createForm.title || "")}</textarea>
+      <div class="board-create-bar">
+        <div class="board-create-pickers">
           ${renderBoardDropdown({
             id: "create-project",
+            label: boardT("项目", "Project"),
             value: projectKey,
             options: projectOpts,
             openId: openDd,
             pickAction: "create-pick-project",
             esc,
           })}
-        </div>
-        <div class="board-create-field">
-          <span>${esc(boardT("工作流", "Workflow"))}</span>
           ${renderBoardDropdown({
             id: "create-workflow",
+            label: boardT("工作流", "Workflow"),
             value: createForm.workflowId || "",
             options: wfOpts,
             openId: openDd,
@@ -667,23 +432,6 @@ function renderBoardCreatePanelHtml(createForm, projects, esc, hostModels = {}) 
             esc,
           })}
         </div>
-      </div>
-      <div class="wf-pipe${hasStructuredBlocks ? " is-structured" : ""}">${pipeHtml}</div>
-      ${inspectorHtml}
-      <div class="board-create-row">
-        <label class="board-create-field">
-          <span>${esc(boardT("任务标题", "Task title"))}</span>
-          <input type="text" data-create-field="title" value="${esc(createForm.title || "")}" placeholder="${esc(boardT("例如：给飞书卡片加上超时提示", "e.g. Add timeout hint to Feishu card"))}">
-        </label>
-      </div>
-      <div class="board-create-row">
-        <label class="board-create-field">
-          <span>${esc(boardT("需求说明（可选）", "Goal / notes (optional)"))}</span>
-          <input type="text" data-create-field="goal" value="${esc(createForm.goal || "")}" placeholder="${esc(boardT("补充背景、范围或验收点", "Context, scope, or acceptance notes"))}">
-        </label>
-      </div>
-      <div class="board-create-actions">
-        <button type="button" class="secondary" data-board-action="toggle-create">${esc(boardT("取消", "Cancel"))}</button>
         <button type="button" class="primary" data-board-action="submit-create"${createForm.busy ? " disabled" : ""}>${esc(createForm.busy ? boardT("正在启动…", "Starting…") : boardT("开始运行", "Start"))}</button>
       </div>
     </div>
@@ -692,10 +440,20 @@ function renderBoardCreatePanelHtml(createForm, projects, esc, hostModels = {}) 
 
 function renderBoardListHtml(
   items,
-  { showArchived = false, loading = false, error = "", creating = false, createForm = null, projects = [], hostModels = {} } = {},
+  { showArchived = false, loading = false, error = "", creating = false, createForm = null, projects = [] } = {},
   esc = boardDefaultEsc,
   now = Date.now(),
 ) {
+  if (creating && createForm) {
+    return `
+      <button type="button" class="board-back-btn" data-board-action="toggle-create">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
+        <span>${esc(boardT("返回看板列表", "Back to boards"))}</span>
+      </button>
+      <div class="board-create-center">${renderBoardCreatePanelHtml(createForm, projects, esc)}</div>
+    `;
+  }
+
   const groups = groupBoards(items, now);
   const hasVisible = groups.active.length > 0 || groups.inactive.length > 0;
   const archivedCount = groups.archived.length;
@@ -778,9 +536,6 @@ function renderBoardListHtml(
     }
   }
 
-  const createPanelHtml =
-    creating && createForm ? renderBoardCreatePanelHtml(createForm, projects, esc, hostModels) : "";
-
   return `
     <header class="board-list-header">
       <div>
@@ -788,11 +543,10 @@ function renderBoardListHtml(
         <p class="board-list-sub">${esc(boardT("查看与发起多 Agent 协作任务与黑板记录", "Start and track multi-agent workflow boards and #seq timelines"))}</p>
       </div>
       <div class="board-header-actions">
-        <button type="button" class="primary" data-board-action="toggle-create">${esc(creating ? boardT("收起", "Close") : boardT("新建任务", "New task"))}</button>
+        <button type="button" class="primary" data-board-action="toggle-create">${esc(boardT("新建任务", "New task"))}</button>
         <button type="button" class="secondary" data-board-action="refresh">${esc(boardT("刷新", "Refresh"))}</button>
       </div>
     </header>
-    ${createPanelHtml}
     ${body}
   `;
 }
@@ -1439,7 +1193,6 @@ function mountBoard({
   toast,
   openUrl = defaultOpenExternalUrl,
   getProjects = () => [],
-  getHostModels = () => ({}),
   getHostAgentsReport = () => null,
   onHostAgentsUpdate,
   onEnter,
@@ -1470,35 +1223,13 @@ function mountBoard({
   function buildCreateForm(projectKey = "", workflowId = "") {
     const list = (getProjects?.() || []).filter((p) => p && p.name !== "-no-project");
     const chosen = list.find((p) => (p.name || p.path) === projectKey) || list[0];
-    if (!chosen) {
-      return { project: "", workflowId: "", stages: [], title: "", goal: "", busy: false };
-    }
-    const workflows = Array.isArray(chosen.workflows) ? chosen.workflows : [];
+    const workflows = Array.isArray(chosen?.workflows) ? chosen.workflows : [];
     const wf = workflows.find((w) => w.id === workflowId) || workflows[0] || null;
-    const stages = wf && Array.isArray(wf.stages) && wf.stages.length
-      ? wf.stages.map((s) => ({
-          name: s.name || "",
-          agent: s.agent || "inherit",
-          model: s.model || "",
-          instructions: s.instructions || "",
-          confirm_before_next: Boolean(s.confirm_before_next),
-        }))
-      : [
-          {
-            name: boardT("执行", "Execute"),
-            agent: "inherit",
-            model: "",
-            instructions: "",
-            confirm_before_next: false,
-          },
-        ];
     return {
-      project: chosen.name || chosen.path,
+      project: chosen?.name || chosen?.path || "",
       workflowId: wf ? wf.id : "",
-      layout: wf ? wf.layout || null : null,
-      stages,
       title: createForm?.title || "",
-      goal: createForm?.goal || "",
+      openDd: null,
       busy: false,
     };
   }
@@ -1582,7 +1313,6 @@ function mountBoard({
           creating,
           createForm,
           projects: getProjects?.() || [],
-          hostModels: getHostModels?.() || {},
         },
         esc,
       );
@@ -1607,54 +1337,9 @@ function mountBoard({
 
   nav?.addEventListener("click", () => enter());
 
-  pane?.addEventListener("change", (event) => {
-    if (!creating || !createForm) return;
-    const cf = event.target.dataset?.createField;
-    if (cf === "project") {
-      createForm = buildCreateForm(event.target.value, "");
-      renderPane(current || client.view());
-      return;
-    }
-    if (cf === "workflowId") {
-      createForm = buildCreateForm(createForm.project, event.target.value);
-      renderPane(current || client.view());
-      return;
-    }
-    const sf = event.target.dataset?.stageField;
-    if (sf != null) {
-      const idx = Number(event.target.dataset.stageIndex);
-      const stage = createForm.stages?.[idx];
-      if (!stage) return;
-      if (sf === "model_select") {
-        const val = event.target.value;
-        if (val === "__custom__") {
-          createForm.customModel = true;
-        } else {
-          createForm.customModel = false;
-          stage.model = val;
-        }
-        renderPane(current || client.view());
-      } else if (sf === "confirm_before_next") {
-        stage.confirm_before_next = Boolean(event.target.checked);
-      } else {
-        stage[sf] = event.target.value;
-      }
-    }
-  });
-
   pane?.addEventListener("input", (event) => {
-    if (!creating || !createForm) return;
-    const cf = event.target.dataset?.createField;
-    if (cf === "title" || cf === "goal") {
-      createForm[cf] = event.target.value;
-      return;
-    }
-    const sf = event.target.dataset?.stageField;
-    if (sf === "model") {
-      const idx = Number(event.target.dataset.stageIndex);
-      if (createForm.stages?.[idx]) {
-        createForm.stages[idx].model = event.target.value;
-      }
+    if (creating && createForm && event.target.dataset?.createField === "title") {
+      createForm.title = event.target.value;
     }
   });
 
@@ -1692,81 +1377,23 @@ function mountBoard({
         renderPane(current || client.view());
       } else if (action === "create-pick-project") {
         if (!createForm) return;
-        const prevTitle = createForm.title;
-        const prevGoal = createForm.goal;
         createForm = buildCreateForm(actionBtn.dataset.val || "", "");
-        createForm.title = prevTitle;
-        createForm.goal = prevGoal;
-        createForm.openDd = null;
         renderPane(current || client.view());
       } else if (action === "create-pick-workflow") {
         if (!createForm) return;
-        const prevTitle = createForm.title;
-        const prevGoal = createForm.goal;
         createForm = buildCreateForm(createForm.project, actionBtn.dataset.val || "");
-        createForm.title = prevTitle;
-        createForm.goal = prevGoal;
-        createForm.openDd = null;
         renderPane(current || client.view());
-      } else if (action === "create-pick-model") {
-        if (!createForm) return;
-        const idx = Number(actionBtn.dataset.stageIndex);
-        const val = actionBtn.dataset.val || "";
-        if (createForm.stages?.[idx]) {
-          if (val === "__custom__") {
-            createForm.customModel = true;
-          } else {
-            createForm.customModel = false;
-            createForm.stages[idx].model = val;
-          }
-          createForm.openDd = null;
-          renderPane(current || client.view());
-        }
       } else if (action === "toggle-create") {
         creating = !creating;
         if (creating) {
           createForm = buildCreateForm();
         }
         renderPane(current || client.view());
-      } else if (action === "create-select-stage") {
-        if (!createForm) return;
-        const idx = Number(actionBtn.dataset.stageIndex);
-        createForm.selectedStage = createForm.selectedStage === idx ? null : idx;
-        createForm.customModel = false;
-        renderPane(current || client.view());
-      } else if (action === "create-close-stage") {
-        if (!createForm) return;
-        createForm.selectedStage = null;
-        createForm.customModel = false;
-        renderPane(current || client.view());
-      } else if (action === "create-set-host") {
-        if (!createForm) return;
-        const idx = Number(actionBtn.dataset.stageIndex);
-        if (createForm.stages?.[idx]) {
-          createForm.stages[idx].agent = actionBtn.dataset.val || "inherit";
-          createForm.stages[idx].model = "";
-          createForm.customModel = false;
-          renderPane(current || client.view());
-        }
-      } else if (action === "create-set-model") {
-        if (!createForm) return;
-        const idx = Number(actionBtn.dataset.stageIndex);
-        if (createForm.stages?.[idx]) {
-          createForm.stages[idx].model = actionBtn.dataset.val || "";
-          renderPane(current || client.view());
-        }
-      } else if (action === "create-set-confirm") {
-        if (!createForm) return;
-        const idx = Number(actionBtn.dataset.stageIndex);
-        if (createForm.stages?.[idx]) {
-          createForm.stages[idx].confirm_before_next = actionBtn.dataset.val === "1";
-          renderPane(current || client.view());
-        }
       } else if (action === "submit-create") {
         if (!createForm || createForm.busy) return;
-        const title = (createForm.title || "").trim();
-        if (!title) {
-          toast?.(boardT("请填写任务标题", "Please enter a task title"), true);
+        const title = createForm.title;
+        if (!title.trim()) {
+          toast?.(boardT("请填写任务内容", "Please describe the task"), true);
           return;
         }
         createForm.busy = true;
@@ -1776,14 +1403,8 @@ function mountBoard({
             project: createForm.project,
             workflowId: createForm.workflowId,
             title,
-            goal: (createForm.goal || "").trim(),
-            stages: createForm.stages.map((s) => ({
-              name: s.name,
-              agent: s.agent || "inherit",
-              model: (s.model || "").trim() || null,
-              instructions: (s.instructions || "").trim(),
-              confirm_before_next: Boolean(s.confirm_before_next),
-            })),
+            goal: "",
+            stages: null,
           });
           creating = false;
           createForm = null;
