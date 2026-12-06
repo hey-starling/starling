@@ -502,6 +502,10 @@ pub enum Request {
         #[serde(default)]
         action: String,
     },
+    /// Refresh Codex's local managed daemon credentials and re-wake a board's Lead Agent after an auth error.
+    BoardRecoverAuth {
+        board_id: String,
+    },
 }
 
 /// What [`Request::HistoryScope`] answers: a registered project (by its name and folder), and the conversation the
@@ -1626,6 +1630,9 @@ pub struct BoardSummary {
     pub pending_count: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stalled: bool,
+    /// Dynamic read-time flag: latest board dispatch failed due to host authentication (e.g. Codex `unauthorized`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auth_error: bool,
 }
 
 /// One sequential event (`#seq`) on a collaboration board.
@@ -1731,10 +1738,23 @@ pub struct BoardWorkflowRun {
     /// Git branch checked out in `worktree` (e.g. `peerly/<short>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Workflow Skill Markdown snapshotted at `board_start` for lazy Lead Agent orchestration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_md: Option<String>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
+}
+
+/// Host authentication failure detected on an active board (computed dynamically, never persisted).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardAuthError {
+    pub agent: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub at: i64,
 }
 
 /// Full detail snapshot of a collaboration board for the desktop window and MCP `read`.
@@ -1755,6 +1775,8 @@ pub struct BoardDetail {
     pub pending_items: Vec<AttentionItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<BoardWorkflowRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_error: Option<BoardAuthError>,
 }
 
 #[cfg(test)]

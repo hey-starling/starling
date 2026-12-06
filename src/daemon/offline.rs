@@ -28,10 +28,14 @@ use std::sync::Arc;
 /// What Codex says, refusing to queue into a thread, when its person archived it.
 const ARCHIVED: &str = "is archived";
 
-/// Whether the session `key` is a Codex thread (`codex:<uuid>`): offline, it is resumed for its mail by what is queued
-/// into it (`wake_offline`), whoever started it.
+/// Whether the session `key` uses a custom queue resume command (currently Codex threads: `codex:<uuid>`):
+/// offline, it is resumed for its mail by what is queued into it (`wake_offline`), whoever started it.
 pub(super) fn queued_into(key: &str) -> bool {
-    key.strip_prefix("codex:").is_some_and(crate::hosts::codex::uuid)
+    let Some((agent, id)) = key.split_once(':') else { return false };
+    crate::hosts::registry::get(agent)
+        .and_then(|h| h.runner())
+        .is_some_and(|r| r.offline_resume_mode() == crate::hosts::registry::OfflineResume::CustomQueue)
+        && crate::hosts::codex::uuid(id)
 }
 
 impl Daemon {
@@ -316,6 +320,25 @@ impl Daemon {
                 g.waking_offline.remove(&r.key);
                 return;
             }
+            let id_check = id.clone();
+            let account_changed = tokio::task::spawn_blocking(move || {
+                seen::transcript_now("codex", &id_check)
+                    .is_some_and(|p| crate::hosts::codex::account_mismatch_in(&crate::hosts::codex::home(), &p))
+            })
+            .await
+            .unwrap_or(false);
+            if account_changed {
+                let mut g = this.lock_inner();
+                if this.ensure_active().is_ok() {
+                    let why = Why::new(
+                        "codex_account_changed",
+                        format!("{} was created under another Codex account", r.name),
+                    );
+                    this.stand_in(&mut g, &r, why);
+                }
+                g.waking_offline.remove(&r.key);
+                return;
+            }
             let given = this.cfg().new_session.codex.clone();
             let Ok(Some(bin)) = tokio::task::spawn_blocking(move || resuming_codex(given)).await else {
                 let mut g = this.lock_inner();
@@ -519,7 +542,7 @@ impl Drop for WakeGuard {
 /// A `codex` here that can resume a thread nothing has open (`agent::codex_queue_resumes`): the one `[new_session]`
 /// names (`given`), else the one Reason Network runs Codex with (the desktop app's, which updates with it), else the one
 /// on the `PATH` or in the usual places. Tests' is the one they name.
-fn resuming_codex(given: Option<String>) -> Option<std::path::PathBuf> {
+pub(super) fn resuming_codex(given: Option<String>) -> Option<std::path::PathBuf> {
     let given = given.filter(|c| !c.trim().is_empty()).map(std::path::PathBuf::from);
     let found = if cfg!(test) { [None, None] } else { [crate::setup::desktop::codex_cli(), agent::find_bin("codex")] };
     given.into_iter().chain(found.into_iter().flatten()).find(|b| agent::executable(b) && agent::codex_queue_resumes(b))

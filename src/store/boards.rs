@@ -149,6 +149,7 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<BoardSummary> {
         inactive: false,
         pending_count: 0,
         stalled: false,
+        auth_error: false,
     })
 }
 

@@ -1972,7 +1972,7 @@ mod tests {
     fn feishu_unassigned_message_has_a_local_handling_entry_without_inventing_a_host() {
         let d = daemon();
         let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        seed(&d, id, "inbox", false);
+        seed(&d, id, "inbox", true);
         let notices = d.feishu_notices().unwrap();
         assert_eq!(
             notices[0].link.as_ref().map(|l| l.url.as_str()),
@@ -2290,7 +2290,8 @@ mod tests {
         let before = d.read(|s| s.messages(&Default::default())).unwrap();
         assert!(!d.presence.up());
         let notices = d.feishu_notices().unwrap();
-        assert_eq!(notices.len(), 2);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].message_id, "explicit");
         assert!(!d.presence.up());
         assert_eq!(
             serde_json::to_value(&before).unwrap(),
@@ -3613,7 +3614,7 @@ mod tests {
         with_desk(&d, "m", "conv", StepKind::Request, ConvState::Routing);
         d.banners(Some(true), &[]).unwrap();
         let (shown, note) = d.remind(&d.lock_inner(), "m", "bob", "bob", "请检查接口");
-        assert!(shown && note.starts_with("popped up in Peerly"), "{note}");
+        assert!(shown && note.starts_with(&format!("popped up in {}", crate::BRAND)), "{note}");
         let banners = d.banners(Some(true), &[]).unwrap();
         let posted: Vec<_> =
             banners.iter().map(|b| crate::proto::BannerPosted { id: b.id.clone(), shown: true }).collect();

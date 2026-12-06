@@ -73,7 +73,10 @@ pub fn message_app() -> Option<PathBuf> {
 pub async fn open_message(id: &str) -> Result<()> {
     let lang = crate::i18n::resolve(crate::config::Config::read().language);
     let app = message_app().ok_or_else(|| {
-        anyhow!(lang.pick("源电脑没有可用的 Peerly 消息入口", "No Peerly message entry point is available on this Mac"))
+        anyhow!(lang.pick(
+            concat!("源电脑没有可用的 ", crate::brand!(), " 消息入口"),
+            concat!("No ", crate::brand!(), " message entry point is available on this Mac"),
+        ))
     })?;
     let url = crate::desktop::message_link::url(id)
         .ok_or_else(|| anyhow!(lang.pick("消息链接无效", "Invalid message link")))?;
@@ -87,7 +90,14 @@ pub async fn open_message(id: &str) -> Result<()> {
         .kill_on_drop(true)
         .status()
         .await?;
-    anyhow::ensure!(status.success(), "{}", lang.pick("无法把消息交给 Peerly", "Could not hand the message to Peerly"));
+    anyhow::ensure!(
+        status.success(),
+        "{}",
+        lang.pick(
+            concat!("无法把消息交给 ", crate::brand!()),
+            concat!("Could not hand the message to ", crate::brand!()),
+        )
+    );
     Ok(())
 }
 
@@ -122,11 +132,12 @@ fn link_cli(engine: &Path, cli: &Path, keep: &Path) -> Result<bool> {
 /// and the login service is installed if it isn't.
 #[cfg(target_os = "macos")]
 pub async fn start() -> Result<()> {
-    let app = app().ok_or_else(|| anyhow!("this reason-network isn't the one inside Peerly"))?;
+    let app = app().ok_or_else(|| anyhow!("this {} isn't the one inside {}", crate::CLI, crate::BRAND))?;
     let at = app.display().to_string();
     if at.starts_with("/Volumes/") || at.contains("/AppTranslocation/") {
         bail!(
-            "Peerly is running from its disk image or from where it was downloaded: move it to Applications and open it there"
+            "{} is running from its disk image or from where it was downloaded: move it to Applications and open it there",
+            crate::BRAND
         );
     }
     let cli = cli_path();
@@ -141,7 +152,7 @@ pub async fn start() -> Result<()> {
 
 #[cfg(not(target_os = "macos"))]
 pub async fn start() -> Result<()> {
-    bail!("Peerly is macOS-only")
+    bail!("{} is macOS-only", crate::BRAND)
 }
 
 /// What stage a Peerly app update is in, reported to the daemon so Peerly can show spinner and progress.
@@ -173,12 +184,13 @@ pub async fn install(
     {
         use std::io::Write;
         let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "Downloading Peerly {tag}...");
+        let _ = writeln!(out, "Downloading {} {tag}...", crate::BRAND);
         let _ = out.flush();
     }
     let team = team(&run(Command::new("codesign").arg("-dv").arg(app), "codesign", true).await?).ok_or_else(|| {
         anyhow!(
-            "this Peerly isn't signed by a developer team, so no release can be checked against it: install a release"
+            "this {} isn't signed by a developer team, so no release can be checked against it: install a release",
+            crate::BRAND
         )
     })?;
     let (dir, name) = match (app.parent(), app.file_name()) {
@@ -223,10 +235,12 @@ pub async fn install(
             .await?;
         let new = stage.join("app/Starling.app");
         let info = std::fs::read_to_string(new.join("Contents/Info.plist"))?;
+        let release_version =
+            plist_string(&info, "StarlingReleaseVersion").or_else(|| plist_string(&info, "PeerlyReleaseVersion"));
         if plist_string(&info, "CFBundleIdentifier").as_deref() != Some(BUNDLE_ID)
-            || plist_string(&info, "PeerlyReleaseVersion").as_deref() != Some(version)
+            || release_version.as_deref() != Some(version)
         {
-            bail!("{zip} isn't Peerly {version}");
+            bail!("{zip} isn't {} {version}", crate::BRAND);
         }
         let requirement = format!(
             "=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{BUNDLE_ID}\""
@@ -239,7 +253,7 @@ pub async fn install(
         let said = run(Command::new(new.join(ENGINE)).arg("--version"), "the new engine", false).await?;
         let installed = said.trim().rsplit(' ').next().unwrap_or_default().to_string();
         if !crate::daemon::update::newer(&installed, &crate::daemon::update::version()) {
-            bail!("Peerly {version}'s engine is {installed:?}, not newer than this one; not installing it");
+            bail!("{} {version}'s engine is {installed:?}, not newer than this one; not installing it", crate::BRAND);
         }
         swap(app, &new, &dir.join(format!(".{name}.old")))?;
         Ok(installed)
@@ -257,7 +271,7 @@ pub async fn install(
     _expected_bytes: Option<u64>,
     _on_stage: impl Fn(InstallStage),
 ) -> Result<String> {
-    bail!("Peerly is macOS-only")
+    bail!("{} is macOS-only", crate::BRAND)
 }
 
 #[cfg(target_os = "macos")]
@@ -351,7 +365,7 @@ fn swap(app: &Path, new: &Path, old: &Path) -> Result<()> {
     std::fs::rename(app, old).map_err(|e| anyhow!("can't move {} aside ({e})", app.display()))?;
     if let Err(e) = std::fs::rename(new, app) {
         let _ = std::fs::rename(old, app);
-        bail!("can't move the new Peerly into {} ({e})", app.display());
+        bail!("can't move the new {} into {} ({e})", crate::BRAND, app.display());
     }
     let _ = std::fs::remove_dir_all(old);
     Ok(())
@@ -448,7 +462,7 @@ mod tests {
         assert!(!old.exists() && !new.exists());
         // Nothing to move in: the app before stays.
         let err = swap(&app, &dir.join("stage/missing.app"), &old).unwrap_err().to_string();
-        assert!(err.contains("can't move the new Peerly"), "{err}");
+        assert!(err.contains(&format!("can't move the new {}", crate::BRAND)), "{err}");
         assert_eq!(std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&dir);
     }

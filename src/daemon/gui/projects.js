@@ -128,8 +128,8 @@ async function request(path, options = {}, timeoutMs = 20000) {
   } catch {
     throw Error(
       globalThis.peerlyI18n?.isEn()
-        ? "Cannot connect to Peerly. Close and reopen the window."
-        : "无法连接 Peerly，请关闭窗口后重新打开。",
+        ? "Cannot connect to Starling. Close and reopen the window."
+        : "无法连接 Starling，请关闭窗口后重新打开。",
     );
   } finally {
     clearTimeout(timeout);
@@ -2279,7 +2279,7 @@ function renderInitialReconnecting() {
   const tr = (zh, en) => (globalThis.peerlyI18n?.isEn() ? en : zh);
   $("#project-items").innerHTML = `<div class="sidebar-empty">${tr("正在重连…", "Reconnecting…")}</div>`;
   $("#content").innerHTML =
-    `<div class="full-empty"><div><p>${tr("正在重新连接 Peerly…", "Reconnecting to Peerly…")}</p></div></div>`;
+    `<div class="full-empty"><div><p>${tr("正在重新连接 Starling…", "Reconnecting to Starling…")}</p></div></div>`;
 }
 async function requestNativeReconnect(fallbackMessage) {
   if (!nativeBridge) return false;
@@ -2301,7 +2301,7 @@ async function retryLoad() {
   const tr = (zh, en) => (globalThis.peerlyI18n?.isEn() ? en : zh);
   if (
     await requestNativeReconnect(
-      tr("无法连接 Peerly，请关闭窗口后重新打开。", "Cannot connect to Peerly. Close and reopen the window."),
+      tr("无法连接 Starling，请关闭窗口后重新打开。", "Cannot connect to Starling. Close and reopen the window."),
     )
   ) {
     return;
@@ -2555,7 +2555,7 @@ notificationDetail.addEventListener("click", (event) => {
   }
   modal(
     t("断开本机飞书通知？", "Disconnect Feishu notifications on this Mac?"),
-    `<p>${t("断开后由 Peerly 在这台电脑上提醒。已创建的机器人可在飞书开发者后台管理。", "Peerly will alert you locally on this Mac after disconnecting. Existing bots can be managed in the Feishu Developer Console.")}</p>`,
+    `<p>${t("断开后由 Starling 在这台电脑上提醒。已创建的机器人可在飞书开发者后台管理。", "Starling will alert you locally on this Mac after disconnecting. Existing bots can be managed in the Feishu Developer Console.")}</p>`,
     `<button class="primary danger" type="submit">${t("断开连接", "Disconnect")}</button>`,
   );
   confirmAction = async () => {
@@ -2595,7 +2595,7 @@ function hostAgentPresentation(agent) {
           ? (isEn
               ? "Ready for live messaging, @ mentions, and auto-starting sessions"
               : "支持即时收发、@ 补全与自动新开会话")
-          : (isEn ? "Connected to Peerly" : "已接入 Peerly");
+          : (isEn ? "Connected to Starling" : "已接入 Starling");
     return { statusText: isEn ? "Connected" : "已接入", statusClass: "ready", description: desc, actionLabel: null, actionPrimary: false, installCli: false };
   }
   if (agent.installed && agent.wired && issues.length > 0) {
@@ -2633,8 +2633,8 @@ function hostAgentPresentation(agent) {
             ? "Antigravity desktop app detected, but MCP/hooks are not configured and agy CLI is not installed"
             : "已检测到 Antigravity 桌面端，尚未写入 MCP 与 Hook，且未安装 agy CLI")
         : (isEn
-            ? "Installed locally, but not yet configured for Peerly"
-            : "已检测到本机安装，尚未写入 Peerly 接入配置");
+            ? "Installed locally, but not yet configured for Starling"
+            : "已检测到本机安装，尚未写入 Starling 接入配置");
     return {
       statusText: isEn ? "Not Connected" : "未接入",
       statusClass: "warn",
@@ -2681,8 +2681,8 @@ function projectAgentWarning(agentValue, report = hostAgentsReport) {
       : `本机未检测到 ${st.name} CLI，仅支持在已打开窗口收发，来信将无法自动新开会话。`;
   if (!st.wired)
     return isEn
-      ? `${st.name} is not connected to Peerly yet, so incoming messages cannot auto-start a session.`
-      : `${st.name} 尚未接入 Peerly，来信将无法自动新开会话。`;
+      ? `${st.name} is not connected to Starling yet, so incoming messages cannot auto-start a session.`
+      : `${st.name} 尚未接入 Starling，来信将无法自动新开会话。`;
   return "";
 }
 
@@ -2903,7 +2903,7 @@ function initializeUpdates() {
     lastDetail = detailObj;
     const { version, state, detail, progress } = detailObj;
     const labels = updateLabels();
-    const hint = tr("检查并安装 Peerly 更新", "Check and install Peerly updates");
+    const hint = tr("检查并安装 Starling 更新", "Check and install Starling updates");
     const messages = {
       idle: "",
       checking: tr("正在检查更新…", "Checking for updates…"),
@@ -2992,7 +2992,7 @@ function initializeUpdates() {
       show(lastDetail);
       return;
     }
-    const hint = tr("检查并安装 Peerly 更新", "Check and install Peerly updates");
+    const hint = tr("检查并安装 Starling 更新", "Check and install Starling updates");
     label.textContent = updateLabels().idle;
     if (stateCopy) stateCopy.textContent = hint;
     button.title = hint;

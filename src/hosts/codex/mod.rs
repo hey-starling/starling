@@ -2,7 +2,9 @@
 //! merely written recently. A shared app-server can hold several threads after their TUI has closed.
 
 pub mod app_server;
+pub(crate) mod host;
 mod turn;
+pub(crate) use host::CodexHost;
 pub use turn::turn_running;
 
 use anyhow::Result;
@@ -18,6 +20,59 @@ use std::{
 /// The Codex state folder, including an explicit CODEX_HOME override.
 pub fn home() -> PathBuf {
     std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| crate::paths::user_home().join(".codex"))
+}
+
+/// Whether a Codex turn error message indicates an authentication/token refresh failure
+/// (e.g. stale managed-daemon credentials after switching accounts or an expired session).
+pub fn is_auth_error(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("unauthorized")
+        || lower.contains("access token could not be refreshed")
+        || lower.contains("token_expired")
+        || lower.contains("please sign in again")
+}
+
+/// The active ChatGPT `account_id` recorded in `<codex_home>/auth.json`, if present.
+pub fn current_account_id_in(codex_home: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(codex_home.join("auth.json")).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    v["tokens"]["account_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+}
+
+/// The `creator_account_id` recorded in the first `session_meta` line of a Codex rollout, if present.
+pub fn session_account_id_from_transcript(path: &Path) -> Option<String> {
+    let mut line = String::new();
+    BufReader::new(File::open(path).ok()?).take(META_LIMIT).read_line(&mut line).ok()?;
+    let v: Value = serde_json::from_str(&line).ok()?;
+    if v["type"] != "session_meta" {
+        return None;
+    }
+    v["payload"]["creator_account_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+}
+
+/// Returns `true` when both the local `auth.json` and the Codex thread rollout record a ChatGPT `account_id`
+/// and they differ — meaning the user has switched Codex accounts since the thread was created.
+pub fn account_mismatch_in(codex_home: &Path, transcript: &Path) -> bool {
+    let Some(current) = current_account_id_in(codex_home) else { return false };
+    let Some(creator) = session_account_id_from_transcript(transcript) else { return false };
+    current != creator
+}
+
+/// Restarts Codex's local managed app-server daemon so it reloads fresh credentials from `auth.json`.
+pub fn restart_managed_daemon(bin: &Path) -> Result<()> {
+    let out = std::process::Command::new(bin)
+        .args(["app-server", "daemon", "restart"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+        anyhow::bail!("codex app-server daemon restart failed: {}", crate::util::one_line(detail, 200));
+    }
+    Ok(())
 }
 
 const EVERY: Duration = Duration::from_secs(5);
@@ -522,6 +577,26 @@ mod tests {
             lsof(data),
             vec![(10, "/home/a/rollout-one.jsonl".into()), (13, "/home/a space/a\nb/rollout-two.jsonl".into())]
         );
+    }
+
+    #[test]
+    fn auth_error_and_account_mismatch_detection_work_across_account_switches() {
+        assert!(is_auth_error("unauthorized: Your access token could not be refreshed. Please sign in again."));
+        assert!(is_auth_error("token_expired"));
+        assert!(!is_auth_error("rate_limit_exceeded: try again later"));
+
+        let f = Fixture::new();
+        let path = f.file(ID, |m| {
+            m["payload"]["creator_account_id"] = json!("acct-old");
+        });
+        assert_eq!(session_account_id_from_transcript(&path).as_deref(), Some("acct-old"));
+        assert!(!account_mismatch_in(&f.0, &path), "missing auth.json must not report a mismatch");
+
+        std::fs::write(f.0.join("auth.json"), json!({"tokens": {"account_id": "acct-old"}}).to_string()).unwrap();
+        assert!(!account_mismatch_in(&f.0, &path), "same account must not report a mismatch");
+
+        std::fs::write(f.0.join("auth.json"), json!({"tokens": {"account_id": "acct-new"}}).to_string()).unwrap();
+        assert!(account_mismatch_in(&f.0, &path), "switched account must be detected as a mismatch");
     }
 
     #[cfg(windows)]

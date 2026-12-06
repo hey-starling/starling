@@ -23,10 +23,8 @@
 
 use super::{Daemon, Inner, log, offline, route::Route, sessions::Said};
 use crate::{
-    AGENT_NAME,
     config::Project,
     hosts::agent,
-    hosts::claude,
     proto::{Message, MessageRecord, SessionReg, Tier},
     render,
     store::{ConvState, MessageRoute, Remembered, Why},
@@ -122,21 +120,21 @@ impl Agent {
     }
 
     pub(super) fn shown(self) -> &'static str {
-        match self {
-            Agent::Codex => "Codex",
-            Agent::Claude => "Claude Code",
-            Agent::Agy => "AGY",
-        }
+        self.host().display_name()
+    }
+
+    fn host(self) -> &'static dyn crate::hosts::registry::Host {
+        crate::hosts::registry::get(self.kind()).expect("spawn Agent is always registered")
+    }
+
+    fn runner(self) -> &'static dyn crate::hosts::registry::Runner {
+        self.host().runner().expect("spawn Agent always implements Runner")
     }
 
     /// How its person resumes the session `id` in a terminal.
     #[cfg(test)]
     fn resume(self, id: &str) -> String {
-        match self {
-            Agent::Codex => format!("codex resume {id}"),
-            Agent::Claude => format!("claude --resume {id}"),
-            Agent::Agy => format!("agy --conversation {id}"),
-        }
+        self.runner().resume_hint(id)
     }
 }
 
@@ -790,14 +788,10 @@ impl Daemon {
 
     fn agent_bin(&self, a: Agent) -> Option<PathBuf> {
         let cfg = &self.cfg().new_session;
-        let given = match a {
-            Agent::Codex => cfg.codex.as_deref(),
-            Agent::Claude => cfg.claude.as_deref(),
-            Agent::Agy => cfg.agy.as_deref(),
-        };
-        match given.filter(|c| !c.trim().is_empty()) {
+        match cfg.bin_for(a.kind()) {
             Some(c) => Some(PathBuf::from(c)).filter(|p| p.is_file()).or_else(|| find(c)),
-            None => find(a.cli()),
+            None if cfg!(test) => None,
+            None => a.host().find_bin(None),
         }
     }
 
@@ -839,7 +833,7 @@ impl Daemon {
         let Some((_, id)) = s.key.split_once(':') else { return false };
         let host = crate::store::StoredHostSession { agent: s.agent.clone(), session_id: id.into() };
         if super::attention::desktop_conversation(&host).is_some_and(|c| c.is_archived)
-            || (s.agent == agent::AGY && crate::hosts::agy::archived(id))
+            || crate::hosts::registry::get(&s.agent).and_then(|h| h.runner()).is_some_and(|r| r.is_archived(id))
         {
             return true;
         }
@@ -1490,10 +1484,10 @@ impl Daemon {
         let runner_bin = runner(*agent, bin, headless)?;
         // Claude Code's session is named, as its list shows it: put on here first, by the id it is given, for that name,
         // and taken off again if its agent doesn't start. Codex and AGY say which thread/conversation started once they have.
-        let mut key = match (resume, agent) {
-            (Some(s), _) => Some(s.key.clone()),
-            (None, Agent::Claude) => Some(format!("{}:{}", agent.kind(), uuid())),
-            (None, Agent::Codex | Agent::Agy) => None,
+        let mut key = match resume {
+            Some(s) => Some(s.key.clone()),
+            None if agent.runner().preallocates_id() => Some(format!("{}:{}", agent.kind(), uuid())),
+            None => None,
         };
         let entered = match &key {
             Some(k) if resume.is_none() => Some(self.enter(k, *agent, cwd, None, &git)?),
@@ -1504,8 +1498,7 @@ impl Daemon {
         // Codex runs in the sandbox its config gives a project it trusts; one it doesn't (or the built-in projectless
         // workspace), only reading, as a session its person opened there would. AGY runs sandboxed in the projectless
         // workspace too.
-        let trusted =
-            codex_trusts(cwd, git.root.as_deref()) || (cwd != &original_cwd && codex_trusts(&original_cwd, None));
+        let trusted = codex_trusts(cwd, git.root.as_deref(), Some(&original_cwd));
         let read_only =
             (*agent == Agent::Codex && (is_no_project || !trusted)) || (*agent == Agent::Agy && is_no_project);
         let mut cmd = tokio::process::Command::new(runner_bin);
@@ -1972,6 +1965,10 @@ impl Daemon {
                 )
                 .with("session", name);
                 self.failed(&ids, &job.project, why);
+            } else if let Some(msg) = job.msgs.first()
+                && let Some(bid) = msg.board_id.as_deref()
+            {
+                self.on_board_stage_launch_failed(bid, msg, &why.text);
             }
             return;
         };
@@ -2319,107 +2316,31 @@ fn args(
     read_only: bool,
     to: &Told,
 ) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let told = to.told.map(|p| p.display().to_string());
-    match agent {
-        Agent::Codex if to.headless => {
-            if to.no_subagents {
-                out.extend(crate::hosts::codex::app_server::NO_SUBAGENT_ARGS.map(String::from));
-            }
-            if let (true, Some(id)) = (resume, id) {
-                out.extend(["exec", "resume", id, "--json", "--skip-git-repo-check"].map(String::from));
-            } else {
-                out.extend(["exec", "--json", "--skip-git-repo-check", "-s", "read-only"].map(String::from));
-                out.extend(["-C".to_string(), cwd.to_string()]);
-            }
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["-m".to_string(), model.to_string()]);
-            }
-            out.push("-".into());
-        }
-        Agent::Codex => {
-            out.extend(["codex-turn".to_string(), "--codex".to_string(), bin.display().to_string()]);
-            out.extend(["--cwd".to_string(), cwd.to_string()]);
-            if read_only {
-                out.push("--read-only".into());
-            }
-            if to.no_subagents {
-                out.push("--no-subagents".into());
-            }
-            for dir in dirs {
-                out.extend(["--add-dir".to_string(), dir.clone()]);
-            }
-            if let (true, Some(id)) = (resume, id) {
-                out.extend(["--resume".to_string(), id.to_string()]);
-            }
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["--model".to_string(), model.to_string()]);
-            }
-            if let Some(told) = told {
-                out.extend(["--instructions".to_string(), told]);
-            }
-            if let (false, Some(title)) = (resume, to.title) {
-                out.extend(["--name".to_string(), title.to_string()]);
-            }
-        }
-        Agent::Claude => {
-            out.push("-p".into());
-            match (resume, id) {
-                (true, Some(id)) => out.extend(["--resume".to_string(), id.to_string()]),
-                (false, Some(id)) => {
-                    out.extend(["--session-id".to_string(), id.to_string()]);
-                    if let Some(name) = to.title.or(name) {
-                        out.extend(["--name".to_string(), name.to_string()]);
-                    }
-                }
-                _ => {}
-            }
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["--model".to_string(), model.to_string()]);
-            }
-            for dir in dirs {
-                out.extend(["--add-dir".to_string(), dir.clone()]);
-            }
-            if let Some(told) = told {
-                out.extend(["--append-system-prompt-file".to_string(), told]);
-            }
-            out.extend(["--output-format", "json"].map(String::from));
-        }
-        Agent::Agy => {
-            out.extend(["-p", "", "--input-format", "stream-json", "--output-format", "stream-json"].map(String::from));
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["--model".to_string(), model.to_string()]);
-            }
-            for dir in dirs {
-                out.extend(["--add-dir".into(), dir.clone()]);
-            }
-            if read_only {
-                out.push("--sandbox".into());
-            }
-            if let (true, Some(id)) = (resume, id) {
-                out.extend(["--conversation".into(), id.into()]);
-            }
-        }
-    }
-    out
+    let req = crate::hosts::registry::SpawnReq {
+        bin,
+        cwd,
+        dirs,
+        id,
+        resume,
+        name,
+        read_only,
+        headless: to.headless,
+        no_subagents: to.no_subagents,
+        title: to.title,
+        model: to.model,
+        told: to.told,
+    };
+    agent.runner().spawn_args(&req)
 }
 
-/// The thread/conversation its runner says it runs (`codex exec --json`'s `thread.started` or AGY's `init`), once it has.
+/// The thread/conversation its runner says it runs (`codex exec --json`'s `thread.started`, AGY's `init`, etc.), once it has.
 async fn thread_started(child: &mut tokio::process::Child, run: &Run) -> Result<String> {
     let until = Instant::now() + THREAD_WAIT;
     loop {
         let out = std::fs::read_to_string(run.file("out.txt")).unwrap_or_default();
         for line in out.lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            let id = if v["type"] == "thread.started" {
-                v["thread_id"].as_str()
-            } else if v["event"] == "init" {
-                v["conversation_id"].as_str()
-            } else {
-                None
-            };
-            if let Some(id) = id.filter(|id| uuid_like(id)) {
-                return Ok(id.to_string());
+            if let Some(id) = crate::hosts::registry::runners().find_map(|(_, r)| r.parse_started_id(line)) {
+                return Ok(id);
             }
         }
         if let Some(status) = child.try_wait()? {
@@ -2432,6 +2353,7 @@ async fn thread_started(child: &mut tokio::process::Child, run: &Run) -> Result<
     }
 }
 
+#[cfg(all(test, unix))]
 fn uuid_like(s: &str) -> bool {
     s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
@@ -2532,7 +2454,15 @@ fn ensure_git_info_exclude(main_repo: &std::path::Path, entry: &str) {
     let _ = std::fs::write(&exclude, updated);
 }
 
-const BOARD_WORKTREES_DIR: &str = ".peerly-worktrees";
+const BOARD_WORKTREES_DIR: &str = concat!(".", crate::brand_slug!(), "-worktrees");
+
+fn is_board_worktrees_dir(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|n| crate::brand::all_slugs().any(|slug| n == format!(".{slug}-worktrees")))
+}
+
+fn is_our_worktree_branch(branch: &str) -> bool {
+    crate::brand::all_slugs().any(|slug| branch.starts_with(&format!("{slug}/")))
+}
 
 fn short_id_suffix(id: &str) -> String {
     let short: String = id
@@ -2552,7 +2482,7 @@ fn short_id_suffix(id: &str) -> String {
     }
 }
 
-/// Creates or reuses a single shared git worktree `<repo>/.peerly-worktrees/<short>` branched from the latest remote
+/// Creates or reuses a single shared git worktree `<repo>/.starling-worktrees/<short>` branched from the latest remote
 /// default branch (`origin/HEAD` -> `origin/main` -> `main` -> `HEAD`) so every stage on a board shares one baseline.
 pub(super) fn prepare_board_worktree(cwd: &str, board_id: &str) -> Option<(String, String)> {
     let expanded = crate::config::expand_home(cwd);
@@ -2577,14 +2507,15 @@ pub(super) fn prepare_board_worktree(cwd: &str, board_id: &str) -> Option<(Strin
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|b| !b.is_empty())
-            .unwrap_or_else(|| format!("peerly/{short}"));
+            .unwrap_or_else(|| format!("{}/{short}", crate::BRAND_SLUG));
         return Some((wt.display().to_string(), branch));
     }
     fetch_origin_quiet(&main_str);
     let base_ref = default_base_ref(&main_str);
     let extra = ulid::Ulid::generate().to_string().to_ascii_lowercase().chars().rev().take(4).collect::<String>();
+    let slug = crate::BRAND_SLUG;
     let attempts =
-        [(wt, format!("peerly/{short}")), (root.join(format!("{short}-{extra}")), format!("peerly/{short}-{extra}"))];
+        [(wt, format!("{slug}/{short}")), (root.join(format!("{short}-{extra}")), format!("{slug}/{short}-{extra}"))];
     for (target, branch) in attempts {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -2619,7 +2550,7 @@ pub(super) fn remove_clean_board_worktree(
     if !path.is_dir() {
         return false;
     }
-    let under_board_dir = path.parent().and_then(|p| p.file_name()).is_some_and(|n| n == BOARD_WORKTREES_DIR);
+    let under_board_dir = path.parent().and_then(|p| p.file_name()).is_some_and(is_board_worktrees_dir);
     if !under_board_dir || in_use.contains(&crate::config::real(path)) {
         return false;
     }
@@ -2633,7 +2564,7 @@ pub(super) fn remove_clean_board_worktree(
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    if !branch.starts_with("peerly/") {
+    if !is_our_worktree_branch(&branch) {
         return false;
     }
     if expected_branch.is_some_and(|b| !b.is_empty() && b != branch) {
@@ -2775,7 +2706,7 @@ fn prune_clean_worktrees(state_home: &std::path::Path, max_age: Duration, in_use
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
-        if !branch.starts_with("peerly/") {
+        if !is_our_worktree_branch(&branch) {
             continue;
         }
         let dirty = std::process::Command::new("git")
@@ -2861,15 +2792,16 @@ fn prepare_isolated_worktree(
     }
     fetch_origin_quiet(cwd);
     let base_ref = default_base_ref(cwd);
+    let branch_slug = crate::BRAND_SLUG;
     let attempts = [
-        (wt, format!("peerly/{short}")),
+        (wt, format!("{branch_slug}/{short}")),
         (
             root.join(format!(
                 "{dir_name}-{}",
                 ulid::Ulid::generate().to_string().to_ascii_lowercase().chars().rev().take(4).collect::<String>()
             )),
             format!(
-                "peerly/{short}-{}",
+                "{branch_slug}/{short}-{}",
                 ulid::Ulid::generate().to_string().to_ascii_lowercase().chars().rev().take(4).collect::<String>()
             ),
         ),
@@ -2897,21 +2829,35 @@ fn prepare_isolated_worktree(
     None
 }
 
-fn codex_trusts(cwd: &str, root: Option<&str>) -> bool {
+fn codex_trusts(cwd: &str, root: Option<&str>, original_cwd: Option<&str>) -> bool {
     if cfg!(test) {
         return false;
     }
     let text = std::fs::read_to_string(crate::hosts::codex::home().join("config.toml")).unwrap_or_default();
-    trusted_in(&text, cwd, root)
+    trusted_in(&text, cwd, root, original_cwd)
 }
 
-/// Whether the Codex config `config` marks `cwd` or `root` `trusted` (`[projects."<path>"] trust_level`), by the path
-/// as written or where it really is.
-fn trusted_in(config: &str, cwd: &str, root: Option<&str>) -> bool {
+/// Whether the Codex config `config` marks `cwd`, its git checkout (`root` or the main checkout of a linked worktree),
+/// or `original_cwd` `trusted` (`[projects."<path>"] trust_level`), by the path as written or where it really is.
+/// An explicit non-trusted entry on `cwd` itself always takes precedence.
+fn trusted_in(config: &str, cwd: &str, root: Option<&str>, original_cwd: Option<&str>) -> bool {
     let Ok(doc) = config.parse::<toml::Table>() else { return false };
     let Some(projects) = doc.get("projects").and_then(|p| p.as_table()) else { return false };
     let real = |p: &str| std::fs::canonicalize(p).ok();
-    let folders: Vec<(&str, Option<PathBuf>)> = [Some(cwd), root].into_iter().flatten().map(|f| (f, real(f))).collect();
+    let cwd_real = real(cwd);
+    if projects.iter().any(|(path, p)| {
+        p.get("trust_level").and_then(|t| t.as_str()).is_some_and(|t| t != "trusted")
+            && (cwd == path.as_str() || (cwd_real.is_some() && cwd_real == real(path)))
+    }) {
+        return false;
+    }
+    let checkout_main = crate::git::checkout(std::path::Path::new(cwd)).map(|c| c.main.to_string_lossy().into_owned());
+    let mut folders: Vec<(&str, Option<PathBuf>)> = vec![(cwd, cwd_real)];
+    for extra in [root, checkout_main.as_deref(), original_cwd].into_iter().flatten() {
+        if !extra.is_empty() && !folders.iter().any(|(f, _)| *f == extra) {
+            folders.push((extra, real(extra)));
+        }
+    }
     projects.iter().any(|(path, p)| {
         let at = real(path);
         p.get("trust_level").and_then(|t| t.as_str()) == Some("trusted")
@@ -2935,19 +2881,7 @@ fn wired(a: Agent) -> bool {
     if cfg!(test) {
         return true;
     }
-    match a {
-        Agent::Claude => claude::wired(),
-        Agent::Agy => util::current_exe().is_ok_and(|exe| crate::setup::agy_wired(&exe)),
-        Agent::Codex => {
-            let path = crate::hosts::codex::home().join("config.toml");
-            let text = std::fs::read_to_string(path).unwrap_or_default();
-            let Ok(doc) = text.parse::<toml::Table>() else { return false };
-            doc.get("mcp_servers")
-                .and_then(|s| s.get(AGENT_NAME))
-                .and_then(|t| t.as_table())
-                .is_some_and(|t| t.get("enabled").and_then(|e| e.as_bool()) != Some(false))
-        }
-    }
+    util::current_exe().is_ok_and(|exe| a.host().wired(&exe))
 }
 
 /// A started session's folder (`reason-network-session-<id>` in the temporary folder, only for this user): its first
@@ -4463,11 +4397,55 @@ pub(in crate::daemon) mod tests {
             web.display()
         );
         let at = |p: &Path| p.display().to_string();
-        assert!(trusted_in(&config, &at(&api), None));
-        assert!(trusted_in(&config, &at(&api.join("sub")), Some(&at(&api))));
-        assert!(!trusted_in(&config, &at(&web), None));
-        assert!(!trusted_in(&config, &at(&dir), None));
-        assert!(!trusted_in("not toml [", &at(&api), None));
+        assert!(trusted_in(&config, &at(&api), None, None));
+        assert!(trusted_in(&config, &at(&api.join("sub")), Some(&at(&api)), None));
+        assert!(!trusted_in(&config, &at(&web), None, None));
+        assert!(!trusted_in(&config, &at(&dir), None, None));
+        assert!(!trusted_in("not toml [", &at(&api), None, None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn codex_trusts_linked_board_worktree_via_main_checkout_unless_explicitly_untrusted() {
+        let dir = std::env::temp_dir().join(format!("reason-network-wt-trust-{}", Ulid::generate()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run_git(&repo, &["init", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&repo, &["add", "README.md"]);
+        run_git(&repo, &["commit", "-m", "init"]);
+
+        let (wt, _branch) =
+            prepare_board_worktree(&repo.display().to_string(), "01M93GPH1ZXRFRMXD8A840CEAD").expect("board worktree");
+        let repo_key = toml_edit::Key::new(repo.display().to_string()).to_string();
+        let wt_key = toml_edit::Key::new(&wt).to_string();
+
+        // Main checkout is trusted, board worktree is launched with cwd == root == original_cwd == wt.
+        let main_trusted =
+            format!("sandbox_mode = \"workspace-write\"\n[projects.{repo_key}]\ntrust_level = \"trusted\"\n");
+        assert!(trusted_in(&main_trusted, &wt, Some(&wt), Some(&wt)));
+
+        // Explicit untrusted entry on the worktree itself still wins over the main checkout's trust.
+        let wt_untrusted = format!("{main_trusted}[projects.{wt_key}]\ntrust_level = \"untrusted\"\n");
+        assert!(!trusted_in(&wt_untrusted, &wt, Some(&wt), Some(&wt)));
+
+        // Untrusted main checkout keeps the worktree untrusted.
+        let none_trusted = "sandbox_mode = \"workspace-write\"\n";
+        assert!(!trusted_in(none_trusted, &wt, Some(&wt), Some(&wt)));
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4758,7 +4736,7 @@ pub(in crate::daemon) mod tests {
             .args(["branch", "--show-current"])
             .output()
             .unwrap();
-        assert!(String::from_utf8_lossy(&branch.stdout).trim().starts_with("peerly/"));
+        assert!(String::from_utf8_lossy(&branch.stdout).trim().starts_with(&format!("{}/", crate::BRAND_SLUG)));
 
         // Retrying the same message reuses the existing isolated worktree instead of falling back to main checkout.
         let retried = prepare_isolated_worktree(
@@ -4841,7 +4819,7 @@ pub(in crate::daemon) mod tests {
         let wt_path = std::path::Path::new(&wt);
         assert!(wt_path.is_dir());
         assert!(crate::config::real(wt_path).starts_with(crate::config::real(&repo.join(BOARD_WORKTREES_DIR))));
-        assert!(branch.starts_with("peerly/"));
+        assert!(branch.starts_with(&format!("{}/", crate::BRAND_SLUG)));
         assert_eq!(
             std::fs::read_to_string(wt_path.join("version.txt")).unwrap(),
             "v2\n",

@@ -1,6 +1,9 @@
 //! Claude Code keeps one `~/.claude/sessions/<pid>.json` per live session (name, cwd, busy/idle). Reading them
 //! lists every Claude session on this machine, including ones that don't have Reason Network loaded.
 
+pub(crate) mod host;
+pub(crate) use host::ClaudeHost;
+
 use crate::{hosts::agent::ClaudeSocket, paths, util};
 use serde::Deserialize;
 use std::path::Path;

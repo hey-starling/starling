@@ -1256,7 +1256,7 @@ impl Store {
 
     /// Candidates for independent external notifications. Read-only: no desktop baseline or viewed flags.
     pub fn notification_messages(&self, team: &str, person: &str, machine: &str) -> Result<Vec<MessageRecord>> {
-        let mut st = self.db.prepare_cached("SELECT id FROM messages WHERE sender_team = ?1 AND recipient_person = ?2 AND recipient_machine = ?3 AND (status IN ('inbox', 'held', 'held_by_host') OR notify = 1) AND status NOT IN ('notice', 'ignored', 'rejected', 'expired') ORDER BY sent_at, id")?;
+        let mut st = self.db.prepare_cached("SELECT id FROM messages WHERE sender_team = ?1 AND recipient_person = ?2 AND recipient_machine = ?3 AND notify = 1 AND status NOT IN ('notice', 'ignored', 'rejected', 'expired') ORDER BY sent_at, id")?;
         let ids =
             st.query_map(params![team, person, machine], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
         ids.iter()

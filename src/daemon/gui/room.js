@@ -1365,7 +1365,7 @@ function mountRoom({
                   <button type="button" class="room-link-btn" data-room-action="toggle-join-submode">${ui.joinSubMode === "teammate" ? roomT("这是我的另一台电脑？", "Is this another Mac of mine?") : roomT("← 改用房间邀请链接", "← Use room invite link")}</button>
                 </div>
                 <input id="room-ticket" name="ticket" value="${esc(ui.ticketInput)}" placeholder="${ui.joinSubMode === "teammate" ? roomT("粘贴队友发来的邀请链接或整段邀请语", "Paste the invite link or full invite message from a teammate") : roomT("粘贴另一台电脑生成的个人邀请码", "Paste the personal invite code from your other computer")}" required spellcheck="false" />
-                <p class="small muted">${ui.joinSubMode === "teammate" ? roomT("支持直接粘贴整段邀请语，会自动提取链接。", "You can paste the full invite message—the link is extracted automatically.") : roomT("在另一台已入房电脑的 Peerly 房间右上角「邀请 → 添加我的另一台电脑」获取。", 'Get this on your other computer in Peerly under Room → Invite → "Add another Mac of mine".')}</p>
+                <p class="small muted">${ui.joinSubMode === "teammate" ? roomT("支持直接粘贴整段邀请语，会自动提取链接。", "You can paste the full invite message—the link is extracted automatically.") : roomT("在另一台已入房电脑的 Starling 房间右上角「邀请 → 添加我的另一台电脑」获取。", 'Get this on your other computer in Starling under Room → Invite → "Add another Mac of mine".')}</p>
               </div>`
             : `<div class="room-field">
                 <label for="room-team-name">${roomT("房间名称", "Room Name")}</label>
@@ -1446,7 +1446,7 @@ function mountRoom({
       pane.className = "content room-content room-onboarding-pane";
       pane.innerHTML = `<div class="room-onboarding">
         <header class="project-header"><h1>${roomT("正在切换房间…", "Switching Room…")}</h1></header>
-        <p class="muted">${roomT("正在重新连接 Peerly 引擎，请稍候。", "Reconnecting to the Peerly engine…")}</p>
+        <p class="muted">${roomT("正在重新连接 Starling 引擎，请稍候。", "Reconnecting to the Starling engine…")}</p>
       </div>`;
       return;
     }
@@ -1563,9 +1563,10 @@ function mountRoom({
         await nativeBridge.postMessage({ op: "reconnect", pane: "room" });
         reconnectTimer = setTimeout(() => {
           reconnecting = false;
+          const brand = globalThis.peerlyI18n?.brand?.() || "Starling";
           toast(roomT(
-            "房间已切换，如果界面未刷新请关闭并重新打开 Peerly 窗口。",
-            "Room switched. If the window does not refresh, close and reopen Peerly.",
+            `房间已切换，如果界面未刷新请关闭并重新打开 ${brand} 窗口。`,
+            `Room switched. If the window does not refresh, close and reopen ${brand}.`,
           ), true);
           void client.refresh();
         }, 12000);

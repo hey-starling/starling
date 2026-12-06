@@ -317,6 +317,11 @@ function renderBoardSummaryRow(board, esc, now) {
     total > 0 ? `${done}/${total}` : boardT("无任务", "No tasks");
   const pendingCount = Number(board.pending_count || 0);
   const flags = [];
+  if (board.auth_error) {
+    flags.push(
+      `<span class="board-row-flag is-warn" data-board-flag="auth-error">${esc(boardT("认证异常", "Auth error"))}</span>`,
+    );
+  }
   if (board.stalled) {
     flags.push(
       `<span class="board-row-flag is-warn">${esc(boardT("可能停滞", "Stalled"))}</span>`,
@@ -704,6 +709,7 @@ function renderBoardDetailHtml(
     expandedSeqs = null,
     hostAgentsReport = null,
     sandboxNetModal = null,
+    recoveringAuth = false,
   } = {},
   esc = boardDefaultEsc,
   now = Date.now(),
@@ -766,7 +772,32 @@ function renderBoardDetailHtml(
       stageActionsByTaskId.set(curTask.task_id, routeButtonsHtml);
     }
   }
-  if (stalled) {
+  const authError = !isArchived && detail?.auth_error ? detail.auth_error : null;
+  if (authError) {
+    const authTitle = boardT(
+      "Codex 认证失效，调度已暂停",
+      "Codex authentication failed; dispatch paused",
+    );
+    const authDetail = boardT(
+      "请确认已在 Codex 登录当前账号，然后点击重试",
+      "Make sure Codex is signed in, then retry",
+    );
+    const authBtnLabel = recoveringAuth
+      ? boardT("正在恢复…", "Recovering…")
+      : boardT("刷新并重试", "Refresh & retry");
+    bannersHtml += `
+      <div class="board-banner board-banner-stall" data-board-banner="auth-error" role="alert">
+        <span class="board-status-dot is-warn" aria-hidden="true"></span>
+        <span class="board-banner-copy">
+          <span class="board-banner-title">${esc(authTitle)}</span>
+          <span class="board-dot-sep">·</span>
+          <span class="board-banner-detail">${esc(authDetail)}</span>
+        </span>
+        <button type="button" class="secondary board-banner-action" data-board-action="recover-auth"${recoveringAuth ? " disabled" : ""}>${esc(authBtnLabel)}</button>
+      </div>
+    `;
+  }
+  if (stalled && !authError) {
     const stallTitle = boardT("协作可能已停滞", "Board may be stalled");
     const stallDetail =
       stallSince > 0
@@ -1119,6 +1150,17 @@ function createBoardClient({ call, onUpdate }) {
     return res;
   }
 
+  async function recoverBoardAuth(boardId) {
+    if (!boardId) return null;
+    const res = await call("board_recover_auth", { board_id: boardId });
+    if (state.selectedId === boardId && res) {
+      state.detail = res;
+      emit();
+    }
+    await refreshList();
+    return res;
+  }
+
   return {
     view: () => ({ ...state, expandedSeqs: new Set(state.expandedSeqs) }),
     refresh,
@@ -1132,6 +1174,7 @@ function createBoardClient({ call, onUpdate }) {
     toggleEventExpanded,
     startBoard,
     advanceBoard,
+    recoverBoardAuth,
   };
 }
 
@@ -1170,6 +1213,7 @@ function mountBoard({
   let creating = false;
   let createForm = null;
   let sandboxNetModal = null;
+  let recoveringAuth = false;
   const dismissedSandboxPrompts = new Set();
 
   function buildCreateForm(projectKey = "", workflowId = "") {
@@ -1248,6 +1292,7 @@ function mountBoard({
           expandedSeqs: view.expandedSeqs,
           hostAgentsReport: hostReport,
           sandboxNetModal,
+          recoveringAuth,
         },
         esc,
       );
@@ -1378,6 +1423,26 @@ function mountBoard({
             );
           } catch (err) {
             toast?.(err?.message || String(err), true);
+          }
+        }
+      } else if (action === "recover-auth") {
+        const boardId = current?.selectedId;
+        if (boardId && !recoveringAuth) {
+          recoveringAuth = true;
+          renderPane(current || client.view());
+          try {
+            await client.recoverBoardAuth(boardId);
+            toast?.(
+              boardT(
+                "已刷新 Codex 后台并重新唤醒调度",
+                "Refreshed Codex daemon and re-woke dispatch",
+              ),
+            );
+          } catch (err) {
+            toast?.(err?.message || String(err), true);
+          } finally {
+            recoveringAuth = false;
+            renderPane(current || client.view());
           }
         }
       } else if (action === "refresh") {

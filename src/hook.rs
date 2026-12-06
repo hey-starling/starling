@@ -241,12 +241,7 @@ async fn handle(
 /// Host-specific project-folder environment variable for `agent` alone, so nested terminals never inherit another
 /// host's directory (e.g. `CLAUDE_PROJECT_DIR` leaking into `agy` or `codex`).
 fn agent_env_dir_key(agent: &str) -> Option<&'static str> {
-    match agent {
-        "cursor" => Some("CURSOR_PROJECT_DIR"),
-        "gemini" => Some("GEMINI_CWD"),
-        agent::CLAUDE_CODE => Some("CLAUDE_PROJECT_DIR"),
-        _ => None,
-    }
+    crate::hosts::registry::get(agent).and_then(|h| h.hooks()).and_then(|hk| hk.env_dir_key())
 }
 
 fn agent_env_dir(agent: &str) -> Option<String> {
@@ -356,13 +351,10 @@ fn receipt_text(r: &crate::at::Receipt) -> String {
 /// Prompt-submit hooks in Cursor, Copilot and grok can't add context, grok drops what SessionStart prints, AGY
 /// PostToolUse expects `{}` (PostInvocation delivers mid-turn mail instead), and opencode's status call shows nothing.
 fn takes_mail(agent: &str, event: &str) -> bool {
-    !matches!(
-        (agent, event),
-        ("cursor" | "copilot" | "grok", "user-prompt-submit")
-            | ("grok", "session-start")
-            | (agent::AGY, "post-tool-use")
-            | (_, "status" | "doing")
-    )
+    if matches!(event, "status" | "doing") {
+        return false;
+    }
+    crate::hosts::registry::get(agent).and_then(|h| h.hooks()).is_none_or(|hk| hk.can_inject(event))
 }
 
 /// Whether AGY should allow Stop to inject waking mail / reminders (`fullyIdle` true and normal stop).
@@ -550,36 +542,18 @@ fn agy_transcript_ends_with_user_input(path: &std::path::Path) -> bool {
 
 /// The JSON (or text) each agent expects from this hook to put `text` in front of the model.
 fn format_for(agent: &str, event: &str, ev: &str, text: &str) -> String {
-    let specific = |name: &str| json!({ "hookSpecificOutput": { "hookEventName": name, "additionalContext": text } });
-    let block = || json!({ "decision": "block", "reason": text });
-    let out = match (agent, ev) {
-        ("opencode", _) if event == "poll" => return text.to_string(),
-        // Claude Code's Stop takes context as well: the turn carries on with it, shown as the hook's feedback (a block
-        // would show as an error).
-        (agent::CLAUDE_CODE, "start") => specific("SessionStart"),
-        (agent::CLAUDE_CODE, "prompt") => specific("UserPromptSubmit"),
-        (agent::CLAUDE_CODE, "tool") => specific("PostToolUse"),
-        (agent::CLAUDE_CODE, "stop") => specific("Stop"),
-        ("codex", "start") => specific("SessionStart"),
-        ("codex", "prompt") => specific("UserPromptSubmit"),
-        ("codex", "tool") => specific("PostToolUse"),
-        ("grok", "tool") => specific("PostToolUse"),
-        ("gemini", "start") => specific("SessionStart"),
-        ("gemini", "prompt") => specific("BeforeAgent"),
-        ("gemini", "tool") => specific("AfterTool"),
-        ("codex" | "gemini" | "copilot" | "grok", "stop") => block(),
-        (agent::AGY, "stop") => json!({ "decision": "continue", "reason": text }),
-        (agent::AGY, _) => agy_step_output(event, text),
-        ("cursor", "stop") => json!({ "followup_message": text }),
-        ("cursor", _) => json!({ "additional_context": text }),
-        ("copilot", _) => json!({ "additionalContext": text }),
-        _ => return text.to_string(),
+    let Some(out) =
+        crate::hosts::registry::get(agent).and_then(|h| h.hooks()).and_then(|hk| hk.format_output(event, ev, text))
+    else {
+        return text.to_string();
+    };
+    if agent == "opencode" && event == "poll" {
+        return out;
     }
-    .to_string();
     ascii_on_windows(out)
 }
 
-fn agy_step_output(event: &str, text: &str) -> Value {
+pub(crate) fn agy_step_output(event: &str, text: &str) -> Value {
     let (title, markdown) = agy_bubble_view(text);
     let mut out = json!({
         "injectSteps": [{
