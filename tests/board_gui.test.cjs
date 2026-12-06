@@ -465,7 +465,97 @@ test("renderBoardMarkdown renders bold, italic, inline code, lists, code blocks,
   assert.match(html, /<pre class="board-md-pre"><code>let ok = true; \/\/ #99<\/code><\/pre>/);
 });
 
-test("workflow launcher and stage confirm/advance strips render and call exact RPCs", async () => {
+test("task composer shows one input above the project and workflow choices", () => {
+  const items = [{ board_id: "active", state: "active", updated_at: Date.now() }];
+  const projects = [{ name: "app", workflows: [
+    { id: "build", name: "Build", stages: [{ name: "Hidden stage", model: "hidden-model" }] },
+  ] }];
+  for (const lang of ["zh", "en"]) {
+    const mod = loadBoardContext(lang);
+    const opts = { creating: true, showArchived: true, projects,
+      createForm: { project: "app", workflowId: "build", title: "draft\n</textarea>" } };
+    const html = mod.renderBoardListHtml(items, opts);
+    assert.equal((html.match(/<(?:textarea|input)\b/g) || []).length, 1);
+    assert.match(html, /board-back-btn[^>]*data-board-action="toggle-create"/);
+    assert.match(html, /board-create-center[\s\S]*data-board-create="1"/);
+    assert.match(html, /<textarea[^>]*data-create-field="title"[^>]*>[\s\S]*draft\n&lt;\/textarea&gt;<\/textarea>/);
+    assert.match(html, /<\/textarea>[\s\S]*board-create-bar[\s\S]*data-board-dd="create-project"[\s\S]*data-board-dd="create-workflow"[\s\S]*data-board-action="submit-create"/);
+    assert.match(html, lang === "en" ? /Project: app/ : /项目: app/);
+    assert.doesNotMatch(html, /board-list-header|data-board-group|toggle-archived|class="board-empty"|wf-pipe|wf-inspector|data-wf-loop|Hidden stage|hidden-model/);
+    const empty = mod.renderBoardListHtml([], { ...opts, projects: [] });
+    assert.match(empty, /board-create-center[\s\S]*board-empty-sub/);
+    assert.doesNotMatch(empty, /submit-create|toggle-archived|class="board-empty"/);
+  }
+});
+
+test("task composer keeps the selected draft and retries the same board_start request", async (t) => {
+  const mod = loadBoardContext("en");
+  const listeners = {};
+  const pane = {
+    addEventListener(name, handler) { listeners[name] = handler; },
+    querySelectorAll() { return []; },
+  };
+  mod.document = {
+    querySelector(selector) { return selector === "#board-content" ? pane : null; },
+    addEventListener() {},
+  };
+  const projects = [{ name: "first" }, { name: "second", workflows: [
+    { id: "default", name: "Default" }, { id: "release", name: "Release" },
+  ] }];
+  const requests = [];
+  const notices = [];
+  let rejectStart;
+  const board = mod.mountBoard({
+    getProjects: () => projects,
+    toast: (...args) => notices.push(args),
+    async call(op, args) {
+      if (op === "boards") return [];
+      assert.equal(op, "board_start");
+      requests.push(JSON.parse(JSON.stringify(args)));
+      if (requests.length === 1) return new Promise((_, reject) => { rejectStart = reject; });
+      return { board: { board_id: "started", title: args.title }, tasks: [], events: [] };
+    },
+  });
+  function click(boardAction, val) {
+    const button = { dataset: { boardAction, val } };
+    return listeners.click({ target: {
+      closest(selector) { return selector === "[data-board-action]" ? button : null; },
+    } });
+  }
+  function type(value) {
+    listeners.input({ target: { dataset: { createField: "title" }, value } });
+  }
+  board.enter();
+  t.after(() => board.leave());
+  await click("toggle-create");
+  type(" \n ");
+  await click("submit-create");
+  assert.equal(requests.length, 0);
+  assert.equal(notices.at(-1)[1], true);
+  const title = "  fix checkout\n<keep> & verify  ";
+  type(title);
+  await click("create-pick-project", "second");
+  assert.match(pane.innerHTML, /Default/);
+  await click("create-pick-workflow", "release");
+  assert.match(pane.innerHTML, /Release/);
+  assert.match(pane.innerHTML, /  fix checkout\n&lt;keep&gt; &amp; verify  <\/textarea>/);
+  const start = click("submit-create");
+  assert.match(pane.innerHTML, /data-board-action="submit-create" disabled/);
+  await click("submit-create");
+  assert.equal(requests.length, 1);
+  rejectStart(new Error("offline"));
+  await start;
+  assert.deepEqual(notices.at(-1), ["offline", true]);
+  assert.doesNotMatch(pane.innerHTML, /data-board-action="submit-create" disabled/);
+  await click("submit-create");
+  const expected = { project: "second", workflow_id: "release", title, goal: "", stages: null };
+  assert.deepEqual(requests, [expected, expected]);
+  assert.equal(board.view().selectedId, "started");
+  assert.match(pane.innerHTML, /board-detail-head/);
+  assert.doesNotMatch(pane.innerHTML, /data-board-create/);
+});
+
+test("workflow stage confirm/advance strips render and call exact RPCs", async () => {
   const mod = loadBoardContext("zh");
   const projects = [
     {
@@ -483,85 +573,6 @@ test("workflow launcher and stage confirm/advance strips render and call exact R
       ],
     },
   ];
-  const createHtml = mod.renderBoardListHtml([], {
-    creating: true,
-    projects,
-    createForm: {
-      project: "reason",
-      workflowId: "wf-1",
-      stages: projects[0].workflows[0].stages,
-      title: "联调",
-      goal: "",
-      busy: false,
-    },
-  });
-  assert.match(createHtml, /data-board-create="1"/);
-  assert.doesNotMatch(createHtml, /<select\b/i);
-  assert.match(createHtml, /data-board-dd="create-project"/);
-  assert.match(createHtml, /data-board-dd="create-workflow"/);
-  assert.match(createHtml, /方案 → 开发 → Review/);
-  assert.match(createHtml, /gpt-5\.4/);
-  assert.match(createHtml, /data-board-action="submit-create"/);
-
-  const loopLayout = JSON.stringify({
-    blocks: [
-      {
-        id: "loop-1",
-        type: "loop",
-        name: "方案打磨",
-        maxRounds: 3,
-        stages: [
-          { id: "s1", name: "出方案", agent: "agy", model: "gemini-4-neon-high" },
-          { id: "s2", name: "方案 Review", agent: "codex", model: "gpt-6.2-astra" },
-        ],
-      },
-      {
-        id: "b-3",
-        type: "agent",
-        stage: { id: "s3", name: "提交pr", agent: "codex", model: "gpt-6.2-astra" },
-      },
-    ],
-  });
-  const loopCreateHtml = mod.renderBoardListHtml([], {
-    creating: true,
-    projects: [
-      {
-        name: "reason",
-        path: "/work/reason",
-        workflows: [
-          {
-            id: "wf-loop",
-            name: "常规开发流程",
-            layout: loopLayout,
-            stages: [
-              { name: "出方案", agent: "agy", model: "gemini-4-neon-high", instructions: "", confirm_before_next: false },
-              { name: "方案 Review", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
-              { name: "提交pr", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
-            ],
-          },
-        ],
-      },
-    ],
-    createForm: {
-      project: "reason",
-      workflowId: "wf-loop",
-      layout: loopLayout,
-      stages: [
-        { name: "出方案", agent: "agy", model: "gemini-4-neon-high", instructions: "", confirm_before_next: false },
-        { name: "方案 Review", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
-        { name: "提交pr", agent: "codex", model: "gpt-6.2-astra", instructions: "", confirm_before_next: false },
-      ],
-      title: "",
-      goal: "",
-      busy: false,
-    },
-  });
-  assert.match(loopCreateHtml, /class="wf-pipe is-structured"/);
-  assert.match(loopCreateHtml, /data-wf-loop="1"/);
-  assert.match(loopCreateHtml, /↻ 方案打磨/);
-  assert.match(loopCreateHtml, /最多 3 轮/);
-  assert.match(loopCreateHtml, /data-stage-index="2"/);
-
   const confirmHtml = mod.renderBoardDetailHtml({
     board: { board_id: "b-wf", title: "测试", state: "active", done_tasks: 1, total_tasks: 1 },
     tasks: [
@@ -681,16 +692,11 @@ test("workflow launcher and stage confirm/advance strips render and call exact R
   const client = mod.createBoardClient({
     async call(op, args) {
       calls.push({ op, args });
-      if (op === "board_start") return { board: { board_id: "b-new", title: args.title, state: "active" }, tasks: [], events: [] };
       if (op === "board_advance") return { board: { board_id: args.board_id, title: "t", state: "active" }, tasks: [], events: [] };
       if (op === "boards") return [];
       return {};
     },
   });
-  await client.startBoard({ project: "reason", workflowId: "wf-1", title: "新任务", goal: "g", stages: projects[0].workflows[0].stages });
-  assert.equal(calls[0].op, "board_start");
-  assert.equal(calls[0].args.project, "reason");
-  assert.equal(calls[0].args.workflow_id, "wf-1");
   await client.advanceBoard("b-new", "bounce");
   const adv = JSON.parse(JSON.stringify(calls.find((c) => c.op === "board_advance")));
   assert.deepEqual(adv, { op: "board_advance", args: { board_id: "b-new", action: "bounce" } });
