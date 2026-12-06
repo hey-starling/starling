@@ -596,16 +596,27 @@ impl Store {
              JOIN boards b ON b.board_id = e.board_id
              WHERE b.team = ?1 AND e.files IS NOT NULL",
         )?;
-        let rows = st.query_map([team], |r| r.get::<_, String>(0))?;
-        for raw in rows.flatten() {
-            if let Ok(files) = serde_json::from_str::<Vec<Attachment>>(&raw)
-                && files.iter().any(|f| f.hash.as_deref() == Some(hash))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(find_attachment(st.query([team])?, hash)?.is_some())
     }
+
+    pub fn board_attachment(&self, team: &str, board_id: &str, hash: &str) -> Result<Option<Attachment>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT e.files FROM board_events e JOIN boards b ON b.board_id = e.board_id
+             WHERE b.team = ?1 AND e.board_id = ?2 AND e.files IS NOT NULL",
+        )?;
+        find_attachment(st.query([team, board_id])?, hash)
+    }
+}
+
+fn find_attachment(mut rows: rusqlite::Rows<'_>, hash: &str) -> Result<Option<Attachment>> {
+    while let Some(row) = rows.next()? {
+        if let Ok(files) = serde_json::from_str::<Vec<Attachment>>(&row.get::<_, String>(0)?)
+            && let Some(file) = files.into_iter().find(|f| f.hash.as_deref() == Some(hash))
+        {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1029,6 +1040,10 @@ mod tests {
             .unwrap();
 
         assert!(store.board_names_blob("alpha", &board_hash).unwrap());
+        assert_eq!(store.board_attachment("alpha", "b-blob", &board_hash).unwrap().unwrap().name, "spec.md");
+        assert!(store.board_attachment("other-team", "b-blob", &board_hash).unwrap().is_none());
+        assert!(store.board_attachment("alpha", "another-board", &board_hash).unwrap().is_none());
+        assert!(store.board_attachment("alpha", "b-blob", &stray_hash).unwrap().is_none());
         assert!(!store.board_names_blob("other-team", &board_hash).unwrap());
         assert!(!store.board_names_blob("alpha", &stray_hash).unwrap());
 
