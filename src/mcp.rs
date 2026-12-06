@@ -221,7 +221,7 @@ pub struct BoardArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePeerlyArgs {
-    /// When updating Peerly for a teammate's request, pass that message's id (from the {BRAND} reply instructions).
+    /// When updating {BRAND} for a teammate's request, pass that message's id (from the {BRAND} reply instructions).
     #[serde(default)]
     pub about: Option<String>,
 }

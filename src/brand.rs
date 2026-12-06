@@ -1,9 +1,10 @@
 //! Display brand name (`BRAND`) and backward-compatible historical brand names (`PAST_BRANDS`).
 //!
 //! When renaming the product again:
-//! 1. Move the previous literal from `brand!()` into [`PAST_BRANDS`].
-//! 2. Update `brand!()` here (and mirror the constant in standalone scripts: `src/daemon/gui/i18n.js`
-//!    and `src/hosts/claude-plugin/register.ts`).
+//! 1. Move the previous literal from `brand!()` into [`PAST_BRANDS`] (and `brand_slug!()` into [`PAST_BRAND_SLUGS`]).
+//! 2. Update `brand!()` and `brand_slug!()` here (and mirror the constant in standalone scripts:
+//!    `src/daemon/gui/i18n.js`, `src/hosts/claude-plugin/register.ts`, `desktop/macos/Peerly.swift`,
+//!    and `src/daemon/approval-panel.js`).
 //!
 //! Protocol, wire, cryptographic, and binary identifiers that stay `reason-network` / `Reason Network` for
 //! compatibility carry `TODO(brand)` comments at their definitions.
@@ -16,11 +17,30 @@ macro_rules! brand {
     };
 }
 
+/// Compile-time lowercase brand slug for `concat!` in directories, git branches, and tags.
+#[macro_export]
+macro_rules! brand_slug {
+    () => {
+        "starling"
+    };
+}
+
 /// Current user- and agent-facing product brand name.
 pub const BRAND: &str = crate::brand!();
 
+/// Current lowercase brand slug (used for worktree dirs, git branch prefixes, and session tags).
+pub const BRAND_SLUG: &str = crate::brand_slug!();
+
 /// Previous brand names still recognized in local transcripts, prompt-hook loop guards, address files, and skills.
 pub const PAST_BRANDS: &[&str] = &["Peerly", "Reason Network"];
+
+/// Previous lowercase brand slugs still recognized when pruning legacy worktrees and branches.
+pub const PAST_BRAND_SLUGS: &[&str] = &["peerly"];
+
+/// Current and past lowercase brand slugs, current first.
+pub fn all_slugs() -> impl Iterator<Item = &'static str> {
+    std::iter::once(BRAND_SLUG).chain(PAST_BRAND_SLUGS.iter().copied())
+}
 
 /// Replaces `{BRAND}` placeholders in static templates (such as `skill.md`).
 pub fn apply(template: &str) -> String {

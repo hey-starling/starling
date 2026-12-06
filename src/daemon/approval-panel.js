@@ -6,7 +6,7 @@ function run([title, request, question, secs, icon]) {
   const langObj = env.objectForKey("PEERLY_LANG")
   const isEn = langObj && !langObj.isNil() && ObjC.unwrap(langObj) === "en"
   const brandObj = env.objectForKey("PEERLY_BRAND")
-  const BRAND = brandObj && !brandObj.isNil() && ObjC.unwrap(brandObj) ? ObjC.unwrap(brandObj) : "Peerly"
+  const BRAND = brandObj && !brandObj.isNil() && ObjC.unwrap(brandObj) ? ObjC.unwrap(brandObj) : "Starling"
   const L = (zh, en) => (isEn ? en : zh)
   const app = $.NSApplication.sharedApplication
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)

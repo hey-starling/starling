@@ -360,10 +360,14 @@ impl Daemon {
                 && self.started.elapsed() < PEERLY_STARTING);
         if peerly {
             self.peerly.post(notice, Instant::now());
-            return (true, format!("popped up in Peerly for {} ({})", self.person, self.machine));
+            return (true, format!("popped up in {} for {} ({})", crate::BRAND, self.person, self.machine));
         }
         self.untold.push(notice);
-        let why = if self.peerly.up() { "Peerly's notifications are off" } else { "Peerly isn't open" };
+        let why = if self.peerly.up() {
+            concat!(crate::brand!(), "'s notifications are off")
+        } else {
+            concat!(crate::brand!(), " isn't open")
+        };
         let how = format!("{} hears of it in their next Claude Code or Codex turn", self.person);
         (false, format!("not popped up: {why} on {}; {how}", self.machine))
     }
@@ -518,10 +522,7 @@ mod tests {
         let d = daemon();
         let msg = recorded(&d, message("alice/api", &d.addr("api"), true), Direction::Incoming, "handed_to_session");
         let (shown, note) = d.notify(&msg, &d.lock_inner());
-        assert!(
-            !shown && note.contains("Peerly isn't open") && note.contains("next Claude Code or Codex turn"),
-            "{note}"
-        );
+        assert!(!shown && note.contains("isn't open") && note.contains("next Claude Code or Codex turn"), "{note}");
         let inbox = recorded(&d, message("carol/api", &d.addr("api"), false), Direction::Incoming, "inbox");
         assert!(!d.remind(&d.lock_inner(), &inbox.id, "inbox", "Inbox", "one message").0);
         assert!(!d.remind(&d.lock_inner(), &inbox.id, "inbox:carol", "Inbox", "one message, again").0);
@@ -546,7 +547,7 @@ mod tests {
         let first = recorded(&d, message("alice/api", &d.addr("api"), false), Direction::Incoming, "inbox");
         let second = recorded(&d, message("bob/api", &d.addr("api"), false), Direction::Incoming, "inbox");
         let (shown, note) = d.remind(&d.lock_inner(), &first.id, "inbox:alice", "Inbox", "one");
-        assert!(shown && note.starts_with("popped up in Peerly"), "{note}");
+        assert!(shown && note.starts_with(&format!("popped up in {}", crate::BRAND)), "{note}");
         assert!(d.remind(&d.lock_inner(), &second.id, "inbox:bob", "Inbox", "two").0);
         let banners = ask(&d, &[]);
         assert_eq!(banners.iter().map(|b| b.body.as_str()).collect::<Vec<_>>(), ["one", "two"]);
@@ -573,7 +574,7 @@ mod tests {
         assert!(d.alert("update", "Peerly", "updated", BannerClick::List).0);
         assert!(d.banners(Some(false), &[]).unwrap().is_empty());
         let (shown, note) = d.alert("new_session:one", "Started", "background work", BannerClick::List);
-        assert!(!shown && note.contains("Peerly's notifications are off"), "{note}");
+        assert!(!shown && note.contains("notifications are off"), "{note}");
         let told = d.session_reminders(&d.lock_inner());
         assert_eq!(told.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(), ["updated", "background work"]);
     }
@@ -629,14 +630,14 @@ mod tests {
         assert!(shown && note.starts_with("shown in Starling's desktop"), "{note}");
         assert!(d.popped.lock().unwrap().is_empty());
         let (shown, note) = d.alert("new_session:one", "Started", "background work", BannerClick::List);
-        assert!(shown && note.starts_with("popped up in Peerly"), "{note}");
+        assert!(shown && note.starts_with(&format!("popped up in {}", crate::BRAND)), "{note}");
         // A notice about a message from here: the island shows that message once it is recorded as not arriving.
         let sent = recorded(&d, message(&d.addr("writer"), "bob/web", false), Direction::Outgoing, "expired");
         let notice = Message { reply_to: Some(sent.id.clone()), ..message("bob/web", &d.addr("writer"), true) };
         assert!(d.notify_notice(&notice, &d.lock_inner()).1.starts_with("shown in Starling's desktop"));
         let pending = recorded(&d, message(&d.addr("other"), "bob/api", false), Direction::Outgoing, "received");
         let notice = Message { reply_to: Some(pending.id.clone()), ..message("bob/api", &d.addr("other"), true) };
-        assert!(d.notify_notice(&notice, &d.lock_inner()).1.starts_with("popped up in Peerly"));
+        assert!(d.notify_notice(&notice, &d.lock_inner()).1.starts_with(&format!("popped up in {}", crate::BRAND)));
         assert_eq!(d.popped.lock().unwrap().len(), 2);
     }
 
@@ -703,7 +704,7 @@ mod tests {
             g.store.conversation_step(&step).unwrap();
         }
         let (shown, note) = d.notify(&msg, &d.lock_inner());
-        assert!(shown && note.starts_with("popped up in Peerly"), "{note}");
+        assert!(shown && note.starts_with(&format!("popped up in {}", crate::BRAND)), "{note}");
         let banners = ask(&d, &[]);
         ask(&d, &shown_all(&banners));
         assert_eq!(reminded(&d, &msg.id), [pair("explicit_notify", "banner")]);

@@ -182,7 +182,10 @@ impl Gui {
                     None => response(
                         StatusCode::UNAUTHORIZED,
                         "text/plain",
-                        lang.pick("请从 Peerly 重新打开窗口", "Please reopen the window from Peerly"),
+                        lang.pick(
+                            concat!("请从 ", crate::brand!(), " 重新打开窗口"),
+                            concat!("Please reopen the window from ", crate::brand!()),
+                        ),
                     ),
                 };
             }
@@ -248,8 +251,8 @@ impl Gui {
                     StatusCode::UNAUTHORIZED,
                     "text/plain",
                     lang.pick(
-                        "打开链接已过期或已用过，请从 Peerly 重新打开",
-                        "Launch link expired or already used; please reopen from Peerly",
+                        concat!("打开链接已过期或已用过，请从 ", crate::brand!(), " 重新打开"),
+                        concat!("Launch link expired or already used; please reopen from ", crate::brand!()),
                     ),
                 ),
             };

@@ -350,7 +350,7 @@ pub enum CardContext {
 impl CardContext {
     fn guidance(self) -> &'static str {
         match self {
-            Self::ConnectionTest => "请回源电脑 Peerly 的「飞书通知」页确认收卡。",
+            Self::ConnectionTest => concat!("请回源电脑 ", crate::brand!(), " 的「飞书通知」页确认收卡。"),
             Self::Inbox => "请在源电脑打开这条消息，查看或处理。",
             Self::Held => "这条消息等待你决定是否接收，请在源电脑打开消息查看处理方式。",
             Self::HeldByHost => "这条消息等待宿主授权，请在源电脑的 Claude Code 中确认是否接收。",

@@ -3,6 +3,8 @@ import Darwin
 import UserNotifications
 import WebKit
 
+private let BRAND = "Starling"
+
 enum PeerlyLang: String {
     case zh
     case en
@@ -470,7 +472,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
         appMenu.addItem(projects)
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(
-            title: PeerlyLang.pick("退出 Peerly（后台服务继续运行）", "Quit Peerly (Background Service Keeps Running)"),
+            title: PeerlyLang.pick("退出 \(BRAND)（后台服务继续运行）", "Quit \(BRAND) (Background Service Keeps Running)"),
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         ))
@@ -497,7 +499,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
     private func fail(_ text: String) {
         record("launcher failed")
         let alert = NSAlert()
-        alert.messageText = PeerlyLang.pick("Peerly 未能启动", "Peerly Failed to Start")
+        alert.messageText = PeerlyLang.pick("\(BRAND) 未能启动", "\(BRAND) Failed to Start")
         alert.informativeText = text
         alert.runModal()
         NSApp.terminate(nil)
@@ -522,9 +524,9 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
             lockFD = open(folder.appendingPathComponent("launcher.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
             guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
-                throw NSError(domain: "Peerly", code: 1, userInfo: [NSLocalizedDescriptionKey: PeerlyLang.pick(
-                    "Peerly 已在运行，或无法锁定运行目录。",
-                    "Peerly is already running, or its runtime directory could not be locked."
+                throw NSError(domain: BRAND, code: 1, userInfo: [NSLocalizedDescriptionKey: PeerlyLang.pick(
+                    "\(BRAND) 已在运行，或无法锁定运行目录。",
+                    "\(BRAND) is already running, or its runtime directory could not be locked."
                 )])
             }
             let logURL = folder.appendingPathComponent("launcher.log")
@@ -539,16 +541,16 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
             try writePID(getpid(), name: "launcher.pid")
             record("launcher started")
             guard engine != nil else {
-                throw NSError(domain: "Peerly", code: 2, userInfo: [NSLocalizedDescriptionKey: PeerlyLang.pick(
-                    "应用组件缺失，请重新安装 Peerly。",
-                    "Application components are missing. Please reinstall Peerly."
+                throw NSError(domain: BRAND, code: 2, userInfo: [NSLocalizedDescriptionKey: PeerlyLang.pick(
+                    "应用组件缺失，请重新安装 \(BRAND)。",
+                    "Application components are missing. Please reinstall \(BRAND)."
                 )])
             }
             let path = Bundle.main.bundleURL.path
             guard !path.hasPrefix("/Volumes/"), !path.contains("/AppTranslocation/") else {
-                throw NSError(domain: "Peerly", code: 3, userInfo: [NSLocalizedDescriptionKey: PeerlyLang.pick(
-                    "请先把 Peerly 拖到“应用程序”文件夹，再从那里打开。",
-                    "Move Peerly to your Applications folder first, then open it from there."
+                throw NSError(domain: BRAND, code: 3, userInfo: [NSLocalizedDescriptionKey: PeerlyLang.pick(
+                    "请先把 \(BRAND) 拖到“应用程序”文件夹，再从那里打开。",
+                    "Move \(BRAND) to your Applications folder first, then open it from there."
                 )])
             }
         } catch {
@@ -614,8 +616,8 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
                 if let url = url { self.projectWindow.show(url, pendingPane: pane) }
                 else {
                     let alert = NSAlert()
-                    alert.messageText = PeerlyLang.pick("无法打开 Peerly 窗口", "Could Not Open Peerly Window")
-                    alert.informativeText = PeerlyLang.pick("请稍后从 Peerly 菜单重新打开。", "Please try reopening from the Peerly menu shortly.")
+                    alert.messageText = PeerlyLang.pick("无法打开 \(BRAND) 窗口", "Could Not Open \(BRAND) Window")
+                    alert.informativeText = PeerlyLang.pick("请稍后从 \(BRAND) 菜单重新打开。", "Please try reopening from the \(BRAND) menu shortly.")
                     alert.runModal()
                 }
             }
@@ -659,7 +661,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
     // Runs `reason-network peerly`. Nil when it succeeded, else what to tell the person (the engine's own words).
     private func adopt() -> String? {
         guard let engine = engine else {
-            return PeerlyLang.pick("应用组件缺失，请重新安装 Peerly。", "Application components are missing. Please reinstall Peerly.")
+            return PeerlyLang.pick("应用组件缺失，请重新安装 \(BRAND)。", "Application components are missing. Please reinstall \(BRAND).")
         }
         let process = Process()
         let errors = Pipe()
@@ -671,7 +673,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
         do {
             try process.run()
         } catch {
-            return PeerlyLang.pick("无法启动 Peerly 的引擎。", "Could not start the Peerly engine.")
+            return PeerlyLang.pick("无法启动 \(BRAND) 的引擎。", "Could not start the \(BRAND) engine.")
         }
         let said = errors.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -681,8 +683,8 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
         let plain = line.hasPrefix("Error: ") ? String(line.dropFirst(7)) : line
         return plain.isEmpty
             ? PeerlyLang.pick(
-                "Peerly 的引擎未能接管这台 Mac（退出码 \(process.terminationStatus)）。",
-                "The Peerly engine failed to take over this Mac (exit code \(process.terminationStatus))."
+                "\(BRAND) 的引擎未能接管这台 Mac（退出码 \(process.terminationStatus)）。",
+                "The \(BRAND) engine failed to take over this Mac (exit code \(process.terminationStatus))."
             )
             : String(plain.prefix(300))
     }
@@ -727,7 +729,9 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
                     self.trayInput = nil
                     self.trayOutput = Data()
                     self.projectWindow.showUpdateStatus([
-                        "version": Bundle.main.infoDictionary?["PeerlyReleaseVersion"] as? String ?? "",
+                        "version": (Bundle.main.infoDictionary?["StarlingReleaseVersion"] as? String)
+                            ?? (Bundle.main.infoDictionary?["PeerlyReleaseVersion"] as? String)
+                            ?? "",
                         "state": "failed",
                         "detail": PeerlyLang.pick("更新服务暂不可用，请稍后重试。", "Update service is temporarily unavailable. Please try again later.")
                     ])
@@ -756,7 +760,7 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
             if let allowed = allowed { tell(["allowed": allowed]) }
 
         } catch {
-            fail(PeerlyLang.pick("无法显示 Peerly 的菜单栏图标。", "Could not show Peerly's menu bar icon."))
+            fail(PeerlyLang.pick("无法显示 \(BRAND) 的菜单栏图标。", "Could not show \(BRAND)'s menu bar icon."))
         }
     }
 
@@ -822,8 +826,8 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
             guard let id = peerlyMessageID(url.absoluteString), messageLinks.accept(url.absoluteString) else {
                 record("message link invalid")
                 messageFailure(PeerlyLang.pick(
-                    "消息链接无效。请从源电脑的 Peerly 消息窗口查看。",
-                    "Invalid message link. Open it from the Peerly message window on the source Mac."
+                    "消息链接无效。请从源电脑的 \(BRAND) 消息窗口查看。",
+                    "Invalid message link. Open it from the \(BRAND) message window on the source Mac."
                 ))
                 continue
             }
@@ -840,8 +844,8 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
                 guard let self = self, !self.terminating else { return }
                 self.record("message link pipe failed id=\(id)")
                 self.messageFailure(PeerlyLang.pick(
-                    "未能把消息交给 Peerly 菜单栏，请稍后再次点击。",
-                    "Could not deliver the message to Peerly's menu bar. Click again shortly."
+                    "未能把消息交给 \(BRAND) 菜单栏，请稍后再次点击。",
+                    "Could not deliver the message to \(BRAND)'s menu bar. Click again shortly."
                 ))
             }
             self.record("message link \(sent ? "routed" : "pipe failed") id=\(id)")
@@ -850,15 +854,15 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
         }
         if failed {
             messageFailure(PeerlyLang.pick(
-                "未能把消息交给 Peerly 菜单栏，请稍后再次点击。",
-                "Could not deliver the message to Peerly's menu bar. Click again shortly."
+                "未能把消息交给 \(BRAND) 菜单栏，请稍后再次点击。",
+                "Could not deliver the message to \(BRAND)'s menu bar. Click again shortly."
             ))
         }
     }
 
     private func messageFailure(_ text: String) {
         let alert = NSAlert()
-        alert.messageText = PeerlyLang.pick("无法打开这条 Peerly 消息", "Could Not Open This Peerly Message")
+        alert.messageText = PeerlyLang.pick("无法打开这条 \(BRAND) 消息", "Could Not Open This \(BRAND) Message")
         alert.informativeText = text
         alert.runModal()
     }
