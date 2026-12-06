@@ -65,7 +65,7 @@ const feishuEntry = $("#channel-feishu-open");
 let activeSettingsTab = "general";
 let notificationViewMode = "overview";
 const editableFields = ["name", "description", "folders", "agent", "executionMode"];
-const agents = { auto: "自动选择", codex: "Codex", claude: "Claude Code", agy: "AGY" };
+const agents = { auto: "自动选择", codex: "Codex", claude: "Claude Code", agy: "AGY", cursor: "Cursor" };
 const executionModes = { inherit: "跟随全局", auto: "自动执行", review: "执行前确认" };
 let globalExecutionMode = "auto";
 const t = (zh, en) => (globalThis.peerlyI18n?.isEn() ? en : zh);

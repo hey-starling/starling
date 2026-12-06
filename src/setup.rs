@@ -1171,7 +1171,7 @@ fn grok_allow(doc: &mut toml_edit::DocumentMut, remove: bool) {
 
 fn cursor(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
     let dir = home().join(".cursor");
-    if !dir.exists() && agent::find_bin("cursor-agent").is_none() {
+    if !dir.exists() && crate::hosts::cursor::find_bin().is_none() {
         return Ok(None);
     }
     let mut r = Report { agent: "Cursor", lines: Vec::new(), notes: Vec::new() };
@@ -2263,7 +2263,7 @@ const AGENTS: [Agent; 12] = [
         id: "cursor",
         name: "Cursor",
         hint: "sees messages at its next step",
-        installed: || home().join(".cursor").exists() || agent::find_bin("cursor-agent").is_some(),
+        installed: || home().join(".cursor").exists() || crate::hosts::cursor::find_bin().is_some(),
         wired: |exe| has(home().join(".cursor/mcp.json"), &me(exe)),
         apply: cursor,
     },

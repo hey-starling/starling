@@ -245,6 +245,7 @@ function formatAgentName(agent) {
   if (agent === "claude-code" || agent === "claude") return "Claude Code";
   if (agent === "codex") return "Codex";
   if (agent === "agy") return "AGY";
+  if (agent === "cursor") return "Cursor";
   return agent || "Agent";
 }
 

@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from "react"
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 
-const HOST_SHORT = { agy: "AGY", claude: "CC", codex: "CDX", inherit: "默", auto: "自" };
+const HOST_SHORT = { agy: "AGY", claude: "CC", codex: "CDX", cursor: "CSR", inherit: "默", auto: "自" };
 
 const FALLBACK_MODELS = {
   claude: [
@@ -12,6 +12,12 @@ const FALLBACK_MODELS = {
   ],
   codex: [{ id: "gpt-5.4", label: "gpt-5.4" }],
   agy: [],
+  cursor: [
+    { id: "auto", label: "Auto" },
+    { id: "claude-4-sonnet", label: "Claude 4 Sonnet" },
+    { id: "claude-4-opus", label: "Claude 4 Opus" },
+    { id: "gpt-5", label: "GPT-5" },
+  ],
 };
 
 function modelsForHost(agent, hostModels) {
@@ -268,6 +274,7 @@ function StageInspectorFields({ stage, hostModels, lang, onChange }) {
             ["agy", "AGY"],
             ["claude", "Claude"],
             ["codex", "Codex"],
+            ["cursor", "Cursor"],
           ].map(([val, text]) => (
             <button
               key={val}

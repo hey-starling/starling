@@ -72,6 +72,8 @@ function formatBoardAuthor(authorAddr, tasks = []) {
     host = "Claude Code";
   } else if (agentKey === "agy" || /(?:^|[-_])agy(?:[-_]|$)/.test(tail)) {
     host = "AGY";
+  } else if (agentKey === "cursor" || /(?:^|[-_])cursor(?:[-_]|$)/.test(tail)) {
+    host = "Cursor";
   } else if (tail === "terminal") {
     host = boardT("终端", "Terminal");
   }
@@ -577,7 +579,9 @@ function renderTaskRowHtml(task, esc, inlineActionsHtml = "") {
         ? boardT("打开 CC", "Open CC")
         : agent === "agy"
           ? boardT("打开 AGY", "Open AGY")
-          : boardT("打开会话", "Open session");
+          : agent === "cursor"
+            ? boardT("打开 Cursor", "Open Cursor")
+            : boardT("打开会话", "Open session");
   const unavailableReason = task.open_unavailable_reason || "";
 
   const isCompactState = safeState === "done" || safeState === "queued";

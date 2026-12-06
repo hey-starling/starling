@@ -294,6 +294,7 @@ pub(super) enum Cli {
     Codex,
     Claude,
     Agy,
+    Cursor,
 }
 
 impl Cli {
@@ -302,6 +303,7 @@ impl Cli {
             Cli::Codex => "codex",
             Cli::Claude => "claude",
             Cli::Agy => "agy",
+            Cli::Cursor => "cursor",
         }
     }
 
@@ -395,6 +397,8 @@ impl Runner {
                 "claude"
             } else if file.starts_with("agy") || file.starts_with("antigravity") {
                 "agy"
+            } else if file.starts_with("cursor") {
+                "cursor"
             } else {
                 "codex"
             }
@@ -413,11 +417,18 @@ impl Runner {
             Some("agy") => {
                 vec![(Cli::Agy, at(Cli::Agy).ok_or("the agy CLI named in [picker] isn't installed")?)]
             }
-            Some(other) => return Err(format!("[picker] names the CLI '{other}'; it takes codex, claude, or agy")),
-            None => [Cli::Codex, Cli::Claude, Cli::Agy].into_iter().filter_map(|c| Some((c, at(c)?))).collect(),
+            Some("cursor") => {
+                vec![(Cli::Cursor, at(Cli::Cursor).ok_or("the cursor CLI named in [picker] isn't installed")?)]
+            }
+            Some(other) => {
+                return Err(format!("[picker] names the CLI '{other}'; it takes codex, claude, agy, or cursor"));
+            }
+            None => {
+                [Cli::Codex, Cli::Claude, Cli::Agy, Cli::Cursor].into_iter().filter_map(|c| Some((c, at(c)?))).collect()
+            }
         };
         if clis.is_empty() {
-            return Err("none of the codex, claude, or agy CLIs is installed here".into());
+            return Err("none of the codex, claude, agy, or cursor CLIs is installed here".into());
         }
         let effort = p.effort.clone().filter(|e| !e.trim().is_empty()).unwrap_or_else(|| EFFORT.into());
         let timeout = p.timeout_secs.filter(|s| *s > 0).map_or(TIMEOUT, Duration::from_secs);
@@ -561,6 +572,9 @@ impl Runner {
                 cmd.args(agy_args(schema, model));
                 strip_agy_env(&mut cmd, std::env::vars_os().map(|(k, _)| k));
             }
+            Cli::Cursor => {
+                cmd.args(cursor_args(dir, model));
+            }
         }
         // The question, its output and its errors go through files in its folder, not pipes: a pipe can be held open
         // by another process started at the same moment (which inherits it), and the end of it is never seen.
@@ -573,6 +587,8 @@ impl Runner {
                     "message": { "role": "user", "content": format!("{system}\n\n{prompt}") },
                 })
             )
+        } else if self.cli == Cli::Cursor {
+            format!("{system}\n\n{prompt}\n\nRespond ONLY with valid JSON matching this schema:\n{schema}")
         } else {
             prompt.to_string()
         };
@@ -621,7 +637,7 @@ impl Runner {
                 let text = std::fs::read_to_string(&answer_file).map_err(|_| failed("it wrote no answer".into()))?;
                 parse_json(&text).ok_or_else(|| Failed::Run("its answer isn't JSON".into()))
             }
-            Cli::Claude => claude_answer(&read("out.txt")).map_err(failed),
+            Cli::Claude | Cli::Cursor => claude_answer(&read("out.txt")).map_err(failed),
             Cli::Agy => agy_answer(&read("out.txt")).map_err(failed),
         }
     }
@@ -920,6 +936,20 @@ fn agy_args(schema: &Value, model: Option<&str>) -> Vec<String> {
     Cli::Agy.runner().picker_args(&req).expect("agy supports picker")
 }
 
+/// Cursor CLI, headless read-only (`--mode ask`), returning JSON on stdout.
+fn cursor_args(dir: &Path, model: Option<&str>) -> Vec<String> {
+    let req = crate::hosts::registry::PickReq {
+        dir,
+        schema_path: Path::new(""),
+        answer_path: Path::new(""),
+        schema: &Value::Null,
+        system: "",
+        model,
+        effort: "",
+    };
+    Cli::Cursor.runner().picker_args(&req).expect("cursor supports picker")
+}
+
 pub(super) fn strip_agy_env(cmd: &mut tokio::process::Command, keys: impl IntoIterator<Item = std::ffi::OsString>) {
     for k in keys {
         if k.to_string_lossy().starts_with("ANTIGRAVITY_") {
@@ -952,7 +982,13 @@ fn claude_answer(stdout: &str) -> Result<Value, String> {
     if v["structured_output"].is_object() {
         return Ok(v["structured_output"].clone());
     }
-    v["result"].as_str().and_then(parse_json).ok_or_else(|| "its answer isn't JSON".into())
+    if let Some(s) = v["result"].as_str() {
+        return parse_json(s).ok_or_else(|| "its answer isn't JSON".into());
+    }
+    if v.is_object() && v.get("result").is_none() && v.get("type").is_none() {
+        return Ok(v);
+    }
+    Err("its answer isn't JSON".into())
 }
 
 /// What `agy -p "" --input-format stream-json --output-format stream-json` printed: the structured answer from its
@@ -1088,6 +1124,7 @@ fn find(name: &str) -> Option<PathBuf> {
     match name {
         _ if cfg!(test) => None,
         "codex" => crate::setup::desktop::codex_cli(),
+        "cursor" => crate::hosts::cursor::find_bin(),
         _ => agent::find_bin(name),
     }
 }
@@ -1318,11 +1355,14 @@ pub(super) mod tests {
         let plan = Runner::plan(&Picker::default(), both, |_| None).unwrap();
         assert_eq!((plan[0].bin.as_path(), plan[0].effort.as_str()), (Path::new("/bin/codex"), "high"));
         assert_eq!(plan[0].timeout, Duration::from_secs(180));
-        assert_eq!(models(plan), [("codex", None), ("claude", None), ("agy", None)]);
+        assert_eq!(models(plan), [("codex", None), ("claude", None), ("agy", None), ("cursor", None)]);
         // The person's own model, then the CLI's default should that be refused.
         let own = |c: Cli| (c == Cli::Codex).then(|| "gpt-mine".to_string());
         let plan = Runner::plan(&Picker::default(), both, own).unwrap();
-        assert_eq!(models(plan), [("codex", m("gpt-mine")), ("codex", None), ("claude", None), ("agy", None)]);
+        assert_eq!(
+            models(plan),
+            [("codex", m("gpt-mine")), ("codex", None), ("claude", None), ("agy", None), ("cursor", None)]
+        );
         // One named for both, one for Claude Code and AGY over it; each model once.
         let named = Picker { model: m("cheap"), claude_model: m("haiku"), agy_model: m("flash"), ..Default::default() };
         assert_eq!(
@@ -1335,6 +1375,8 @@ pub(super) mod tests {
                 ("claude", None),
                 ("agy", m("flash")),
                 ("agy", None),
+                ("cursor", m("cheap")),
+                ("cursor", None),
             ]
         );
         let theirs = Picker { codex_model: m("gpt-mine"), ..Default::default() };
@@ -1349,10 +1391,15 @@ pub(super) mod tests {
         let agy = Picker { cli: m("agy"), ..Default::default() };
         let plan = Runner::plan(&agy, both, |_| None).unwrap();
         assert_eq!((plan.len(), plan[0].cli), (1, Cli::Agy));
+        let cursor = Picker { cli: m("cursor"), ..Default::default() };
+        let plan = Runner::plan(&cursor, both, |_| None).unwrap();
+        assert_eq!((plan.len(), plan[0].cli), (1, Cli::Cursor));
         let claude_only = |n: &str| (n == "claude").then(|| PathBuf::from("/bin/claude"));
         assert_eq!(models(Runner::plan(&Picker::default(), claude_only, |_| None).unwrap()), [("claude", None)]);
         let agy_only = |n: &str| (n == "agy").then(|| PathBuf::from("/bin/agy"));
         assert_eq!(models(Runner::plan(&Picker::default(), agy_only, |_| None).unwrap()), [("agy", None)]);
+        let cursor_only = |n: &str| (n == "cursor").then(|| PathBuf::from("/bin/cursor-agent"));
+        assert_eq!(models(Runner::plan(&Picker::default(), cursor_only, |_| None).unwrap()), [("cursor", None)]);
         // A command by its path, the CLI by its name.
         let dir = std::env::temp_dir().join(format!("reason-network-pick-bin-{}", ulid::Ulid::generate()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1370,10 +1417,10 @@ pub(super) mod tests {
         // Nothing to run: why.
         assert_eq!(
             Runner::plan(&Picker::default(), |_| None, |_| None).unwrap_err(),
-            "none of the codex, claude, or agy CLIs is installed here"
+            "none of the codex, claude, agy, or cursor CLIs is installed here"
         );
         let wrong = Picker { cli: m("gemini"), ..Default::default() };
-        assert!(Runner::plan(&wrong, both, |_| None).unwrap_err().contains("takes codex, claude, or agy"));
+        assert!(Runner::plan(&wrong, both, |_| None).unwrap_err().contains("takes codex, claude, agy, or cursor"));
         let missing = Picker { cli: m("codex"), ..Default::default() };
         assert!(Runner::plan(&missing, claude_only, |_| None).unwrap_err().contains("isn't installed"));
     }
@@ -1777,7 +1824,7 @@ pub(super) mod tests {
         let keep = dir.display();
         let reply = match cli {
             Cli::Codex => format!("printf '%s' '{answer}' > \"$out\""),
-            Cli::Claude => {
+            Cli::Claude | Cli::Cursor => {
                 format!("printf '%s' '{}'", json!({ "type": "result", "is_error": false, "structured_output": answer }))
             }
             Cli::Agy => {
@@ -2278,7 +2325,7 @@ fi"#;
         d.set_config(cfg);
         let msg = Message { to: "alex/api".into(), sent_at: util::now_ms(), ..message("and again") };
         let note = d.receive(bob.public(), msg).unwrap().1;
-        assert!(note.ends_with("none of the codex, claude, or agy CLIs is installed here"), "{note}");
+        assert!(note.ends_with("none of the codex, claude, agy, or cursor CLIs is installed here"), "{note}");
     }
 
     #[cfg(unix)]
@@ -2375,6 +2422,7 @@ fi"#;
         let cli = match name.as_str() {
             "claude" => Cli::Claude,
             "agy" => Cli::Agy,
+            "cursor" => Cli::Cursor,
             _ => Cli::Codex,
         };
         let bin = agent::find_bin(cli.name()).expect("the CLI is installed");
