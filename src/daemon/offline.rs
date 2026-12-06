@@ -28,10 +28,14 @@ use std::sync::Arc;
 /// What Codex says, refusing to queue into a thread, when its person archived it.
 const ARCHIVED: &str = "is archived";
 
-/// Whether the session `key` is a Codex thread (`codex:<uuid>`): offline, it is resumed for its mail by what is queued
-/// into it (`wake_offline`), whoever started it.
+/// Whether the session `key` uses a custom queue resume command (currently Codex threads: `codex:<uuid>`):
+/// offline, it is resumed for its mail by what is queued into it (`wake_offline`), whoever started it.
 pub(super) fn queued_into(key: &str) -> bool {
-    key.strip_prefix("codex:").is_some_and(crate::hosts::codex::uuid)
+    let Some((agent, id)) = key.split_once(':') else { return false };
+    crate::hosts::registry::get(agent)
+        .and_then(|h| h.runner())
+        .is_some_and(|r| r.offline_resume_mode() == crate::hosts::registry::OfflineResume::CustomQueue)
+        && crate::hosts::codex::uuid(id)
 }
 
 impl Daemon {

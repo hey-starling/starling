@@ -268,6 +268,9 @@ pub struct Picker {
     /// The model AGY runs, over `model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agy_model: Option<String>,
+    /// Per-host model overrides keyed by host id (e.g. `cursor`), over `model`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
     /// How hard it reasons: Codex's `model_reasoning_effort`, Claude's `--effort` (`high` without it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -280,6 +283,22 @@ impl Picker {
     fn is_default(&self) -> bool {
         *self == Picker::default()
     }
+
+    /// Configured model for `host_id` (falling back to generic `models[host_id]`, then `model`).
+    pub fn model_for(&self, host_id: &str) -> Option<String> {
+        let legacy = match host_id {
+            "codex" => self.codex_model.as_deref(),
+            "claude" | crate::hosts::agent::CLAUDE_CODE => self.claude_model.as_deref(),
+            crate::hosts::agent::AGY => self.agy_model.as_deref(),
+            _ => None,
+        };
+        legacy
+            .or_else(|| self.models.get(host_id).map(String::as_str))
+            .or(self.model.as_deref())
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(String::from)
+    }
 }
 
 /// A message for a project here that no open session takes (none is open, or the model picking one found none fits)
@@ -291,7 +310,7 @@ pub struct NewSession {
     /// Projects (by name) whose such messages wait in the inbox instead.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
-    /// The agent new sessions run (`codex`, `claude`, or `agy`): for all projects, and for some by name (`agents`).
+    /// The agent new sessions run (`codex`, `claude`, `agy`, `cursor`, ...): for all projects, and for some by name (`agents`).
     /// Without one, whichever is installed and set up for Reason Network here, Codex first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -304,11 +323,25 @@ pub struct NewSession {
     pub claude: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agy: Option<String>,
+    /// Per-host CLI binary path overrides keyed by host id (e.g. `cursor`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bins: BTreeMap<String, String>,
 }
 
 impl NewSession {
     fn is_default(&self) -> bool {
         *self == NewSession::default()
+    }
+
+    /// Configured CLI binary override for `host_id`.
+    pub fn bin_for(&self, host_id: &str) -> Option<&str> {
+        let legacy = match host_id {
+            "codex" => self.codex.as_deref(),
+            "claude" | crate::hosts::agent::CLAUDE_CODE => self.claude.as_deref(),
+            crate::hosts::agent::AGY => self.agy.as_deref(),
+            _ => None,
+        };
+        legacy.or_else(|| self.bins.get(host_id).map(String::as_str)).map(str::trim).filter(|c| !c.is_empty())
     }
 }
 
@@ -1932,6 +1965,7 @@ mod tests {
             codex_model: Some("gpt-mini".into()),
             claude_model: None,
             agy_model: None,
+            models: BTreeMap::new(),
             effort: Some("medium".into()),
             timeout_secs: Some(20),
             command: None,

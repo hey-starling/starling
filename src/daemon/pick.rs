@@ -22,7 +22,6 @@ use crate::{
     hosts::agent,
     hosts::claude::{self, ClaudeSession, Limits},
     hosts::doing::{self, Activity, Failure},
-    paths,
     proto::{Message, SessionInfo},
     store::{Exchange, Why},
     util,
@@ -40,7 +39,6 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 /// How hard the model reasons, unless `[picker] effort` says: telling a project's sessions apart is worth thinking over.
 const EFFORT: &str = "high";
 /// What a pick may spend through the Claude CLI (`--max-budget-usd`): a few thousand tokens in, and thinking at `high`.
-const CLAUDE_BUDGET_USD: &str = "0.50";
 /// What the model is shown of a message, and of each earlier one in its exchange (characters), and how many of those.
 const BODY: usize = 4000;
 const EARLIER_BODY: usize = 600;
@@ -307,42 +305,31 @@ impl Cli {
         }
     }
 
+    fn runner(self) -> &'static dyn crate::hosts::registry::Runner {
+        crate::hosts::registry::get(self.name()).and_then(|h| h.runner()).expect("picker Cli always implements Runner")
+    }
+
     /// The model `[picker]` names for this CLI.
     fn named_model(self, p: &Picker) -> Option<String> {
-        let own = match self {
-            Cli::Codex => &p.codex_model,
-            Cli::Claude => &p.claude_model,
-            Cli::Agy => &p.agy_model,
-        };
-        own.clone().or_else(|| p.model.clone()).filter(|m| !m.trim().is_empty())
+        p.model_for(self.name())
     }
 
     /// The model the person runs this CLI with, by their own config, which a pick's CLI skips with the rest of it:
     /// Codex's `config.toml` (`model`, or its `profile`'s), Claude Code's `settings.json`, or AGY's fast picker model
     /// (`gemini-3.8-flash-low`, falling back to its CLI default). None: the CLI's default.
     fn own_model(self) -> Option<String> {
-        match self {
-            Cli::Codex => codex_own_model(
-                &std::fs::read_to_string(crate::hosts::codex::home().join("config.toml")).unwrap_or_default(),
-            ),
-            Cli::Claude => claude_own_model(
-                &std::fs::read_to_string(paths::claude_dir().join("settings.json")).unwrap_or_default(),
-            ),
-            Cli::Agy => Some("gemini-3.8-flash-low".into()),
-        }
+        self.runner().own_picker_model()
     }
 }
 
+#[cfg(test)]
 fn codex_own_model(config: &str) -> Option<String> {
-    let doc = config.parse::<toml_edit::DocumentMut>().ok()?;
-    let profile = doc.get("profile").and_then(|p| p.as_str());
-    let of_profile = profile.and_then(|p| doc.get("profiles")?.get(p)?.get("model")?.as_str());
-    of_profile.or_else(|| doc.get("model")?.as_str()).map(str::trim).filter(|m| !m.is_empty()).map(String::from)
+    crate::hosts::codex::host::own_model_from_toml(config)
 }
 
+#[cfg(test)]
 fn claude_own_model(settings: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(settings).ok()?;
-    v["model"].as_str().map(str::trim).filter(|m| !m.is_empty() && *m != "default").map(String::from)
+    crate::hosts::claude::host::own_model_from_settings(settings)
 }
 
 /// How a pick runs: which CLI, where it is, with which model reasoning how hard, for how long.
@@ -884,106 +871,53 @@ impl Drop for Tree {
 /// `tools/spec_plan.rs`): commands, images, connectors and plugins, browsers and the computer, subagents, memories,
 /// skills and suggestions, sleeping, goals, workspaces and worktrees, and hooks. Code Mode, which a model may ask for,
 /// is left without its host, so it refuses to run anything (it "fails closed"); subagents and web search are settings.
-const CODEX_FEATURES_OFF: &[&str] = &[
-    "shell_tool",
-    "unified_exec",
-    "unified_exec_tty",
-    "shell_snapshot",
-    "view_image",
-    "image_generation",
-    "apps",
-    "plugins",
-    "remote_plugin",
-    "tool_suggest",
-    "skill_search",
-    "skill_mcp_dependency_install",
-    "browser_use",
-    "browser_use_external",
-    "browser_use_full_cdp_access",
-    "in_app_browser",
-    "computer_use",
-    "multi_agent",
-    "multi_agent_v2",
-    "memories",
-    "sleep_tool",
-    "goals",
-    "workspace_dependencies",
-    "worktrees",
-    "code_mode_host",
-    "hooks",
-];
+#[cfg(test)]
+const CODEX_FEATURES_OFF: &[&str] = crate::hosts::codex::host::PICKER_FEATURES_OFF;
 
 /// Codex, headless: none of the user's config or rules (so no MCP servers), no tools (`CODEX_FEATURES_OFF`, no
 /// subagents, no web search), a read-only sandbox in `dir` besides, nothing kept, little reasoning, its last message (the
 /// answer) to `answer`. The question comes on stdin.
 fn codex_args(dir: &Path, schema: &Path, answer: &Path, model: Option<&str>, effort: &str) -> Vec<String> {
-    let path = |p: &Path| p.display().to_string();
-    let mut args: Vec<String> = vec!["--ignore-user-config".into(), "--ignore-rules".into()];
-    for f in CODEX_FEATURES_OFF {
-        args.extend(["-c".into(), format!("features.{f}=false")]);
-    }
-    args.extend(["-c", "agents.enabled=false", "-c", "web_search=\"disabled\""].map(String::from));
-    args.extend(["-s", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never"].map(String::from));
-    args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
-    args.extend(["-C".into(), path(dir), "--output-schema".into(), path(schema), "-o".into(), path(answer)]);
-    if let Some(model) = model {
-        args.extend(["-m".into(), model.into()]);
-    }
-    args.push("-".into());
-    args
+    let req = crate::hosts::registry::PickReq {
+        dir,
+        schema_path: schema,
+        answer_path: answer,
+        schema: &Value::Null,
+        system: "",
+        model,
+        effort,
+    };
+    Cli::Codex.runner().picker_args(&req).expect("codex supports picker")
 }
 
 /// Claude Code, headless: no tools, none of the user's settings or customizations (CLAUDE.md, hooks, plugins, MCP
 /// servers), a system prompt of its own (`system`), nothing kept, a small budget. The question comes on stdin.
 fn claude_args(system: &str, schema: &Value, model: Option<&str>, effort: &str) -> Vec<String> {
-    let model = model.map(|m| ["--model", m]).into_iter().flatten();
-    [
-        "-p",
-        "--tools",
-        "",
-        "--safe-mode",
-        "--setting-sources",
-        "project",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-        "--max-budget-usd",
-        CLAUDE_BUDGET_USD,
-        "--output-format",
-        "json",
-        "--system-prompt",
+    let req = crate::hosts::registry::PickReq {
+        dir: Path::new(""),
+        schema_path: Path::new(""),
+        answer_path: Path::new(""),
+        schema,
         system,
-    ]
-    .into_iter()
-    .chain(model)
-    .chain(["--effort", effort, "--json-schema"])
-    .map(String::from)
-    .chain([schema.to_string()])
-    .collect()
+        model,
+        effort,
+    };
+    Cli::Claude.runner().picker_args(&req).expect("claude supports picker")
 }
 
 /// AGY, headless: no tools (`permissions.deny`), sandboxed, no slash command expansion, reading the prompt as one
 /// `stream-json` NDJSON message on stdin and returning a single `stream-json` result with `--json-schema`.
 fn agy_args(schema: &Value, model: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-p",
-        "",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--disable-slash-commands",
-        "--sandbox",
-        "--settings",
-        r#"{"permissions":{"deny":["*"]}}"#,
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    if let Some(model) = model {
-        args.extend(["--model".into(), model.into()]);
-    }
-    args.extend(["--json-schema".into(), schema.to_string()]);
-    args
+    let req = crate::hosts::registry::PickReq {
+        dir: Path::new(""),
+        schema_path: Path::new(""),
+        answer_path: Path::new(""),
+        schema,
+        system: "",
+        model,
+        effort: "",
+    };
+    Cli::Agy.runner().picker_args(&req).expect("agy supports picker")
 }
 
 pub(super) fn strip_agy_env(cmd: &mut tokio::process::Command, keys: impl IntoIterator<Item = std::ffi::OsString>) {

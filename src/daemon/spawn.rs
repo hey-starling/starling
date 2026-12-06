@@ -23,10 +23,8 @@
 
 use super::{Daemon, Inner, log, offline, route::Route, sessions::Said};
 use crate::{
-    AGENT_NAME,
     config::Project,
     hosts::agent,
-    hosts::claude,
     proto::{Message, MessageRecord, SessionReg, Tier},
     render,
     store::{ConvState, MessageRoute, Remembered, Why},
@@ -122,21 +120,21 @@ impl Agent {
     }
 
     pub(super) fn shown(self) -> &'static str {
-        match self {
-            Agent::Codex => "Codex",
-            Agent::Claude => "Claude Code",
-            Agent::Agy => "AGY",
-        }
+        self.host().display_name()
+    }
+
+    fn host(self) -> &'static dyn crate::hosts::registry::Host {
+        crate::hosts::registry::get(self.kind()).expect("spawn Agent is always registered")
+    }
+
+    fn runner(self) -> &'static dyn crate::hosts::registry::Runner {
+        self.host().runner().expect("spawn Agent always implements Runner")
     }
 
     /// How its person resumes the session `id` in a terminal.
     #[cfg(test)]
     fn resume(self, id: &str) -> String {
-        match self {
-            Agent::Codex => format!("codex resume {id}"),
-            Agent::Claude => format!("claude --resume {id}"),
-            Agent::Agy => format!("agy --conversation {id}"),
-        }
+        self.runner().resume_hint(id)
     }
 }
 
@@ -790,14 +788,10 @@ impl Daemon {
 
     fn agent_bin(&self, a: Agent) -> Option<PathBuf> {
         let cfg = &self.cfg().new_session;
-        let given = match a {
-            Agent::Codex => cfg.codex.as_deref(),
-            Agent::Claude => cfg.claude.as_deref(),
-            Agent::Agy => cfg.agy.as_deref(),
-        };
-        match given.filter(|c| !c.trim().is_empty()) {
+        match cfg.bin_for(a.kind()) {
             Some(c) => Some(PathBuf::from(c)).filter(|p| p.is_file()).or_else(|| find(c)),
-            None => find(a.cli()),
+            None if cfg!(test) => None,
+            None => a.host().find_bin(None),
         }
     }
 
@@ -839,7 +833,7 @@ impl Daemon {
         let Some((_, id)) = s.key.split_once(':') else { return false };
         let host = crate::store::StoredHostSession { agent: s.agent.clone(), session_id: id.into() };
         if super::attention::desktop_conversation(&host).is_some_and(|c| c.is_archived)
-            || (s.agent == agent::AGY && crate::hosts::agy::archived(id))
+            || crate::hosts::registry::get(&s.agent).and_then(|h| h.runner()).is_some_and(|r| r.is_archived(id))
         {
             return true;
         }
@@ -1490,10 +1484,10 @@ impl Daemon {
         let runner_bin = runner(*agent, bin, headless)?;
         // Claude Code's session is named, as its list shows it: put on here first, by the id it is given, for that name,
         // and taken off again if its agent doesn't start. Codex and AGY say which thread/conversation started once they have.
-        let mut key = match (resume, agent) {
-            (Some(s), _) => Some(s.key.clone()),
-            (None, Agent::Claude) => Some(format!("{}:{}", agent.kind(), uuid())),
-            (None, Agent::Codex | Agent::Agy) => None,
+        let mut key = match resume {
+            Some(s) => Some(s.key.clone()),
+            None if agent.runner().preallocates_id() => Some(format!("{}:{}", agent.kind(), uuid())),
+            None => None,
         };
         let entered = match &key {
             Some(k) if resume.is_none() => Some(self.enter(k, *agent, cwd, None, &git)?),
@@ -2322,107 +2316,31 @@ fn args(
     read_only: bool,
     to: &Told,
 ) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let told = to.told.map(|p| p.display().to_string());
-    match agent {
-        Agent::Codex if to.headless => {
-            if to.no_subagents {
-                out.extend(crate::hosts::codex::app_server::NO_SUBAGENT_ARGS.map(String::from));
-            }
-            if let (true, Some(id)) = (resume, id) {
-                out.extend(["exec", "resume", id, "--json", "--skip-git-repo-check"].map(String::from));
-            } else {
-                out.extend(["exec", "--json", "--skip-git-repo-check", "-s", "read-only"].map(String::from));
-                out.extend(["-C".to_string(), cwd.to_string()]);
-            }
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["-m".to_string(), model.to_string()]);
-            }
-            out.push("-".into());
-        }
-        Agent::Codex => {
-            out.extend(["codex-turn".to_string(), "--codex".to_string(), bin.display().to_string()]);
-            out.extend(["--cwd".to_string(), cwd.to_string()]);
-            if read_only {
-                out.push("--read-only".into());
-            }
-            if to.no_subagents {
-                out.push("--no-subagents".into());
-            }
-            for dir in dirs {
-                out.extend(["--add-dir".to_string(), dir.clone()]);
-            }
-            if let (true, Some(id)) = (resume, id) {
-                out.extend(["--resume".to_string(), id.to_string()]);
-            }
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["--model".to_string(), model.to_string()]);
-            }
-            if let Some(told) = told {
-                out.extend(["--instructions".to_string(), told]);
-            }
-            if let (false, Some(title)) = (resume, to.title) {
-                out.extend(["--name".to_string(), title.to_string()]);
-            }
-        }
-        Agent::Claude => {
-            out.push("-p".into());
-            match (resume, id) {
-                (true, Some(id)) => out.extend(["--resume".to_string(), id.to_string()]),
-                (false, Some(id)) => {
-                    out.extend(["--session-id".to_string(), id.to_string()]);
-                    if let Some(name) = to.title.or(name) {
-                        out.extend(["--name".to_string(), name.to_string()]);
-                    }
-                }
-                _ => {}
-            }
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["--model".to_string(), model.to_string()]);
-            }
-            for dir in dirs {
-                out.extend(["--add-dir".to_string(), dir.clone()]);
-            }
-            if let Some(told) = told {
-                out.extend(["--append-system-prompt-file".to_string(), told]);
-            }
-            out.extend(["--output-format", "json"].map(String::from));
-        }
-        Agent::Agy => {
-            out.extend(["-p", "", "--input-format", "stream-json", "--output-format", "stream-json"].map(String::from));
-            if let Some(model) = to.model.map(str::trim).filter(|m| !m.is_empty()) {
-                out.extend(["--model".to_string(), model.to_string()]);
-            }
-            for dir in dirs {
-                out.extend(["--add-dir".into(), dir.clone()]);
-            }
-            if read_only {
-                out.push("--sandbox".into());
-            }
-            if let (true, Some(id)) = (resume, id) {
-                out.extend(["--conversation".into(), id.into()]);
-            }
-        }
-    }
-    out
+    let req = crate::hosts::registry::SpawnReq {
+        bin,
+        cwd,
+        dirs,
+        id,
+        resume,
+        name,
+        read_only,
+        headless: to.headless,
+        no_subagents: to.no_subagents,
+        title: to.title,
+        model: to.model,
+        told: to.told,
+    };
+    agent.runner().spawn_args(&req)
 }
 
-/// The thread/conversation its runner says it runs (`codex exec --json`'s `thread.started` or AGY's `init`), once it has.
+/// The thread/conversation its runner says it runs (`codex exec --json`'s `thread.started`, AGY's `init`, etc.), once it has.
 async fn thread_started(child: &mut tokio::process::Child, run: &Run) -> Result<String> {
     let until = Instant::now() + THREAD_WAIT;
     loop {
         let out = std::fs::read_to_string(run.file("out.txt")).unwrap_or_default();
         for line in out.lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            let id = if v["type"] == "thread.started" {
-                v["thread_id"].as_str()
-            } else if v["event"] == "init" {
-                v["conversation_id"].as_str()
-            } else {
-                None
-            };
-            if let Some(id) = id.filter(|id| uuid_like(id)) {
-                return Ok(id.to_string());
+            if let Some(id) = crate::hosts::registry::runners().find_map(|(_, r)| r.parse_started_id(line)) {
+                return Ok(id);
             }
         }
         if let Some(status) = child.try_wait()? {
@@ -2435,6 +2353,7 @@ async fn thread_started(child: &mut tokio::process::Child, run: &Run) -> Result<
     }
 }
 
+#[cfg(all(test, unix))]
 fn uuid_like(s: &str) -> bool {
     s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
@@ -2952,19 +2871,7 @@ fn wired(a: Agent) -> bool {
     if cfg!(test) {
         return true;
     }
-    match a {
-        Agent::Claude => claude::wired(),
-        Agent::Agy => util::current_exe().is_ok_and(|exe| crate::setup::agy_wired(&exe)),
-        Agent::Codex => {
-            let path = crate::hosts::codex::home().join("config.toml");
-            let text = std::fs::read_to_string(path).unwrap_or_default();
-            let Ok(doc) = text.parse::<toml::Table>() else { return false };
-            doc.get("mcp_servers")
-                .and_then(|s| s.get(AGENT_NAME))
-                .and_then(|t| t.as_table())
-                .is_some_and(|t| t.get("enabled").and_then(|e| e.as_bool()) != Some(false))
-        }
-    }
+    util::current_exe().is_ok_and(|exe| a.host().wired(&exe))
 }
 
 /// A started session's folder (`reason-network-session-<id>` in the temporary folder, only for this user): its first

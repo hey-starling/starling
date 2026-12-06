@@ -14,83 +14,27 @@ pub const AGY: &str = "agy";
 /// Best guess from the environment the agent gives its children. `REASON_NETWORK_AGENT` (set by `reason network setup` in the
 /// MCP config) wins.
 pub fn detect_env() -> Option<&'static str> {
-    let has = |k: &str| std::env::var_os(k).is_some();
     if let Ok(a) = crate::paths::env_var("AGENT") {
         return from_client_name(&a);
     }
-    if has("CLAUDECODE") || has("CLAUDE_CODE_SESSION_ID") {
-        Some(CLAUDE_CODE)
-    } else if has("CODEX_THREAD_ID") || has("CODEX_SESSION_ID") {
-        Some("codex")
-    } else if has("GROK_SESSION_ID") || has("GROK_WORKSPACE_ROOT") {
-        Some("grok")
-    } else if has("ANTIGRAVITY_AGENT") || has("ANTIGRAVITY_CONVERSATION_ID") {
-        Some(AGY)
-    } else if has("GEMINI_CLI") {
-        Some("gemini")
-    } else if has("CURSOR_AGENT") {
-        Some("cursor")
-    } else if has("OPENCODE") {
-        Some("opencode")
-    } else if has("COPILOT_CLI") || has("COPILOT_AGENT_SESSION_ID") {
-        Some("copilot")
-    } else {
-        None
-    }
+    super::registry::detect_env().map(|h| h.id())
 }
 
 /// From the MCP client's `clientInfo.name`, which beats the environment (agents get launched from each
 /// other's terminals and inherit their variables).
 pub fn from_client_name(name: &str) -> Option<&'static str> {
-    let n = name.to_ascii_lowercase();
-    let has = |s: &str| n.contains(s);
-    Some(if has("claude-code") || has("claude code") {
-        CLAUDE_CODE
-    } else if has("codex") {
-        "codex"
-    } else if has("cursor") {
-        "cursor"
-    } else if has("antigravity") || n == "agy" || n.starts_with("agy-") {
-        AGY
-    } else if has("gemini") {
-        "gemini"
-    } else if has("grok") {
-        "grok"
-    } else if has("opencode") {
-        "opencode"
-    } else if has("copilot") {
-        "copilot"
-    } else if n == "pi" || n.starts_with("pi-") || n.starts_with("pi ") {
-        "pi"
-    } else if n == "dsh" || n.starts_with("dsh-") {
-        // DeepSeek Harness: its MCP client says `dsh-mcp-client`.
-        "dsh"
-    } else if n == "zcode" || n.starts_with("zcode-") || n.starts_with("zcode ") {
-        "zcode"
-    } else if has("reason") {
-        "reason"
-    } else if n == "amp" || n.starts_with("amp-") || n.starts_with("amp ") {
-        "amp"
-    } else if has("zed") {
-        "zed"
-    } else if has("devin") || has("windsurf") {
-        "devin"
-    } else if has("claude") {
-        "claude-desktop"
-    } else {
-        return None;
-    })
+    super::registry::from_client_name(name).map(|h| h.id())
 }
 
 /// Agents that run one MCP server process for many sessions, so the session must come from each call.
 pub fn multiplexed(agent: &str) -> bool {
-    matches!(agent, "codex" | "opencode" | "cursor" | AGY)
+    super::registry::get(agent).is_some_and(|h| h.multiplexed_mcp())
 }
 
 /// Agents whose turn goes on when their stop hook hands them text (Claude Code's context, Cursor's follow-up, the
 /// others' block: see `hook::format_for`).
 pub fn stop_continues(agent: &str) -> bool {
-    matches!(agent, CLAUDE_CODE | "cursor" | "codex" | "gemini" | "copilot" | "grok" | AGY)
+    super::registry::get(agent).and_then(|h| h.hooks()).is_some_and(|hk| hk.stop_continues())
 }
 
 /// The session id an agent exports to its MCP servers, if any. `REASON_NETWORK_SESSION` is set by our own pi extension.
@@ -100,22 +44,7 @@ pub fn env_session_id(agent: &str) -> Option<String> {
     if let Some(id) = crate::paths::env_var("SESSION").ok().filter(|s| !s.is_empty()) {
         return Some(id);
     }
-    if agent == CLAUDE_CODE
-        && let Some(id) = claude_pid().and_then(|pid| registry_session_id(&paths::claude_sessions(), pid))
-    {
-        return Some(id);
-    }
-    let var = match agent {
-        CLAUDE_CODE => "CLAUDE_CODE_SESSION_ID",
-        AGY => "ANTIGRAVITY_CONVERSATION_ID",
-        "copilot" => "COPILOT_AGENT_SESSION_ID",
-        "gemini" => "GEMINI_SESSION_ID",
-        "codex" => "CODEX_THREAD_ID",
-        "grok" => "GROK_SESSION_ID",
-        "opencode" => "OPENCODE_SESSION_ID",
-        _ => return None,
-    };
-    std::env::var(var).ok().filter(|s| !s.is_empty())
+    super::registry::get(agent).and_then(|h| h.env_session_id())
 }
 
 /// The session id carried in a tool call's `_meta`. Codex sends `sessionId` (the root thread, the same id its
@@ -438,7 +367,7 @@ fn stat_parent(stat: &str) -> Option<u32> {
 }
 
 /// The conversation Claude Code process `pid` is in now, from its registry entry.
-fn registry_session_id(dir: &Path, pid: u32) -> Option<String> {
+pub(crate) fn registry_session_id(dir: &Path, pid: u32) -> Option<String> {
     let s: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{pid}.json"))).ok()?).ok()?;
     s["sessionId"].as_str().filter(|id| !id.is_empty()).map(str::to_string)
 }
