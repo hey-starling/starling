@@ -1597,6 +1597,20 @@ pub enum BoardRequestAction {
         #[serde(default)]
         body: String,
     },
+    /// Commit changes in the board's shared worktree, push its dedicated branch, and create (or reuse) a GitHub PR
+    /// from the host daemon so sandboxed agents (e.g. Codex `workspace-write` with read-only `.git`) can ship PRs.
+    PublishPr {
+        board_id: String,
+        commit_message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default)]
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
     Archive {
         board_id: String,
         #[serde(default = "yes")]

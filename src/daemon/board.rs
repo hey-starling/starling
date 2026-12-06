@@ -10,7 +10,7 @@ use crate::{
     store::{BoardEventInput, NewBoard},
     util,
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -400,6 +400,7 @@ fn build_board_worker_prompt(
     }
     worker_body.push_str(&format!(
         "\n读取黑板上下文：若本阶段要求中已指明楼层号（如 `#15`），直接调用 `board(action: \"read\", board_id: \"{board_id}\", seqs: [<楼层号>])` 只读对应楼层；否则先调用 `board(action: \"read\", board_id: \"{board_id}\")` 查看楼层目录，再按需用 `seqs` 只读与本阶段直接相关的 1–2 层楼（不要翻读已被覆盖的旧草稿）。\n\
+        提交与建 PR：需要提交改动、推送分支并创建 PR 时，直接调用 `board(action: \"publish_pr\", board_id: \"{board_id}\", commit_message: \"<提交说明>\", title: \"<PR 标题>\", body: \"<PR 正文>\")`（由宿主机在当前任务分支代为执行 `git commit`、`git push` 与 `gh pr create`，不受宿主沙箱 `.git` 只读限制；不要在沙箱内直接执行 `git commit`/`git push`/`gh pr create`）。\n\
         完成后调用 `board(action: \"post\", board_id: \"{board_id}\", body: \"<结论与产物>\", task: {{\"task_id\": \"{task_id}\", \"state\": \"done\"}})` 提交结论。\n\
         输出格式要求：黑板 `body` 用一行 `---` 分成上下两段：\n\
         - `---` 上方（直接给人看的核心结论）：用加粗要点 + 编号清单直接写清「要改哪些东西 / 核心问题清单 / 最小改动范围与结论」，控制在 10 行左右，不要写背景套话；\n\
@@ -630,6 +631,11 @@ impl Daemon {
             }
             BoardRequestAction::Dispatch { board_id, task_id, title, agent, model, body } => {
                 let event = self.board_dispatch(&key, &board_id, task_id, title, agent, model, body, now)?;
+                Ok(serde_json::json!(event))
+            }
+            BoardRequestAction::PublishPr { board_id, commit_message, title, body, base, files } => {
+                let event =
+                    self.board_publish_pr_blocking(&key, &board_id, commit_message, title, body, base, files)?;
                 Ok(serde_json::json!(event))
             }
             BoardRequestAction::Archive { board_id, archived, op_id } => {
@@ -1891,6 +1897,367 @@ impl Daemon {
         }
         view
     }
+
+    /// Commits changes in the board's shared worktree, pushes its dedicated branch, and creates (or reuses) a GitHub
+    /// PR from the host daemon so sandboxed agents can ship PRs without leaving their workspace-write sandbox.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn board_publish_pr(
+        self: &Arc<Self>,
+        key: &str,
+        board_id: &str,
+        commit_message: String,
+        title: Option<String>,
+        body: String,
+        base: Option<String>,
+        files: Vec<String>,
+    ) -> Result<BoardEvent> {
+        let this = Arc::clone(self);
+        let key = key.to_string();
+        let board_id = board_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            this.board_publish_pr_blocking(&key, &board_id, commit_message, title, body, base, files)
+        })
+        .await
+        .context("board publish_pr worker panicked")?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn board_publish_pr_blocking(
+        self: &Arc<Self>,
+        key: &str,
+        board_id: &str,
+        commit_message: String,
+        title: Option<String>,
+        body: String,
+        base: Option<String>,
+        files: Vec<String>,
+    ) -> Result<BoardEvent> {
+        let commit_message = commit_message.trim().to_string();
+        if commit_message.is_empty() {
+            bail!("publish_pr requires a non-empty commit_message");
+        }
+        let (caller, worktree, expected_branch, board_title) = {
+            let g = self.lock_inner();
+            let caller = self.board_caller(&g, key, Some(board_id))?;
+            let summary = g.store.board_summary(board_id)?.ok_or_else(|| anyhow!("board '{board_id}' not found"))?;
+            let run = self
+                .load_workflow_run(&g, board_id)
+                .ok_or_else(|| anyhow!("board '{board_id}' has no local workflow worktree to publish"))?;
+            let worktree = run
+                .worktree
+                .filter(|w| !w.trim().is_empty() && Path::new(w).is_dir())
+                .ok_or_else(|| anyhow!("board '{board_id}' has no active shared worktree directory"))?;
+            let project = self
+                .resolve_project(&run.project)
+                .ok_or_else(|| anyhow!("board project '{}' is not registered locally", run.project))?;
+            anyhow::ensure!(
+                self.holds_project(&project, &worktree),
+                "board worktree '{worktree}' does not belong to project '{}'",
+                project.name()
+            );
+            (caller, worktree, run.branch, summary.title)
+        };
+        let pr_title = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .or_else(|| commit_message.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string))
+            .unwrap_or(board_title);
+        let outcome = publish_board_worktree_pr(
+            Path::new(&worktree),
+            expected_branch.as_deref(),
+            &commit_message,
+            &pr_title,
+            body.trim(),
+            base.as_deref(),
+            &files,
+            "gh",
+        )?;
+        let short_sha: String = outcome.commit_sha.chars().take(7).collect();
+        let status_line = if outcome.pr_created {
+            format!("已提交并创建 PR：{}", outcome.pr_url)
+        } else {
+            format!("已推送新提交到现有 PR：{}", outcome.pr_url)
+        };
+        let event_body = format!(
+            "{status_line}\n- 分支：`{}` → `{}`\n- 提交：`{short_sha}`{}",
+            outcome.branch,
+            outcome.base,
+            if outcome.committed { "" } else { "（复用已有提交）" }
+        );
+        let now = util::now_ms();
+        let g = self.lock_inner();
+        g.store.append_board_event(&BoardEventInput {
+            board_id,
+            op_id: &Ulid::generate().to_string(),
+            author_addr: &caller.author_addr,
+            author_key: &caller.author_key,
+            caller_aliases: &caller.aliases,
+            is_local_owner: caller.is_local_owner,
+            kind: BoardEventKind::Post,
+            body: &event_body,
+            task: None,
+            meta: None,
+            archived: None,
+            files: &[],
+            now,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PublishGitOutcome {
+    branch: String,
+    base: String,
+    commit_sha: String,
+    committed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PublishPrOutcome {
+    branch: String,
+    base: String,
+    commit_sha: String,
+    committed: bool,
+    pr_url: String,
+    pr_created: bool,
+}
+
+fn run_host_cmd(bin: &str, cwd: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.current_dir(cwd).args(args).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd.output().with_context(|| format!("failed to run `{bin}`"))
+}
+
+fn validate_publish_branch(current: &str, expected: Option<&str>, base: &str) -> Result<()> {
+    let current = current.trim();
+    if current.is_empty() || current == "HEAD" {
+        bail!("board worktree is in detached HEAD state; cannot publish PR");
+    }
+    if matches!(current, "main" | "master") || current == base {
+        bail!("refusing to publish PR directly from protected branch '{current}'");
+    }
+    if let Some(exp) = expected.map(str::trim).filter(|s| !s.is_empty())
+        && current != exp
+    {
+        bail!("board worktree branch '{current}' does not match bound board branch '{exp}'");
+    }
+    Ok(())
+}
+
+fn is_sensitive_publish_path(raw: &str) -> bool {
+    let normalized = raw.trim().replace('\\', "/");
+    if normalized.is_empty() || normalized.starts_with('/') {
+        return true;
+    }
+    let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return true;
+    }
+    if parts.iter().any(|p| *p == ".." || *p == ".git" || p.contains(':')) {
+        return true;
+    }
+    let name = parts.last().copied().unwrap_or_default().to_ascii_lowercase();
+    if name == ".env"
+        || (name.starts_with(".env.") && !matches!(name.as_str(), ".env.example" | ".env.sample" | ".env.template"))
+    {
+        return true;
+    }
+    if matches!(name.as_str(), "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa") {
+        return true;
+    }
+    name.ends_with(".pem") || name.ends_with(".key") || name.ends_with(".p12") || name.ends_with(".pfx")
+}
+
+fn validate_publish_paths(paths: &[String]) -> Result<()> {
+    for raw in paths {
+        let p = raw.trim();
+        if p.is_empty() || is_sensitive_publish_path(p) {
+            bail!("refusing to stage unsafe or sensitive path '{raw}'");
+        }
+    }
+    Ok(())
+}
+
+fn parse_porcelain_z_paths(raw: &[u8]) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut iter = raw.split(|b| *b == 0).filter(|s| !s.is_empty());
+    while let Some(entry) = iter.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let status = &entry[..2];
+        let path = String::from_utf8_lossy(&entry[3..]).to_string();
+        paths.push(path);
+        if status[0] == b'R' || status[0] == b'C' || status[1] == b'R' || status[1] == b'C' {
+            let _ = iter.next();
+        }
+    }
+    paths
+}
+
+fn detect_default_base_branch(worktree: &Path) -> String {
+    if let Ok(out) = run_host_cmd("git", worktree, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if let Some(branch) = s.strip_prefix("origin/")
+            && !branch.is_empty()
+        {
+            return branch.to_string();
+        }
+    }
+    "main".to_string()
+}
+
+fn publish_board_worktree_git(
+    worktree: &Path,
+    expected_branch: Option<&str>,
+    commit_message: &str,
+    base_override: Option<&str>,
+    files: &[String],
+) -> Result<PublishGitOutcome> {
+    let base = base_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| detect_default_base_branch(worktree));
+
+    let br_out = run_host_cmd("git", worktree, &["branch", "--show-current"])?;
+    if !br_out.status.success() {
+        bail!("git branch --show-current failed: {}", String::from_utf8_lossy(&br_out.stderr).trim());
+    }
+    let branch = String::from_utf8_lossy(&br_out.stdout).trim().to_string();
+    validate_publish_branch(&branch, expected_branch, &base)?;
+
+    if !files.is_empty() {
+        validate_publish_paths(files)?;
+    }
+
+    let status_out = run_host_cmd("git", worktree, &["status", "--porcelain", "-z"])?;
+    if !status_out.status.success() {
+        bail!("git status failed: {}", String::from_utf8_lossy(&status_out.stderr).trim());
+    }
+    let dirty_paths = parse_porcelain_z_paths(&status_out.stdout);
+    let mut committed = false;
+
+    if !dirty_paths.is_empty() {
+        if files.is_empty() {
+            validate_publish_paths(&dirty_paths)?;
+            let add_out = run_host_cmd("git", worktree, &["add", "-A"])?;
+            if !add_out.status.success() {
+                bail!("git add -A failed: {}", String::from_utf8_lossy(&add_out.stderr).trim());
+            }
+        } else {
+            let mut args = vec!["add", "--"];
+            for f in files {
+                args.push(f.as_str());
+            }
+            let add_out = run_host_cmd("git", worktree, &args)?;
+            if !add_out.status.success() {
+                bail!("git add failed: {}", String::from_utf8_lossy(&add_out.stderr).trim());
+            }
+        }
+        let cached = run_host_cmd("git", worktree, &["diff", "--cached", "--quiet"])?;
+        if !cached.status.success() {
+            let commit_out = run_host_cmd("git", worktree, &["commit", "-m", commit_message])?;
+            if !commit_out.status.success() {
+                let err = String::from_utf8_lossy(&commit_out.stderr);
+                let out = String::from_utf8_lossy(&commit_out.stdout);
+                bail!("git commit failed: {}", if err.trim().is_empty() { out.trim() } else { err.trim() });
+            }
+            committed = true;
+        }
+    }
+
+    let ahead_ref = format!("origin/{base}..HEAD");
+    if let Ok(ahead_out) = run_host_cmd("git", worktree, &["rev-list", "--count", &ahead_ref])
+        && ahead_out.status.success()
+        && String::from_utf8_lossy(&ahead_out.stdout).trim() == "0"
+    {
+        bail!("no commits ahead of origin/{base} to publish on branch '{branch}'");
+    }
+
+    let sha_out = run_host_cmd("git", worktree, &["rev-parse", "HEAD"])?;
+    if !sha_out.status.success() {
+        bail!("git rev-parse HEAD failed: {}", String::from_utf8_lossy(&sha_out.stderr).trim());
+    }
+    let commit_sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_string();
+
+    let push_out = run_host_cmd("git", worktree, &["push", "-u", "origin", &branch])?;
+    if !push_out.status.success() {
+        bail!("git push -u origin {branch} failed: {}", String::from_utf8_lossy(&push_out.stderr).trim());
+    }
+
+    Ok(PublishGitOutcome { branch, base, commit_sha, committed })
+}
+
+fn ensure_github_pr(
+    worktree: &Path,
+    gh_bin: &str,
+    branch: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+) -> Result<(String, bool)> {
+    if let Ok(view_out) = run_host_cmd(gh_bin, worktree, &["pr", "view", branch, "--json", "url,state"])
+        && view_out.status.success()
+        && let Ok(val) = serde_json::from_slice::<Value>(&view_out.stdout)
+        && val["state"].as_str() == Some("OPEN")
+        && let Some(url) = val["url"].as_str().map(str::trim).filter(|u| !u.is_empty())
+    {
+        return Ok((url.to_string(), false));
+    }
+
+    let create_out = run_host_cmd(
+        gh_bin,
+        worktree,
+        &["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body],
+    )?;
+    if !create_out.status.success() {
+        let stderr = String::from_utf8_lossy(&create_out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&create_out.stdout).trim().to_string();
+        bail!("{}", if stderr.is_empty() { stdout } else { stderr });
+    }
+    let url = String::from_utf8_lossy(&create_out.stdout)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+        .to_string();
+    if url.is_empty() {
+        bail!("gh pr create succeeded without returning a PR URL");
+    }
+    Ok((url, true))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_board_worktree_pr(
+    worktree: &Path,
+    expected_branch: Option<&str>,
+    commit_message: &str,
+    pr_title: &str,
+    pr_body: &str,
+    base_override: Option<&str>,
+    files: &[String],
+    gh_bin: &str,
+) -> Result<PublishPrOutcome> {
+    let git = publish_board_worktree_git(worktree, expected_branch, commit_message, base_override, files)?;
+    let (pr_url, pr_created) =
+        ensure_github_pr(worktree, gh_bin, &git.branch, &git.base, pr_title, pr_body).map_err(|e| {
+            let short: String = git.commit_sha.chars().take(7).collect();
+            anyhow!("pushed branch '{}' ({short}) to origin, but creating PR failed: {e}", git.branch)
+        })?;
+    Ok(PublishPrOutcome {
+        branch: git.branch,
+        base: git.base,
+        commit_sha: git.commit_sha,
+        committed: git.committed,
+        pr_url,
+        pr_created,
+    })
 }
 
 #[cfg(test)]
@@ -3140,5 +3507,131 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&state_sync);
         let _ = std::fs::remove_dir_all(&state_async);
+    }
+
+    #[test]
+    fn publish_pr_rejects_default_branch_and_sensitive_or_escaping_paths() {
+        assert!(validate_publish_branch("main", None, "main").is_err());
+        assert!(validate_publish_branch("master", None, "main").is_err());
+        assert!(validate_publish_branch("HEAD", None, "main").is_err());
+        assert!(validate_publish_branch("release", None, "release").is_err());
+        assert!(validate_publish_branch("other", Some("starling/abc12345"), "main").is_err());
+        assert!(validate_publish_branch("starling/abc12345", Some("starling/abc12345"), "main").is_ok());
+
+        for bad in
+            [".env", "config/.env.local", "../outside.txt", "/etc/passwd", ".git/config", "keys/server.pem", "id_rsa"]
+        {
+            assert!(is_sensitive_publish_path(bad), "expected '{bad}' to be rejected");
+        }
+        for good in ["src/daemon/board.rs", ".env.example", "docs/notes.md"] {
+            assert!(!is_sensitive_publish_path(good), "expected '{good}' to be allowed");
+        }
+    }
+
+    #[test]
+    fn publish_board_worktree_git_commits_pushes_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("rn-board-pub-git-{}", Ulid::generate()));
+        let origin = dir.join("origin.git");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&origin).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let git_in = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        };
+
+        git_in(&origin, &["init", "--bare", "-b", "main"]);
+        git_in(&repo, &["init", "-b", "main"]);
+        git_in(&repo, &["config", "user.name", "test"]);
+        git_in(&repo, &["config", "user.email", "test@example.com"]);
+        std::fs::write(repo.join("README.md"), "base\n").unwrap();
+        git_in(&repo, &["add", "README.md"]);
+        git_in(&repo, &["commit", "-m", "init"]);
+        git_in(&repo, &["remote", "add", "origin", &origin.display().to_string()]);
+        git_in(&repo, &["push", "-u", "origin", "main"]);
+
+        let branch = "starling/a840cead".to_string();
+        let wt = dir.join("wt-a840cead");
+        git_in(&repo, &["worktree", "add", "-b", &branch, &wt.display().to_string(), "main"]);
+
+        // No changes ahead of origin/main must be rejected.
+        assert!(publish_board_worktree_git(&wt, Some(&branch), "empty", Some("main"), &[]).is_err());
+
+        // Sensitive untracked file blocks default stage-all publish.
+        std::fs::write(wt.join(".env"), "SECRET=1\n").unwrap();
+        assert!(publish_board_worktree_git(&wt, Some(&branch), "leak", Some("main"), &[]).is_err());
+        std::fs::remove_file(wt.join(".env")).unwrap();
+
+        // Normal edit commits and pushes to origin/<branch>.
+        std::fs::write(wt.join("feature.txt"), "hello\n").unwrap();
+        let first = publish_board_worktree_git(&wt, Some(&branch), "feat: add feature", Some("main"), &[]).unwrap();
+        assert!(first.committed);
+        assert_eq!(first.branch, branch);
+        assert_eq!(first.base, "main");
+        assert!(!first.commit_sha.is_empty());
+
+        // Second call with clean tree is idempotent and reuses the existing commit.
+        let second = publish_board_worktree_git(&wt, Some(&branch), "feat: add feature", Some("main"), &[]).unwrap();
+        assert!(!second.committed);
+        assert_eq!(second.commit_sha, first.commit_sha);
+
+        // Remote origin has the pushed branch tip matching commit_sha.
+        let remote_ref = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["rev-parse", &format!("refs/heads/{branch}")])
+            .output()
+            .unwrap();
+        assert!(remote_ref.status.success());
+        assert_eq!(String::from_utf8_lossy(&remote_ref.stdout).trim(), first.commit_sha);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_github_pr_creates_and_reuses_existing_pr() {
+        let dir = std::env::temp_dir().join(format!("rn-board-pub-gh-{}", Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("pr-state");
+        let gh = dir.join("fake-gh");
+        let script = format!(
+            "#!/bin/sh\nSTATE=\"{}\"\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then\n  if [ -f \"$STATE\" ]; then\n    printf '{{\"url\":\"https://github.com/org/repo/pull/99\",\"state\":\"OPEN\"}}\\n'\n    exit 0\n  fi\n  exit 1\nfi\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"create\" ]; then\n  touch \"$STATE\"\n  echo 'https://github.com/org/repo/pull/99'\n  exit 0\nfi\nexit 1\n",
+            state.display()
+        );
+        // Write executable script via child process to avoid Linux ETXTBSY.
+        let write_ok = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh", &gh.display().to_string()])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(script.as_bytes())?;
+                c.wait()
+            })
+            .unwrap();
+        assert!(write_ok.success());
+
+        let (url1, created1) =
+            ensure_github_pr(&dir, &gh.display().to_string(), "starling/a840cead", "main", "Title", "Body").unwrap();
+        assert_eq!(url1, "https://github.com/org/repo/pull/99");
+        assert!(created1);
+
+        let (url2, created2) =
+            ensure_github_pr(&dir, &gh.display().to_string(), "starling/a840cead", "main", "Title", "Body").unwrap();
+        assert_eq!(url2, "https://github.com/org/repo/pull/99");
+        assert!(!created2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

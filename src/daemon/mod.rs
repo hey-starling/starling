@@ -1055,7 +1055,12 @@ impl Daemon {
             Request::Version => json!(crate::takeover::this_engine(self.updating.target())),
             Request::HistoryScope { key } => json!(self.history_scope(&key)),
             Request::Sent { from, message_id } => json!(self.sent_status(&from, message_id.as_deref())?),
-            Request::Board { key, action } => self.board_action(key, action)?,
+            Request::Board { key, action } => match action {
+                crate::proto::BoardRequestAction::PublishPr { board_id, commit_message, title, body, base, files } => {
+                    json!(self.board_publish_pr(&key, &board_id, commit_message, title, body, base, files).await?)
+                }
+                other => self.board_action(key, other)?,
+            },
             Request::Boards { include_archived } => json!(self.boards(include_archived)?),
             Request::BoardDetail { board_id } => json!(self.board_detail(&board_id)?),
             Request::BoardStart { project, workflow_id, title, goal, stages } => {
