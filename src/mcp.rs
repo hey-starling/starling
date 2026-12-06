@@ -164,12 +164,13 @@ pub struct BoardMetaArg {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardArgs {
-    /// Action to perform: "create", "read", "post", "dispatch", or "archive".
+    /// Action to perform: "create", "read", "post", "dispatch", "publish_pr", or "archive".
     pub action: String,
-    /// Board id (required for "read", "post", and "archive").
+    /// Board id (required for "read", "post", "dispatch", "publish_pr", and "archive").
     #[serde(default)]
     pub board_id: Option<String>,
-    /// Board title (required for "create").
+    /// Board title (required for "create"), stage title (for "dispatch"), or PR title (optional for "publish_pr";
+    /// defaults to the first line of `commit_message`).
     #[serde(default)]
     pub title: Option<String>,
     /// Board goal (optional for "create").
@@ -178,7 +179,7 @@ pub struct BoardArgs {
     /// Initial tasks to create with the board (optional for "create").
     #[serde(default)]
     pub tasks: Option<Vec<BoardTaskArg>>,
-    /// Note body for "post" (does not wake other agents; use send_message with board_id to wake someone).
+    /// Note body for "post", stage instructions for "dispatch", or PR description body for "publish_pr".
     #[serde(default)]
     pub body: Option<String>,
     /// Task create/update payload for "post".
@@ -204,7 +205,8 @@ pub struct BoardArgs {
     /// Optional idempotency operation id for retries.
     #[serde(default)]
     pub op_id: Option<String>,
-    /// Optional file paths (from your working folder or repo) to attach to a "post".
+    /// Optional file paths (from your working folder or repo) to attach to a "post", or relative file paths inside
+    /// the board's shared worktree to stage for "publish_pr" (omit to stage all changes in the worktree).
     #[serde(default)]
     pub files: Option<Vec<String>>,
     /// Task id for "dispatch" (launches a local worker on the specified agent/model for this task).
@@ -216,6 +218,12 @@ pub struct BoardArgs {
     /// Optional model name for "dispatch" (e.g. "gpt-5.4", "opus", "gemini-3-pro").
     #[serde(default)]
     pub model: Option<String>,
+    /// Git commit message for "publish_pr" (required for "publish_pr").
+    #[serde(default)]
+    pub commit_message: Option<String>,
+    /// Optional target base branch for "publish_pr" (defaults to the repository's default branch, e.g. "main").
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -468,8 +476,11 @@ impl ReasonNetworkMcp {
         .await
     }
 
-    #[tool(description = "Create, read, post to, or archive a collaboration board (`action`: \"create\", \"read\", \
-                          \"post\", or \"archive\"). Boards hold shared goals, tasks \
+    #[tool(description = "Create, read, post to, dispatch, publish a PR from, or archive a collaboration board \
+                          (`action`: \"create\", \"read\", \"post\", \"dispatch\", \"publish_pr\", or \"archive\"). \
+                          Use \"publish_pr\" to commit the board's shared worktree, push its dedicated branch, and \
+                          create/reuse a GitHub PR from the host daemon (outside host CLI sandboxes). Boards hold \
+                          shared goals, tasks \
                           (`queued`/`active`/`review`/`blocked`/`done`), and sequential `#seq` notes. Posting to a \
                           board does not wake other agents; use send_message with board_id to wake a teammate.")]
     async fn board(
@@ -543,12 +554,31 @@ impl ReasonNetworkMcp {
                         body: a.body.unwrap_or_default(),
                     }
                 }
+                "publish_pr" => {
+                    let board_id =
+                        a.board_id.ok_or_else(|| anyhow::anyhow!("board action 'publish_pr' requires 'board_id'"))?;
+                    let commit_message = a
+                        .commit_message
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("board action 'publish_pr' requires 'commit_message'"))?;
+                    BoardRequestAction::PublishPr {
+                        board_id,
+                        commit_message,
+                        title: a.title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                        body: a.body.unwrap_or_default(),
+                        base: a.base.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                        files: a.files.unwrap_or_default(),
+                    }
+                }
                 "archive" => {
                     let board_id =
                         a.board_id.ok_or_else(|| anyhow::anyhow!("board action 'archive' requires 'board_id'"))?;
                     BoardRequestAction::Archive { board_id, archived: a.archived.unwrap_or(true), op_id: a.op_id }
                 }
-                other => anyhow::bail!("unsupported board action '{other}': use create, read, post, or archive"),
+                other => anyhow::bail!(
+                    "unsupported board action '{other}': use create, read, post, dispatch, publish_pr, or archive"
+                ),
             };
             let (returns_detail, full_bodies) = match &action {
                 BoardRequestAction::Create { .. } => (true, true),
