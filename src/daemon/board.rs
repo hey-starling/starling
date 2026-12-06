@@ -234,6 +234,52 @@ pub(crate) fn compute_waiting_and_stall(
     (waiting, stalled, stall_since)
 }
 
+/// Detects an unresolved Codex authentication failure (e.g. `unauthorized` / stale managed-daemon token)
+/// on an active board by scanning its message timelines. Returns `None` once every task is done or a newer
+/// board event has landed after the failure.
+fn detect_board_auth_error(
+    messages: &[MessageRecord],
+    events: &[BoardEvent],
+    tasks: &[BoardTask],
+) -> Option<BoardAuthError> {
+    if !tasks.is_empty() && tasks.iter().all(|t| t.state == BoardTaskState::Done) {
+        return None;
+    }
+    let mut latest: Option<BoardAuthError> = None;
+    for r in messages {
+        let session = r
+            .delivered_session
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!r.message.to.is_empty()).then_some(r.message.to.as_str()))
+            .map(String::from);
+        for ev in &r.timeline {
+            let reason = ev
+                .evidence_args
+                .get("reason")
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ev.evidence.as_str());
+            if !crate::hosts::codex::is_auth_error(reason) {
+                continue;
+            }
+            if latest.as_ref().is_none_or(|cur| ev.at > cur.at) {
+                latest = Some(BoardAuthError {
+                    agent: "codex".into(),
+                    message: util::one_line(reason, 200),
+                    session: session.clone(),
+                    at: ev.at,
+                });
+            }
+        }
+    }
+    let err = latest?;
+    if events.iter().any(|ev| ev.created_at > err.at) {
+        return None;
+    }
+    Some(err)
+}
+
 fn attention_item_matches_board(
     item: &AttentionItem,
     board_msg_ids: &HashSet<&str>,
@@ -645,7 +691,13 @@ impl Daemon {
                 attention.items.iter().filter(|item| attention_item_matches_board(item, &msg_ids, &asks_guard)).count()
                     as u32;
             let last_at = last_activity_at(b, &messages);
+            let auth_error = if b.state == BoardState::Active {
+                detect_board_auth_error(&messages, &events, &tasks).is_some()
+            } else {
+                false
+            };
             b.stalled = stalled;
+            b.auth_error = auth_error;
             b.pending_count = pending_count;
             // UI-only grouping flag: never written to SQLite.
             b.inactive =
@@ -702,7 +754,13 @@ impl Daemon {
             .collect();
         let pending_count = pending_items.len() as u32;
         let last_at = last_activity_at(&board, &messages);
+        let auth_error = if board.state == BoardState::Active {
+            detect_board_auth_error(&messages, &all_events, &raw_tasks)
+        } else {
+            None
+        };
         board.stalled = stalled;
+        board.auth_error = auth_error.is_some();
         board.pending_count = pending_count;
         board.inactive =
             board.state == BoardState::Active && pending_count == 0 && now.saturating_sub(last_at) >= INACTIVE_MS;
@@ -752,7 +810,7 @@ impl Daemon {
             }
         }
 
-        Ok(BoardDetail { board, tasks, events, waiting, stalled, stall_since, pending_items, workflow })
+        Ok(BoardDetail { board, tasks, events, waiting, stalled, stall_since, pending_items, workflow, auth_error })
     }
 
     fn load_workflow_run(&self, g: &Inner, board_id: &str) -> Option<BoardWorkflowRun> {
@@ -1610,6 +1668,50 @@ impl Daemon {
         Ok(())
     }
 
+    /// Restarts Codex's local managed app-server daemon to reload fresh credentials and re-wakes
+    /// the workflow Lead Agent so the board resumes after an auth failure.
+    pub(super) async fn board_recover_auth(self: &Arc<Self>, board_id: &str) -> Result<BoardDetail> {
+        let given = self.cfg().new_session.codex.clone();
+        let restart = tokio::task::spawn_blocking(move || {
+            let Some(bin) = super::offline::resuming_codex(given) else {
+                return Ok(());
+            };
+            crate::hosts::codex::restart_managed_daemon(&bin)
+        })
+        .await;
+        if let Ok(Err(e)) = restart {
+            super::log(&format!("board_recover_auth daemon restart: {e:#}"));
+        }
+        let (lead_addr, title) = {
+            let g = self.lock_inner();
+            let summary = g.store.board_summary(board_id)?.ok_or_else(|| anyhow!("board '{board_id}' not found"))?;
+            let lead = self.load_workflow_run(&g, board_id).and_then(|r| r.lead_session);
+            (lead, summary.title)
+        };
+        if let Some(lead) = lead_addr {
+            let instruction = format!(
+                "主人已刷新 Codex 认证并触发恢复。请按当前工作流与黑板状态继续派发下一阶段或重试受阻阶段（`board_id: \"{board_id}\"`）。"
+            );
+            let _ = self
+                .send_idempotent(
+                    "cli:terminal".into(),
+                    &lead,
+                    &instruction,
+                    Some(format!("恢复调度：{title}")),
+                    None,
+                    true,
+                    false,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                    Some(board_id.to_string()),
+                )
+                .await;
+        }
+        self.board_detail(board_id)
+    }
+
     fn local_rename_aliases(&self, g: &Inner) -> Vec<(String, String)> {
         let mut pairs = Vec::new();
         for (old_name, key) in g.store.old_names().unwrap_or_default() {
@@ -2207,6 +2309,7 @@ mod tests {
                 inactive: false,
                 pending_count: 0,
                 stalled: false,
+                auth_error: false,
             },
             tasks: Vec::new(),
             events: vec![BoardEvent {
@@ -2226,6 +2329,7 @@ mod tests {
             stall_since: None,
             pending_items: Vec::new(),
             workflow: None,
+            auth_error: None,
         };
         let rendered = render::board_detail_for_agent(&detail, true);
         assert!(rendered.contains("author=alice/api"));
@@ -2874,6 +2978,67 @@ mod tests {
         assert!(full_text.contains("FINAL_PLAN_DETAIL_LINE"));
         assert!(full_text.contains("REVIEW_OK_DETAIL"));
         assert!(!full_text.contains("STALE_DRAFT_DETAIL_"));
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn board_auth_error_detects_codex_unauthorized_and_clears_after_progress() {
+        let (d, state_dir) = test_daemon_on_disk(Config::default());
+        let d = Arc::new(d);
+        reg(&d, "codex:lead", "lead", "/tmp", "codex");
+        let created: BoardDetail = serde_json::from_value(
+            d.board_action(
+                "codex:lead".into(),
+                BoardRequestAction::Create {
+                    title: "Auth banner test".into(),
+                    goal: String::new(),
+                    tasks: Vec::new(),
+                    op_id: None,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let bid = created.board.board_id;
+        let t0 = created.board.created_at;
+        let fail_at = t0 + 1;
+        record_board_msg(&d, "m-auth", "chunlin/terminal", "chunlin/starling-codex-lead", &bid, t0, true, None);
+        {
+            let g = d.lock_inner();
+            let why = crate::store::Why::new("turn_failed", "unauthorized")
+                .with("reason", "unauthorized: Your access token could not be refreshed. Please sign in again.");
+            g.store.status("m-auth", "turn_failed", fail_at, &why).unwrap();
+        }
+        let detail = d.board_detail_with(&bid, None, None, None, fail_at + 100).unwrap();
+        let err = detail.auth_error.as_ref().expect("unresolved Codex unauthorized must surface on detail");
+        assert_eq!(err.agent, "codex");
+        assert_eq!(err.at, fail_at);
+        assert!(err.message.contains("unauthorized"));
+        assert!(detail.board.auth_error);
+
+        let list = d.boards_at(false, fail_at + 100).unwrap();
+        let row = list.iter().find(|b| b.board_id == bid).unwrap();
+        assert!(row.auth_error);
+
+        // Once a newer board event lands after the failure, the auth banner clears automatically.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let _ = d
+            .board_action(
+                "codex:lead".into(),
+                BoardRequestAction::Post {
+                    board_id: bid.clone(),
+                    op_id: Some("op-recover".into()),
+                    body: "dispatched stage-2".into(),
+                    task: None,
+                    meta: None,
+                    files: Vec::new(),
+                },
+            )
+            .unwrap();
+        let recovered = d.board_detail(&bid).unwrap();
+        assert!(recovered.auth_error.is_none());
+        assert!(!recovered.board.auth_error);
 
         let _ = std::fs::remove_dir_all(&state_dir);
     }

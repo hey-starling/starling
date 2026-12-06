@@ -696,6 +696,63 @@ test("workflow launcher and stage confirm/advance strips render and call exact R
   assert.deepEqual(adv, { op: "board_advance", args: { board_id: "b-new", action: "bounce" } });
 });
 
+test("board auth error renders persistent detail banner, list flag, and recoverBoardAuth RPC", async () => {
+  const mod = loadBoardContext("zh");
+  const listHtml = mod.renderBoardListHtml([
+    {
+      board_id: "b-auth",
+      title: "看板任务",
+      state: "active",
+      done_tasks: 1,
+      total_tasks: 2,
+      auth_error: true,
+      updated_at: 2000,
+    },
+  ]);
+  assert.match(listHtml, /data-board-flag="auth-error"/);
+
+  const authDetail = {
+    board: { board_id: "b-auth", title: "看板任务", state: "active", done_tasks: 1, total_tasks: 2, auth_error: true },
+    tasks: [],
+    events: [],
+    stalled: true,
+    auth_error: {
+      agent: "codex",
+      message: "unauthorized: Your access token could not be refreshed.",
+      session: "chunlin/starling-codex-lead",
+      at: 2000,
+    },
+  };
+  const bannerHtml = mod.renderBoardDetailHtml(authDetail, { recoveringAuth: false });
+  assert.match(bannerHtml, /data-board-banner="auth-error"/);
+  assert.match(bannerHtml, /data-board-action="recover-auth"/);
+  assert.doesNotMatch(bannerHtml, /data-board-banner="stall"/);
+
+  const busyHtml = mod.renderBoardDetailHtml(authDetail, { recoveringAuth: true });
+  assert.match(busyHtml, /data-board-action="recover-auth" disabled/);
+
+  const archivedHtml = mod.renderBoardDetailHtml({
+    ...authDetail,
+    board: { ...authDetail.board, state: "archived" },
+  });
+  assert.doesNotMatch(archivedHtml, /data-board-banner="auth-error"/);
+
+  const calls = [];
+  const client = mod.createBoardClient({
+    async call(op, args) {
+      calls.push({ op, args });
+      if (op === "board_recover_auth") {
+        return { board: { board_id: args.board_id, title: "看板任务", state: "active", auth_error: false }, tasks: [], events: [] };
+      }
+      if (op === "boards") return [];
+      return {};
+    },
+  });
+  await client.recoverBoardAuth("b-auth");
+  const recoverCall = JSON.parse(JSON.stringify(calls.find((c) => c.op === "board_recover_auth")));
+  assert.deepEqual(recoverCall, { op: "board_recover_auth", args: { board_id: "b-auth" } });
+});
+
 test("board.js and projects.html stay compliant with strict CSP and wire #board-nav / #board-content", () => {
   assert.match(projectsHtml, /<script src="\/board\.js" defer><\/script>/);
   assert.match(projectsHtml, /id="board-nav"/);
