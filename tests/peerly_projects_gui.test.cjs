@@ -349,7 +349,7 @@ test("initial load failure and retry-load request native reconnect in Peerly win
     refreshHostAgents: async () => {},
     toast() {},
     authenticate: async () => {
-      throw Error("无法连接 Starling，请关闭窗口后重新打开。");
+      throw Error("connect failed: auth timeout");
     },
     nativeBridge: {
       async postMessage(msg) {
@@ -375,16 +375,19 @@ test("initial load failure and retry-load request native reconnect in Peerly win
     { filename: sourcePath },
   );
 
-  // First initial-load failure automatically asks Peerly to reconnect once.
+  // First initial-load failure automatically asks the native host to reconnect once.
   await vm.runInContext("initialize()", ctx);
   assert.deepEqual(posted, [{ op: "reconnect", pane: "room" }]);
-  assert.match(elements["#content"].innerHTML, /正在重新连接 Starling/);
+  assert.equal(vm.runInContext("initialLoadState.kind", ctx), "reconnecting");
+  assert.match(elements["#content"].innerHTML, /class="full-empty"/);
+  assert.doesNotMatch(elements["#content"].innerHTML, /data-action="retry-load"/);
 
   // If reconnect doesn't reload the window within timeout, fall back to the error UI with retry button.
   assert.equal(timers.length, 1);
   timers[0].fn();
+  assert.equal(vm.runInContext("initialLoadState.kind", ctx), "error");
+  assert.match(elements["#content"].innerHTML, /class="empty-error"/);
   assert.match(elements["#content"].innerHTML, /data-action="retry-load"/);
-  assert.match(elements["#content"].innerHTML, /无法连接 Starling/);
 
   // Clicking retry-load asks nativeBridge to reconnect again rather than retrying the dead port.
   await vm.runInContext("retryLoad()", ctx);
@@ -392,12 +395,16 @@ test("initial load failure and retry-load request native reconnect in Peerly win
     { op: "reconnect", pane: "room" },
     { op: "reconnect", pane: "room" },
   ]);
+  assert.equal(vm.runInContext("initialLoadState.kind", ctx), "reconnecting");
 
   // If the native bridge fails, retryLoad falls back to initialize() and renders the error.
   bridgeShouldSucceed = false;
   await vm.runInContext("retryLoad()", ctx);
   assert.equal(posted.length, 3);
-  assert.match(elements["#content"].innerHTML, /无法连接 Starling/);
+  assert.equal(vm.runInContext("initialLoadState.kind", ctx), "error");
+  assert.match(elements["#content"].innerHTML, /class="empty-error"/);
+  assert.match(elements["#content"].innerHTML, /connect failed: auth timeout/);
+  assert.match(elements["#content"].innerHTML, /data-action="retry-load"/);
 });
 
 test("dragging inside non-interactive panel areas requests native window drag while controls and selectable text stay untouched", () => {
