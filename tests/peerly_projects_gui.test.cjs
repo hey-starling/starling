@@ -693,6 +693,14 @@ test("project execution_mode segmented control uses 3 columns, moves indicator p
   );
   assert.match(
     css,
+    /\.agent-segments\[data-agent\]\s*\{[^}]*--segment-count:\s*5;/,
+  );
+  assert.match(
+    css,
+    /\.agent-segments\[data-agent="cursor"\]\s*\{[^}]*--agent-index:\s*4;/,
+  );
+  assert.match(
+    css,
     /\.agent-segments\[data-execution-mode\]\s*\{[^}]*--segment-count:\s*3;/,
   );
   assert.match(

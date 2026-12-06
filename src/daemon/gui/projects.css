@@ -1379,7 +1379,7 @@ html[data-lang="en"] .folder-list.empty::before {
   display: block;
 }
 .agent-choices {
-  width: min(100%, 320px);
+  width: min(100%, 400px);
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -1393,6 +1393,9 @@ html[data-lang="en"] .folder-list.empty::before {
   border-radius: var(--r-md);
   background: #f0f1f3;
 }
+.agent-segments[data-agent] {
+  --segment-count: 5;
+}
 .agent-segments[data-agent="codex"] {
   --agent-index: 1;
 }
@@ -1401,6 +1404,9 @@ html[data-lang="en"] .folder-list.empty::before {
 }
 .agent-segments[data-agent="agy"] {
   --agent-index: 3;
+}
+.agent-segments[data-agent="cursor"] {
+  --agent-index: 4;
 }
 .agent-segments[data-execution-mode] {
   --segment-count: 3;

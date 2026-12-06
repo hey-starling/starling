@@ -176,7 +176,7 @@ static HOSTS: &[&'static dyn Host] = &[
     &crate::hosts::codex::CodexHost,
     &crate::hosts::claude::ClaudeHost,
     &crate::hosts::agy::AgyHost,
-    &crate::hosts::simple::CURSOR,
+    &crate::hosts::cursor::CursorHost,
     &crate::hosts::simple::GROK,
     &crate::hosts::simple::GEMINI,
     &crate::hosts::simple::OPENCODE,
