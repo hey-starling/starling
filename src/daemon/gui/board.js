@@ -774,22 +774,33 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
   const board = detail?.board || detail || {};
   const boardId = board.board_id || "";
   const pending = detail?.pending_decision;
-  if (pending && Array.isArray(pending.options) && pending.options.length > 0) {
-    const seq = Number(pending.seq || 0);
-    return {
-      key: `${boardId}:${seq}`,
-      decisionSeq: seq > 0 ? seq : null,
-      refSeq: pending.ref_seq ? Number(pending.ref_seq) : null,
-      taskId: pending.task_id || "",
-      question: String(pending.question || "").trim(),
-      options: pending.options.map((opt, idx) => ({
-        id: String(opt?.id || `opt-${idx + 1}`),
-        label: String(opt?.label || "").trim(),
-        description: String(opt?.description || "").trim(),
-        recommended: Boolean(opt?.recommended),
-      })),
-      isFallback: false,
-    };
+  if (pending) {
+    const rawItems = Array.isArray(pending.items) && pending.items.length > 0
+      ? pending.items
+      : Array.isArray(pending.options) && pending.options.length > 0
+        ? [{ id: "q-1", title: String(pending.question || "").trim(), context: "", options: pending.options }]
+        : [];
+    if (rawItems.length > 0) {
+      const seq = Number(pending.seq || 0);
+      return {
+        mode: "deck",
+        key: `${boardId}:${seq}`,
+        decisionSeq: seq > 0 ? seq : null,
+        refSeq: pending.ref_seq ? Number(pending.ref_seq) : null,
+        taskId: pending.task_id || "",
+        items: rawItems.map((it, idx) => ({
+          id: String(it?.id || `q-${idx + 1}`),
+          title: String(it?.title || "").trim(),
+          context: String(it?.context || "").trim(),
+          options: (Array.isArray(it?.options) ? it.options : []).map((opt, oi) => ({
+            id: String(opt?.id || `opt-${oi + 1}`),
+            label: String(opt?.label || "").trim(),
+            description: String(opt?.description || "").trim(),
+            recommended: Boolean(opt?.recommended),
+          })),
+        })),
+      };
+    }
   }
   const workflow = detail?.workflow;
   const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
@@ -806,56 +817,113 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
         ev.control?.task_id === blockedTask.task_id &&
         String(ev.control?.state || "").toLowerCase() === "blocked",
     );
+  const rawBody = String(latestBlockedEv?.body || blockedTask.note || "").trim();
+  const excerpt = rawBody.split(/\r?\n---\r?\n/)[0].trim();
   return {
-    key: `${boardId}:fallback:${blockedTask.task_id}:${latestBlockedEv?.seq || 0}`,
+    mode: "needs_breakdown",
+    key: `${boardId}:breakdown:${blockedTask.task_id}:${latestBlockedEv?.seq || 0}`,
     decisionSeq: null,
     refSeq: latestBlockedEv?.seq ? Number(latestBlockedEv.seq) : null,
     taskId: blockedTask.task_id,
-    question: boardT(
-      `阶段「${blockedTask.title || blockedTask.task_id}」当前受阻，请选择推进方式或输入自定义指示：`,
-      `Stage "${blockedTask.title || blockedTask.task_id}" is blocked. Choose how to proceed or enter custom instructions:`,
-    ),
-    options: [
-      {
-        id: "fallback-bounce",
-        label: boardT("按评审意见打回修改", "Bounce back to address blockers"),
-        description: boardT(
-          "将阻塞项发回上一阶段原会话修正，完成后重新复审。",
-          "Send the blocking items back to the previous stage session and re-review.",
-        ),
-        recommended: true,
-      },
-      {
-        id: "fallback-continue",
-        label: boardT("放行并进入下一阶段", "Proceed to next stage"),
-        description: boardT(
-          "接受当前版本，将剩余建议记为后续待办并继续推进。",
-          "Accept the current version, defer remaining notes, and continue.",
-        ),
-        recommended: false,
-      },
-    ],
-    isFallback: true,
+    stageTitle: blockedTask.title || blockedTask.task_id,
+    excerpt,
   };
+}
+
+function defaultDecisionAnswer(item) {
+  const rec = item.options.find((o) => o.recommended);
+  return rec
+    ? { mode: "option", optionId: rec.id, customInput: "" }
+    : { mode: "option", optionId: "", customInput: "" };
+}
+
+function isDecisionItemAnswered(item, answer) {
+  const ans = answer || defaultDecisionAnswer(item);
+  if (ans.mode === "custom") return Boolean(String(ans.customInput || "").trim());
+  return Boolean(ans.optionId);
 }
 
 function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
   if (!decisionView) return "";
-  const recommendedOpt = decisionView.options.find((o) => o.recommended);
-  const selectedId =
-    draft && draft.touched
-      ? draft.selectedOptionId || ""
-      : recommendedOpt
-        ? recommendedOpt.id
-        : "";
-  const customInput = draft ? String(draft.customInput || "") : "";
   const busy = Boolean(draft?.busy);
-  const canSubmit = !busy && (Boolean(selectedId) || Boolean(customInput.trim()));
-  const selectedOpt = decisionView.options.find((o) => o.id === selectedId) || null;
+  const refSeqHtml = decisionView.refSeq
+    ? `<button type="button" class="board-seq-anchor board-decision-ref" data-board-seq="${decisionView.refSeq}">#${decisionView.refSeq}</button>`
+    : "";
 
-  const optionsHtml = decisionView.options
+  if (decisionView.mode === "needs_breakdown") {
+    return `
+      <section
+        class="board-decision-panel"
+        data-board-decision="1"
+        data-decision-mode="needs_breakdown"
+        data-decision-key="${esc(decisionView.key)}"
+        aria-label="${esc(boardT("待你决策", "Decision required"))}"
+      >
+        <div class="board-decision-head">
+          <span class="board-decision-badge">${esc(boardT("待你决策", "Needs your decision"))}</span>
+          ${refSeqHtml}
+        </div>
+        <h3 class="board-decision-item-title">${esc(
+          boardT(
+            `阶段「${decisionView.stageTitle}」存在阻塞项，尚未拆解为逐题决策卡片`,
+            `Stage "${decisionView.stageTitle}" is blocked and awaiting issue breakdown`,
+          ),
+        )}</h3>
+        ${decisionView.excerpt ? `<div class="board-decision-excerpt">${renderBoardMarkdown(decisionView.excerpt, esc)}</div>` : ""}
+        <div class="board-decision-footer">
+          <span class="board-decision-hint">${esc(
+            boardT("由调度者将评审阻塞项拆成逐题卡片（每题含推荐方案与自定义输入）", "Ask the Lead Agent to break blockers into per-issue decision cards"),
+          )}</span>
+          <button
+            type="button"
+            class="primary board-decision-submit"
+            data-board-action="decision-breakdown"
+            data-decision-key="${esc(decisionView.key)}"
+            ${busy ? "disabled" : ""}
+          >${esc(busy ? boardT("正在拆解问题卡片…", "Breaking down…") : boardT("让调度者拆解问题卡片", "Break down into issue cards"))}</button>
+        </div>
+      </section>
+    `;
+  }
+
+  const items = decisionView.items || [];
+  if (!items.length) return "";
+  const total = items.length;
+  const stepIndex = Math.max(0, Math.min(Number(draft?.stepIndex || 0), total - 1));
+  const curItem = items[stepIndex];
+  const answersMap = draft?.answers || {};
+  const curAns = answersMap[curItem.id] || defaultDecisionAnswer(curItem);
+  const answeredCount = items.filter((it) => isDecisionItemAnswered(it, answersMap[it.id])).length;
+  const allAnswered = answeredCount === total;
+  const isCustomSelected = curAns.mode === "custom";
+  const customText = String(curAns.customInput || "");
+
+  const stepperHtml =
+    total > 1
+      ? `
+        <div class="board-decision-stepper" role="tablist" aria-label="${esc(boardT("问题步骤", "Decision steps"))}">
+          ${items
+            .map((it, idx) => {
+              const isCur = idx === stepIndex;
+              const isDone = isDecisionItemAnswered(it, answersMap[it.id]);
+              const cls = [
+                "board-decision-step-dot",
+                isCur ? "is-current" : "",
+                isDone ? "is-answered" : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+              return `<button type="button" class="${cls}" role="tab" aria-selected="${isCur ? "true" : "false"}" data-board-action="decision-step" data-decision-key="${esc(decisionView.key)}" data-step-index="${idx}" title="${esc(it.title)}">${idx + 1}</button>`;
+            })
+            .join("")}
+          <span class="board-decision-step-count">${stepIndex + 1} / ${total}</span>
+        </div>
+      `
+      : "";
+
+  const optionsHtml = curItem.options
     .map((opt, idx) => {
-      const isSelected = opt.id === selectedId;
+      const isSelected = !isCustomSelected && curAns.optionId === opt.id;
       const cls = [
         "board-decision-card",
         isSelected ? "is-selected" : "",
@@ -869,6 +937,7 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
           class="${cls}"
           data-board-action="decision-select"
           data-decision-key="${esc(decisionView.key)}"
+          data-item-id="${esc(curItem.id)}"
           data-option-id="${esc(opt.id)}"
           aria-pressed="${isSelected ? "true" : "false"}"
           ${busy ? "disabled" : ""}
@@ -885,70 +954,94 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
     })
     .join("");
 
-  const customPlaceholder = selectedOpt
-    ? boardT(
-        "可选：补充额外要求（如：只修第 1、2 项，第 3 项先不做），留空则直接按选中方案执行",
-        "Optional: add extra guidance, or leave blank to proceed with the selected option",
-      )
-    : boardT(
-        "输入自定义指示，例如：只修第 1、2 项，第 3 项放下一期…",
-        "Enter custom instructions, e.g. fix items 1-2 only and defer item 3…",
-      );
+  const customCardHtml = `
+    <div class="board-decision-card board-decision-custom-card${isCustomSelected ? " is-selected" : ""}">
+      <button
+        type="button"
+        class="board-decision-custom-trigger"
+        data-board-action="decision-select-custom"
+        data-decision-key="${esc(decisionView.key)}"
+        data-item-id="${esc(curItem.id)}"
+        aria-expanded="${isCustomSelected ? "true" : "false"}"
+        aria-pressed="${isCustomSelected ? "true" : "false"}"
+        ${busy ? "disabled" : ""}
+      >
+        <span class="board-decision-card-head">
+          <span class="board-decision-card-num">✎</span>
+          <span class="board-decision-card-title">${esc(boardT("自定义方案", "Custom answer"))}</span>
+          <span class="board-decision-radio" aria-hidden="true"></span>
+        </span>
+      </button>
+      ${
+        isCustomSelected
+          ? `<div class="board-decision-custom-body">
+              <textarea
+                class="board-decision-textarea"
+                rows="2"
+                data-decision-input="custom"
+                data-decision-key="${esc(decisionView.key)}"
+                data-item-id="${esc(curItem.id)}"
+                placeholder="${esc(boardT("输入你对这个问题的处理方式…", "Enter how you want to handle this issue…"))}"
+                ${busy ? "disabled" : ""}
+              >${esc(customText)}</textarea>
+            </div>`
+          : ""
+      }
+    </div>
+  `;
 
-  const refSeqHtml = decisionView.refSeq
-    ? `<button type="button" class="board-seq-anchor board-decision-ref" data-board-seq="${decisionView.refSeq}">#${decisionView.refSeq}</button>`
-    : "";
+  const isFirst = stepIndex === 0;
+  const isLast = stepIndex === total - 1;
+  const prevBtnHtml =
+    total > 1
+      ? `<button type="button" class="secondary board-decision-nav-btn" data-board-action="decision-prev" data-decision-key="${esc(decisionView.key)}"${isFirst || busy ? " disabled" : ""}>${esc(boardT("上一题", "Previous"))}</button>`
+      : "";
+  const primaryBtnHtml = !isLast
+    ? `<button type="button" class="primary board-decision-submit" data-board-action="decision-next" data-decision-key="${esc(decisionView.key)}"${busy ? " disabled" : ""}>${esc(boardT("下一题", "Next"))}</button>`
+    : `<button type="button" class="primary board-decision-submit" data-board-action="decision-submit" data-decision-key="${esc(decisionView.key)}"${!allAnswered || busy ? " disabled" : ""}>${esc(
+        busy
+          ? boardT("正在提交并唤醒调度者…", "Submitting…")
+          : total > 1
+            ? boardT(`提交全部决定 (${answeredCount}/${total})`, `Submit all (${answeredCount}/${total})`)
+            : boardT("确认并继续", "Confirm & continue"),
+      )}</button>`;
 
-  const hintText = selectedOpt
-    ? boardT(`已选方案：${selectedOpt.label}`, `Selected: ${selectedOpt.label}`)
-    : customInput.trim()
-      ? boardT("将按你的自定义指示推进", "Will proceed with your custom instructions")
-      : boardT("请选择一个方案，或输入自定义指示", "Select an option or enter custom instructions");
-
-  const submitLabel = busy
-    ? boardT("正在提交并唤醒调度者…", "Submitting…")
-    : selectedOpt
-      ? boardT("确认并继续", "Confirm & continue")
-      : boardT("发送自定义指示", "Send instructions");
+  const hintText = allAnswered
+    ? total > 1
+      ? boardT(`已全部决定（${answeredCount}/${total}）`, `All ${total} answered`)
+      : boardT("确认后将自动唤醒调度者执行", "Wakes the Lead Agent upon confirmation")
+    : boardT(`还有 ${total - answeredCount} 题未选择`, `${total - answeredCount} remaining`);
 
   return `
     <section
       class="board-decision-panel"
       data-board-decision="1"
+      data-decision-mode="deck"
       data-decision-key="${esc(decisionView.key)}"
+      data-decision-step="${stepIndex}"
       aria-label="${esc(boardT("待你决策", "Decision required"))}"
     >
       <div class="board-decision-head">
-        <span class="board-decision-badge">${esc(boardT("待你决策", "Needs your decision"))}</span>
-        ${refSeqHtml}
+        <div class="board-decision-head-left">
+          <span class="board-decision-badge">${esc(boardT("待你决策", "Needs your decision"))}</span>
+          ${refSeqHtml}
+        </div>
+        ${stepperHtml}
       </div>
-      ${decisionView.question ? `<p class="board-decision-question">${renderSeqBody(decisionView.question, esc)}</p>` : ""}
-      <div class="board-decision-options">${optionsHtml}</div>
-      <div class="board-decision-custom">
-        <label class="board-decision-custom-label" for="board-decision-custom-input">${esc(
-          selectedOpt
-            ? boardT("补充说明 / 自定义调整（可选）", "Additional notes / adjustments (optional)")
-            : boardT("自定义方案", "Custom instructions"),
-        )}</label>
-        <textarea
-          id="board-decision-custom-input"
-          class="board-decision-textarea"
-          rows="2"
-          data-decision-input="custom"
-          data-decision-key="${esc(decisionView.key)}"
-          placeholder="${esc(customPlaceholder)}"
-          ${busy ? "disabled" : ""}
-        >${esc(customInput)}</textarea>
+      <div class="board-decision-item-head">
+        <h3 class="board-decision-item-title">${esc(total > 1 ? `${stepIndex + 1}. ${curItem.title}` : curItem.title)}</h3>
+        ${curItem.context ? `<p class="board-decision-item-context">${renderSeqBody(curItem.context, esc)}</p>` : ""}
+      </div>
+      <div class="board-decision-options">
+        ${optionsHtml}
+        ${customCardHtml}
       </div>
       <div class="board-decision-footer">
-        <span class="board-decision-hint" data-decision-hint="1">${esc(hintText)}</span>
-        <button
-          type="button"
-          class="primary board-decision-submit"
-          data-board-action="decision-submit"
-          data-decision-key="${esc(decisionView.key)}"
-          ${canSubmit ? "" : "disabled"}
-        >${esc(submitLabel)}</button>
+        <div class="board-decision-footer-left">
+          ${prevBtnHtml}
+          <span class="board-decision-hint" data-decision-hint="1">${esc(hintText)}</span>
+        </div>
+        ${primaryBtnHtml}
       </div>
     </section>
   `;
@@ -1160,14 +1253,21 @@ function renderBoardDetailHtml(
           }
           const filesHtml = fileLabels.length ? `<div class="board-event-files">${fileLabels.join("")}</div>` : "";
           const decisionOptionsHtml =
-            ev.kind === "decision" && Array.isArray(ev.control?.options) && ev.control.options.length
-              ? `<ol class="board-event-decision-opts">${ev.control.options
+            ev.kind === "decision" && Array.isArray(ev.control?.items) && ev.control.items.length
+              ? `<ol class="board-event-decision-opts">${ev.control.items
                   .map(
-                    (o) =>
-                      `<li><strong>${esc(o.label || "")}</strong>${o.recommended ? ` <span class="board-decision-rec-badge">${esc(boardT("推荐", "Recommended"))}</span>` : ""}${o.description ? `<span class="board-event-decision-opt-desc"> — ${esc(o.description)}</span>` : ""}</li>`,
+                    (it) =>
+                      `<li><strong>${esc(it.title || "")}</strong>${it.context ? `<span class="board-event-decision-opt-desc"> — ${esc(it.context)}</span>` : ""}</li>`,
                   )
                   .join("")}</ol>`
-              : "";
+              : ev.kind === "decision" && Array.isArray(ev.control?.options) && ev.control.options.length
+                ? `<ol class="board-event-decision-opts">${ev.control.options
+                    .map(
+                      (o) =>
+                        `<li><strong>${esc(o.label || "")}</strong>${o.recommended ? ` <span class="board-decision-rec-badge">${esc(boardT("推荐", "Recommended"))}</span>` : ""}${o.description ? `<span class="board-event-decision-opt-desc"> — ${esc(o.description)}</span>` : ""}</li>`,
+                    )
+                    .join("")}</ol>`
+                : "";
           const avatarChar = boardAuthorInitial(ev.author_addr);
           const authorLabel = formatBoardAuthor(ev.author_addr, rawTasks);
           const kindLabel = formatEventStageOrKindLabel(ev, rawTasks);
@@ -1432,6 +1532,7 @@ function createBoardClient({ call, onUpdate }) {
   async function decideBoard({
     boardId,
     decisionSeq = null,
+    answers = [],
     optionId = null,
     optionLabel = null,
     customInput = "",
@@ -1440,6 +1541,7 @@ function createBoardClient({ call, onUpdate }) {
     const payload = {
       board_id: boardId,
       decision_seq: decisionSeq ?? null,
+      answers: Array.isArray(answers) ? answers : [],
       option_id: optionId || null,
       option_label: optionLabel || null,
       custom_input: String(customInput || ""),
@@ -1535,11 +1637,15 @@ function mountBoard({
     if (!decisionView) return null;
     let draft = decisionDrafts.get(decisionView.key);
     if (!draft) {
-      const rec = decisionView.options.find((o) => o.recommended);
+      const answers = {};
+      if (decisionView.mode === "deck" && Array.isArray(decisionView.items)) {
+        for (const item of decisionView.items) {
+          answers[item.id] = defaultDecisionAnswer(item);
+        }
+      }
       draft = {
-        selectedOptionId: rec ? rec.id : "",
-        customInput: "",
-        touched: false,
+        stepIndex: 0,
+        answers,
         busy: false,
       };
       decisionDrafts.set(decisionView.key, draft);
@@ -1551,12 +1657,35 @@ function mountBoard({
     const view = current || client.view();
     const boardId = view?.selectedId;
     const decisionView = currentDecisionView(view);
-    if (!boardId || !decisionView || (decisionKey && decisionView.key !== decisionKey)) return;
+    if (!boardId || !decisionView || decisionView.mode !== "deck" || (decisionKey && decisionView.key !== decisionKey)) {
+      return;
+    }
     const draft = ensureDecisionDraft(decisionView);
     if (!draft || draft.busy) return;
-    const selectedOpt = decisionView.options.find((o) => o.id === draft.selectedOptionId) || null;
-    const customInput = String(draft.customInput || "").trim();
-    if (!selectedOpt && !customInput) return;
+    const answers = [];
+    for (const item of decisionView.items) {
+      const ans = draft.answers[item.id] || defaultDecisionAnswer(item);
+      if (!isDecisionItemAnswered(item, ans)) return;
+      if (ans.mode === "custom") {
+        answers.push({
+          item_id: item.id,
+          item_title: item.title,
+          option_id: null,
+          option_label: null,
+          custom_input: String(ans.customInput || "").trim(),
+        });
+      } else {
+        const opt = item.options.find((o) => o.id === ans.optionId);
+        answers.push({
+          item_id: item.id,
+          item_title: item.title,
+          option_id: opt ? opt.id : ans.optionId,
+          option_label: opt ? opt.label : null,
+          custom_input: "",
+        });
+      }
+    }
+    if (!answers.length) return;
 
     draft.busy = true;
     renderPane(view);
@@ -1564,12 +1693,10 @@ function mountBoard({
       await client.decideBoard({
         boardId,
         decisionSeq: decisionView.decisionSeq,
-        optionId: selectedOpt ? selectedOpt.id : null,
-        optionLabel: selectedOpt ? selectedOpt.label : null,
-        customInput,
+        answers,
       });
       decisionDrafts.delete(decisionView.key);
-      toast?.(boardT("已提交决策，正在唤醒调度者继续推进", "Decision submitted; waking Lead Agent"));
+      toast?.(boardT("已提交全部决定，正在唤醒调度者继续推进", "Decisions submitted; waking Lead Agent"));
     } catch (err) {
       draft.busy = false;
       renderPane(current || client.view());
@@ -1734,18 +1861,34 @@ function mountBoard({
     if (event.target.dataset?.decisionInput === "custom") {
       const decisionView = currentDecisionView();
       const key = event.target.dataset.decisionKey || decisionView?.key;
-      if (!decisionView || decisionView.key !== key) return;
+      const itemId = event.target.dataset.itemId || "";
+      if (!decisionView || decisionView.mode !== "deck" || decisionView.key !== key || !itemId) return;
       const draft = ensureDecisionDraft(decisionView);
-      draft.customInput = event.target.value;
+      draft.answers[itemId] = {
+        mode: "custom",
+        optionId: "",
+        customInput: event.target.value,
+      };
+      const items = decisionView.items || [];
+      const answeredCount = items.filter((it) => isDecisionItemAnswered(it, draft.answers[it.id])).length;
+      const allAnswered = answeredCount === items.length;
       const submitBtn = pane.querySelector(`[data-board-action="decision-submit"][data-decision-key="${key}"]`);
       if (submitBtn) {
-        submitBtn.disabled = draft.busy || (!draft.selectedOptionId && !draft.customInput.trim());
+        submitBtn.disabled = draft.busy || !allAnswered;
+        if (items.length > 1 && !draft.busy) {
+          submitBtn.textContent = boardT(
+            `提交全部决定 (${answeredCount}/${items.length})`,
+            `Submit all (${answeredCount}/${items.length})`,
+          );
+        }
       }
       const hintEl = pane.querySelector("[data-decision-hint]");
-      if (hintEl && !draft.selectedOptionId) {
-        hintEl.textContent = draft.customInput.trim()
-          ? boardT("将按你的自定义指示推进", "Will proceed with your custom instructions")
-          : boardT("请选择一个方案，或输入自定义指示", "Select an option or enter custom instructions");
+      if (hintEl) {
+        hintEl.textContent = allAnswered
+          ? items.length > 1
+            ? boardT(`已全部决定（${answeredCount}/${items.length}）`, `All ${items.length} answered`)
+            : boardT("确认后将自动唤醒调度者执行", "Wakes the Lead Agent upon confirmation")
+          : boardT(`还有 ${items.length - answeredCount} 题未选择`, `${items.length - answeredCount} remaining`);
       }
       return;
     }
@@ -1911,13 +2054,73 @@ function mountBoard({
       } else if (action === "decision-select") {
         const decisionView = currentDecisionView();
         const key = actionBtn.dataset.decisionKey || decisionView?.key;
+        const itemId = actionBtn.dataset.itemId || "";
         const optionId = actionBtn.dataset.optionId || "";
-        if (decisionView && decisionView.key === key && optionId) {
+        if (decisionView && decisionView.mode === "deck" && decisionView.key === key && itemId && optionId) {
           const draft = ensureDecisionDraft(decisionView);
           if (!draft.busy) {
-            draft.touched = true;
-            draft.selectedOptionId = draft.selectedOptionId === optionId ? "" : optionId;
+            const prev = draft.answers[itemId] || {};
+            draft.answers[itemId] = {
+              mode: "option",
+              optionId,
+              customInput: prev.customInput || "",
+            };
             renderPane(current || client.view());
+          }
+        }
+      } else if (action === "decision-select-custom") {
+        const decisionView = currentDecisionView();
+        const key = actionBtn.dataset.decisionKey || decisionView?.key;
+        const itemId = actionBtn.dataset.itemId || "";
+        if (decisionView && decisionView.mode === "deck" && decisionView.key === key && itemId) {
+          const draft = ensureDecisionDraft(decisionView);
+          if (!draft.busy) {
+            const prev = draft.answers[itemId] || {};
+            draft.answers[itemId] = {
+              mode: "custom",
+              optionId: "",
+              customInput: prev.customInput || "",
+            };
+            renderPane(current || client.view());
+            pane.querySelector(`[data-decision-input="custom"][data-item-id="${itemId}"]`)?.focus?.();
+          }
+        }
+      } else if (action === "decision-prev" || action === "decision-next" || action === "decision-step") {
+        const decisionView = currentDecisionView();
+        const key = actionBtn.dataset.decisionKey || decisionView?.key;
+        if (decisionView && decisionView.mode === "deck" && decisionView.key === key) {
+          const draft = ensureDecisionDraft(decisionView);
+          if (!draft.busy) {
+            const maxIdx = Math.max(0, decisionView.items.length - 1);
+            if (action === "decision-prev") {
+              draft.stepIndex = Math.max(0, Number(draft.stepIndex || 0) - 1);
+            } else if (action === "decision-next") {
+              draft.stepIndex = Math.min(maxIdx, Number(draft.stepIndex || 0) + 1);
+            } else {
+              const target = Number(actionBtn.dataset.stepIndex);
+              if (Number.isFinite(target)) draft.stepIndex = Math.max(0, Math.min(target, maxIdx));
+            }
+            renderPane(current || client.view());
+          }
+        }
+      } else if (action === "decision-breakdown") {
+        const view = current || client.view();
+        const boardId = view?.selectedId;
+        const decisionView = currentDecisionView(view);
+        if (boardId && decisionView && decisionView.mode === "needs_breakdown") {
+          const draft = ensureDecisionDraft(decisionView);
+          if (!draft.busy) {
+            draft.busy = true;
+            renderPane(view);
+            try {
+              await client.advanceBoard(boardId, "breakdown");
+              toast?.(boardT("已唤醒调度者拆解问题卡片，请稍候…", "Waking Lead Agent to break down issue cards…"));
+            } catch (err) {
+              toast?.(err?.message || String(err), true);
+            } finally {
+              draft.busy = false;
+              renderPane(current || client.view());
+            }
           }
         }
       } else if (action === "decision-submit") {

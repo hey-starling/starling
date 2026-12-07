@@ -877,7 +877,7 @@ test("board auth error renders persistent detail banner, list flag, and recoverB
   assert.deepEqual(recoverCall, { op: "board_recover_auth", args: { board_id: "b-auth" } });
 });
 
-test("board decision card renders recommended options, fallback blocked options, and submits board_decide", async () => {
+test("board decision card renders step-by-step per-issue cards, collapsed custom option, breakdown prompt, and submits board_decide", async () => {
   const mod = loadBoardContext();
   const detailWithDecision = {
     board: {
@@ -903,14 +903,29 @@ test("board decision card renders recommended options, fallback blocked options,
         seq: 10,
         author_addr: "chunlin/lead",
         kind: "decision",
-        body: "Choose how to handle the 3 blockers",
+        body: "2 review issues",
         control: {
-          question: "Choose how to handle the 3 blockers",
           ref_seq: 9,
           task_id: "stage-2",
-          options: [
-            { id: "opt-1", label: "Fix all 3 items", description: "Bounce to stage-1", recommended: true },
-            { id: "opt-2", label: "Defer to follow-up", description: "Proceed to stage-3", recommended: false },
+          items: [
+            {
+              id: "q-1",
+              title: "Old boards match original template only",
+              context: "Delete global bare ID fallback?",
+              options: [
+                { id: "opt-1", label: "Drop bare ID fallback", description: "Use saved stages", recommended: true },
+                { id: "opt-2", label: "Keep bare ID fallback", description: "Compat mode", recommended: false },
+              ],
+            },
+            {
+              id: "q-2",
+              title: "Keep canvas draft on tab switch",
+              context: "Preserve canvas state across tabs?",
+              options: [
+                { id: "opt-1", label: "Keep mounted", description: "Reuse draft", recommended: true },
+                { id: "opt-2", label: "Prompt on leave", description: "Ask before leaving", recommended: false },
+              ],
+            },
           ],
         },
         created_at: 3000,
@@ -920,12 +935,27 @@ test("board decision card renders recommended options, fallback blocked options,
       seq: 10,
       author_addr: "chunlin/lead",
       created_at: 3000,
-      question: "Choose how to handle the 3 blockers",
       ref_seq: 9,
       task_id: "stage-2",
-      options: [
-        { id: "opt-1", label: "Fix all 3 items", description: "Bounce to stage-1", recommended: true },
-        { id: "opt-2", label: "Defer to follow-up", description: "Proceed to stage-3", recommended: false },
+      items: [
+        {
+          id: "q-1",
+          title: "Old boards match original template only",
+          context: "Delete global bare ID fallback?",
+          options: [
+            { id: "opt-1", label: "Drop bare ID fallback", description: "Use saved stages", recommended: true },
+            { id: "opt-2", label: "Keep bare ID fallback", description: "Compat mode", recommended: false },
+          ],
+        },
+        {
+          id: "q-2",
+          title: "Keep canvas draft on tab switch",
+          context: "Preserve canvas state across tabs?",
+          options: [
+            { id: "opt-1", label: "Keep mounted", description: "Reuse draft", recommended: true },
+            { id: "opt-2", label: "Prompt on leave", description: "Ask before leaving", recommended: false },
+          ],
+        },
       ],
     },
   };
@@ -933,15 +963,40 @@ test("board decision card renders recommended options, fallback blocked options,
   const listHtml = mod.renderBoardListHtml([detailWithDecision.board]);
   assert.match(listHtml, /board-row-flag is-decision/);
 
-  const detailHtml = mod.renderBoardDetailHtml(detailWithDecision);
-  assert.match(detailHtml, /data-board-decision="1"/);
-  assert.match(detailHtml, /data-option-id="opt-1"[^>]*aria-pressed="true"/);
-  assert.match(detailHtml, /data-option-id="opt-2"[^>]*aria-pressed="false"/);
-  assert.match(detailHtml, /data-decision-input="custom"/);
-  assert.match(detailHtml, /data-board-seq="9"/);
+  // Step 1 renders stepper, recommended option pre-selected, custom input collapsed by default, and Next button
+  const step1Html = mod.renderBoardDetailHtml(detailWithDecision);
+  assert.match(step1Html, /data-board-decision="1"/);
+  assert.match(step1Html, /data-decision-step="0"/);
+  assert.match(step1Html, /aria-selected="true"[^>]*data-step-index="0"/);
+  assert.match(step1Html, /aria-selected="false"[^>]*data-step-index="1"/);
+  assert.match(step1Html, /data-option-id="opt-1"[^>]*aria-pressed="true"/);
+  assert.match(step1Html, /data-board-action="decision-select-custom"[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(step1Html, /data-decision-input="custom"/);
+  assert.match(step1Html, /data-board-action="decision-next"/);
+  assert.match(step1Html, /data-board-seq="9"/);
 
-  // Fallback decision card appears when a workflow task is blocked without an explicit pending_decision
-  const fallbackHtml = mod.renderBoardDetailHtml({
+  // Step 2 with custom mode selected expands textarea and shows Submit button
+  const drafts = new Map([
+    [
+      "b-dec:10",
+      {
+        stepIndex: 1,
+        busy: false,
+        answers: {
+          "q-1": { mode: "option", optionId: "opt-1", customInput: "" },
+          "q-2": { mode: "custom", optionId: "", customInput: "Keep draft in memory" },
+        },
+      },
+    ],
+  ]);
+  const step2Html = mod.renderBoardDetailHtml(detailWithDecision, { decisionDrafts: drafts });
+  assert.match(step2Html, /data-decision-step="1"/);
+  assert.match(step2Html, /data-board-action="decision-select-custom"[^>]*aria-expanded="true"/);
+  assert.match(step2Html, /data-decision-input="custom"/);
+  assert.match(step2Html, /data-board-action="decision-submit"/);
+
+  // Blocked workflow without structured pending_decision shows breakdown action instead of generic bounce/continue
+  const breakdownHtml = mod.renderBoardDetailHtml({
     board: { board_id: "b-fb", title: "Blocked flow", state: "active" },
     workflow: { project: "starling", workflow_name: "default", stages: [] },
     tasks: [{ task_id: "stage-2", title: "Review", state: "blocked", assignee: "chunlin/codex" }],
@@ -950,17 +1005,17 @@ test("board decision card renders recommended options, fallback blocked options,
         seq: 7,
         author_addr: "chunlin/codex",
         kind: "task_upsert",
-        body: "Still blocked",
+        body: "1. Issue A\n2. Issue B",
         control: { task_id: "stage-2", state: "blocked" },
         created_at: 2000,
       },
     ],
   });
-  assert.match(fallbackHtml, /data-board-decision="1"/);
-  assert.match(fallbackHtml, /data-option-id="fallback-bounce"/);
-  assert.match(fallbackHtml, /data-option-id="fallback-continue"/);
+  assert.match(breakdownHtml, /data-decision-mode="needs_breakdown"/);
+  assert.match(breakdownHtml, /data-board-action="decision-breakdown"/);
+  assert.doesNotMatch(breakdownHtml, /fallback-bounce/);
 
-  // Client decideBoard sends board_decide RPC with selected option and custom note
+  // Client decideBoard sends structured per-item answers
   const calls = [];
   const client = mod.createBoardClient({
     async call(op, args) {
@@ -975,9 +1030,10 @@ test("board decision card renders recommended options, fallback blocked options,
   await client.decideBoard({
     boardId: "b-dec",
     decisionSeq: 10,
-    optionId: "opt-1",
-    optionLabel: "Fix all 3 items",
-    customInput: "Skip item 3 for now",
+    answers: [
+      { item_id: "q-1", item_title: "Old boards", option_id: "opt-1", option_label: "Drop bare ID fallback", custom_input: "" },
+      { item_id: "q-2", item_title: "Keep canvas draft", option_id: null, option_label: null, custom_input: "Keep in memory" },
+    ],
   });
   const req = JSON.parse(JSON.stringify(calls.find((c) => c.op === "board_decide")));
   assert.deepEqual(req, {
@@ -985,9 +1041,13 @@ test("board decision card renders recommended options, fallback blocked options,
     args: {
       board_id: "b-dec",
       decision_seq: 10,
-      option_id: "opt-1",
-      option_label: "Fix all 3 items",
-      custom_input: "Skip item 3 for now",
+      answers: [
+        { item_id: "q-1", item_title: "Old boards", option_id: "opt-1", option_label: "Drop bare ID fallback", custom_input: "" },
+        { item_id: "q-2", item_title: "Keep canvas draft", option_id: null, option_label: null, custom_input: "Keep in memory" },
+      ],
+      option_id: null,
+      option_label: null,
+      custom_input: "",
     },
   });
 });

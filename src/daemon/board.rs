@@ -361,8 +361,8 @@ fn build_board_lead_prompt(
         2. 始终以原始需求（上方的任务标题与目标）作为唯一验收基准，不要把评审轮次里新增的需求外要求累积成下一阶段的验收条件。\n\
         3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要。\n\
         4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）**：严禁调用 `ask_user`，严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\
-        5. 评审阶段返回 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的才调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话修改；如果评审要求超出原始需求（如新增状态/交互流程、或顺手修原版老问题），或同一评审阶段累计 `blocked` 超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次，不要自动打回，也**不要**调用 `ask_user`，而是调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"question\": \"<一句话说明要决定的问题>\", \"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"options\": [{{\"id\": \"opt-1\", \"label\": \"<方案标题>\", \"description\": \"<简短说明与影响>\", \"recommended\": true}}, {{\"id\": \"opt-2\", \"label\": \"<备选方案>\", \"description\": \"<简短说明与影响>\"}}]}})` 在桌面端看板呈现决策卡片，然后直接结束本轮休眠，等主人在看板点选或自定义输入后系统会自动唤醒你。\n\
-        6. 如流程要求人工确认或遇到分叉需要主人决策，同样调用 `board(action: \"post\", ..., decision: ...)` 在看板给出 2-3 个具体方案（标记一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
+        5. 评审阶段返回 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的才调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话修改；如果评审要求超出原始需求（如新增状态/交互流程、或顺手修原版老问题），或同一评审阶段累计 `blocked` 超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次，不要自动打回，也**不要**调用 `ask_user`，而是把**每一个具体阻塞问题逐一拆成独立决策题**，调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"items\": [{{\"id\": \"q-1\", \"title\": \"<具体问题 1 标题>\", \"context\": \"<1-2 句说明这个问题具体卡在哪>\", \"options\": [{{\"id\": \"opt-1\", \"label\": \"<针对问题 1 的推荐方案>\", \"description\": \"<具体做法与影响>\", \"recommended\": true}}, {{\"id\": \"opt-2\", \"label\": \"<针对问题 1 的备选方案>\", \"description\": \"<具体做法与影响>\"}}]}}]}})` 在桌面端看板呈现逐题决策卡片（禁止发笼统的“打回修改 vs 放行下一步”），然后直接结束本轮休眠，等主人在看板逐题选完后系统会自动唤醒你。\n\
+        6. 如流程要求人工确认或遇到分叉需要主人决策，同样调用 `board(action: \"post\", ..., decision: {{\"items\": [...]}})` 把每个待拍板点拆成具体问题卡片（每题 2 个具体方案并标一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
         7. 全部阶段完成后，在黑板贴一条总结即可结束。\n\n"
     ));
     if let Some(update) = initial_update.map(str::trim).filter(|s| !s.is_empty()) {
@@ -499,11 +499,11 @@ fn build_board_lead_wake_prompt(
     if state_label == "blocked" {
         if blocked_count > BOARD_MAX_AUTO_BOUNCE_ROUNDS {
             out.push_str(&format!(
-                "\n\n`{task_id}` 已累计第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。请**不要**再自动打回，也**不要**调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: ...)` 在桌面端看板发布决策卡片（给出 2-3 个具体方案如继续修改 / 放行下一阶段 / 调整范围，标记一个 `recommended: true`，并带上 `ref_seq: {event_seq}`、`task_id: \"{task_id}\"`），发布后直接结束本轮休眠。"
+                "\n\n`{task_id}` 已累计第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。请**不要**再自动打回，也**不要**调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 把上方摘要里的**每一个具体阻塞问题逐一拆成独立决策题**（每题写清 `title`、`context` 以及针对该问题的 2 个具体方案并标记 `recommended: true`，禁止发笼统的“打回修改 vs 放行下一步”），发布后直接结束本轮休眠。"
             ));
         } else {
             out.push_str(&format!(
-                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：若阻塞项超出原始需求（如要求新增状态/流程或顺手修原版老问题），请不要自动打回、也不要调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: ...)` 在看板发布带推荐方案的决策卡片（带上 `ref_seq: {event_seq}`、`task_id: \"{task_id}\"`）后休眠；属于范围内的才调用 `board(action: \"dispatch\")` 发回上一阶段原会话修改。"
+                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：若阻塞项超出原始需求（如要求新增状态/流程或顺手修原版老问题），请不要自动打回、也不要调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 将每个具体问题拆成独立决策题（每题含 `title`、`context` 与 2 个具体方案）发布到看板后休眠；属于范围内的才调用 `board(action: \"dispatch\")` 发回上一阶段原会话修改。"
             ));
         }
     } else {
@@ -629,7 +629,21 @@ impl Daemon {
                     BoardEventKind::Post
                 };
                 let effective_body = if body.trim().is_empty() {
-                    decision.as_ref().map(|d| d.question.trim().to_string()).unwrap_or_default()
+                    decision
+                        .as_ref()
+                        .map(|d| {
+                            let q = d.question.trim();
+                            if !q.is_empty() {
+                                q.to_string()
+                            } else if d.items.len() == 1 {
+                                d.items[0].title.trim().to_string()
+                            } else if !d.items.is_empty() {
+                                format!("有 {} 项评审问题需要决定", d.items.len())
+                            } else {
+                                String::new()
+                            }
+                        })
+                        .unwrap_or_default()
                 } else {
                     body.trim().to_string()
                 };
@@ -655,7 +669,7 @@ impl Daemon {
                         body: &effective_body,
                         task: task.as_ref(),
                         meta: meta.as_ref(),
-                        decision: decision.as_ref(),
+                        decision: decision.as_deref(),
                         decision_reply: None,
                         archived: None,
                         files: &files,
@@ -1702,11 +1716,13 @@ impl Daemon {
         self.wake_or_launch_board_lead(board_id, &run, &summary, wake_body, format!("黑板进展：{}", summary.title));
     }
 
-    /// Manually wakes (or lazily launches) the Lead Agent from the board UI (`"next"` or `"bounce"`).
+    /// Manually wakes (or lazily launches) the Lead Agent from the board UI (`"next"`, `"bounce"`, or `"breakdown"`).
     pub(super) fn board_advance(self: &Arc<Self>, board_id: String, action: String) -> Result<BoardDetail> {
         let lang = self.lang();
-        let is_bounce = action.trim().eq_ignore_ascii_case("bounce");
-        let (run, summary) = {
+        let act = action.trim().to_ascii_lowercase();
+        let is_bounce = act == "bounce";
+        let is_breakdown = act == "breakdown";
+        let (run, summary, latest_blocked) = {
             let g = self.lock_inner();
             let Some(run) = self.load_workflow_run(&g, &board_id) else {
                 bail!("{}", lang.pick("这块看板没有绑定工作流", "This board has no attached workflow"));
@@ -1714,25 +1730,57 @@ impl Daemon {
             let Some(summary) = g.store.board_summary(&board_id)? else {
                 bail!("board not found: {board_id}");
             };
-            (run, summary)
+            let latest_blocked = if is_breakdown {
+                g.store.board_events(&board_id, None, None).ok().and_then(|evs| {
+                    evs.into_iter().rev().find(|ev| {
+                        ev.kind == BoardEventKind::TaskUpsert
+                            && ev.control.as_ref().and_then(|c| c.get("state")).and_then(Value::as_str)
+                                == Some("blocked")
+                    })
+                })
+            } else {
+                None
+            };
+            (run, summary, latest_blocked)
         };
         let title = summary.title.clone();
-        let instruction = if is_bounce {
+        let instruction = if is_breakdown {
+            let mut msg = format!(
+                "主人在看板「{title}」(`board_id: \"{board_id}\"`) 请求你把当前阻塞的评审问题拆解为逐题决策卡片。\n"
+            );
+            if let Some(ev) = latest_blocked {
+                let task_id = ev.control.as_ref().and_then(|c| c.get("task_id")).and_then(Value::as_str).unwrap_or("");
+                let excerpt = extract_board_summary(&ev.body, 1600);
+                msg.push_str(&format!("\n最新阻塞记录（`#{}`，任务 `{task_id}`）：\n{excerpt}\n", ev.seq));
+                msg.push_str(&format!(
+                    "\n请立即调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 把上面列出的**每一个具体问题**拆成独立决策题（每题包含 `title`、`context` 和针对该问题的 2 个具体方案并标记 `recommended: true`，禁止发笼统的“打回修改 vs 放行下一步”），发布后直接结束本轮休眠。",
+                    ev.seq
+                ));
+            } else {
+                msg.push_str(
+                    "\n请调用 `board(action: \"post\", ..., decision: {\"items\": [...]})` 将当前待决定的具体问题拆成逐题卡片发布到看板后休眠。",
+                );
+            }
+            msg
+        } else if is_bounce {
             format!(
                 "主人在看板「{title}」(`board_id: \"{board_id}\"`) 点击了「打回修改」，请查看黑板最新记录并派发上一阶段修改。"
             )
         } else {
             format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 确认推进，请查看黑板最新记录并派发下一阶段。")
         };
-        self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人指示：{title}"));
+        let wake_title =
+            if is_breakdown { format!("拆解问题卡片：{title}") } else { format!("主人指示：{title}") };
+        self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, wake_title);
         self.board_detail(&board_id)
     }
 
-    /// Records the owner's choice from a desktop board decision card and wakes the board's Lead Agent to continue.
+    /// Records the owner's choices from a desktop board decision card deck and wakes the board's Lead Agent to continue.
     pub(super) fn board_decide(
         self: &Arc<Self>,
         board_id: String,
         decision_seq: Option<i64>,
+        answers: Vec<BoardDecisionAnswer>,
         option_id: Option<String>,
         option_label: Option<String>,
         custom_input: String,
@@ -1742,6 +1790,7 @@ impl Daemon {
         let opt_id_trimmed = option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let mut resolved_label = option_label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let mut resolved_desc: Option<String> = None;
+        let mut resolved_answers: Vec<(BoardDecisionAnswer, Option<String>)> = Vec::new();
         let mut question_context: Option<String> = None;
 
         let (event, run_and_summary) = {
@@ -1751,15 +1800,64 @@ impl Daemon {
             };
             let events = g.store.board_events(&board_id, None, None)?;
             let target_seq = decision_seq.or_else(|| active_pending_decision(summary.state, &events).map(|p| p.seq));
-            if let Some(seq) = target_seq
-                && let Some(ev) = events.iter().find(|e| e.seq == seq && e.kind == BoardEventKind::Decision)
-                && let Some(dec) =
-                    ev.control.as_ref().and_then(|c| serde_json::from_value::<BoardDecision>(c.clone()).ok())
+            let target_dec = target_seq.and_then(|seq| {
+                events
+                    .iter()
+                    .find(|e| e.seq == seq && e.kind == BoardEventKind::Decision)
+                    .and_then(|ev| ev.control.as_ref())
+                    .and_then(|c| serde_json::from_value::<BoardDecision>(c.clone()).ok())
+            });
+            if let Some(ref dec) = target_dec
+                && !dec.question.trim().is_empty()
             {
                 question_context = Some(dec.question.clone());
-                if let Some(ref oid) = opt_id_trimmed
-                    && let Some(found) = dec.options.iter().find(|o| o.id == *oid)
-                {
+            }
+
+            if !answers.is_empty() {
+                for raw in answers {
+                    let item_id = raw.item_id.trim().to_string();
+                    let mut item_title = raw.item_title.trim().to_string();
+                    let opt_id = raw.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    let mut opt_label =
+                        raw.option_label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    let custom = raw.custom_input.trim().to_string();
+                    let mut desc = None;
+
+                    if let Some(ref dec) = target_dec
+                        && let Some(item) = dec.items.iter().find(|it| it.id == item_id)
+                    {
+                        if item_title.is_empty() {
+                            item_title = item.title.clone();
+                        }
+                        if let Some(ref oid) = opt_id
+                            && let Some(opt) = item.options.iter().find(|o| o.id == *oid)
+                        {
+                            opt_label = Some(opt.label.clone());
+                            if !opt.description.trim().is_empty() {
+                                desc = Some(opt.description.trim().to_string());
+                            }
+                        }
+                    }
+
+                    if opt_id.is_none() && opt_label.is_none() && custom.is_empty() {
+                        continue;
+                    }
+                    resolved_answers.push((
+                        BoardDecisionAnswer {
+                            item_id,
+                            item_title,
+                            option_id: opt_id,
+                            option_label: opt_label,
+                            custom_input: custom,
+                        },
+                        desc,
+                    ));
+                }
+            } else if let Some(ref dec) = target_dec
+                && let Some(ref oid) = opt_id_trimmed
+            {
+                let all_opts = dec.items.iter().flat_map(|i| i.options.iter()).chain(dec.options.iter());
+                if let Some(found) = all_opts.into_iter().find(|o| o.id == *oid) {
                     resolved_label = Some(found.label.clone());
                     if !found.description.trim().is_empty() {
                         resolved_desc = Some(found.description.trim().to_string());
@@ -1769,22 +1867,44 @@ impl Daemon {
 
             let reply = BoardDecisionReply {
                 decision_seq: target_seq,
-                option_id: opt_id_trimmed.clone(),
-                option_label: resolved_label.clone(),
-                custom_input: custom_trimmed.clone(),
+                answers: resolved_answers.iter().map(|(a, _)| a.clone()).collect(),
+                option_id: if resolved_answers.is_empty() { opt_id_trimmed.clone() } else { None },
+                option_label: if resolved_answers.is_empty() { resolved_label.clone() } else { None },
+                custom_input: if resolved_answers.is_empty() { custom_trimmed.clone() } else { String::new() },
             };
 
-            let mut body_parts = Vec::new();
-            if let Some(seq) = target_seq {
-                body_parts.push(format!("针对 #{seq} 的决定："));
-            }
-            match (&resolved_label, custom_trimmed.is_empty()) {
-                (Some(label), true) => body_parts.push(format!("选择「{label}」")),
-                (Some(label), false) => body_parts.push(format!("选择「{label}」\n补充说明：{custom_trimmed}")),
-                (None, false) => body_parts.push(format!("自定义指示：{custom_trimmed}")),
-                (None, true) => bail!("decision requires selecting an option or entering custom instructions"),
-            }
-            let body = body_parts.join(" ");
+            let body = if !resolved_answers.is_empty() {
+                let mut lines = Vec::new();
+                if let Some(seq) = target_seq {
+                    lines.push(format!("针对 #{seq} 的逐题决定："));
+                } else {
+                    lines.push("主人逐题决定：".to_string());
+                }
+                for (idx, (ans, _)) in resolved_answers.iter().enumerate() {
+                    let title = if ans.item_title.is_empty() { &ans.item_id } else { &ans.item_title };
+                    let choice = match (&ans.option_label, ans.custom_input.is_empty()) {
+                        (Some(lbl), true) => format!("采用「{lbl}」"),
+                        (Some(lbl), false) => format!("采用「{lbl}」（补充：{}）", ans.custom_input),
+                        (None, false) => format!("自定义：{}", ans.custom_input),
+                        (None, true) => String::new(),
+                    };
+                    lines.push(format!("{}. **{}**：{}", idx + 1, title, choice));
+                }
+                lines.join("\n")
+            } else {
+                let mut body_parts = Vec::new();
+                if let Some(seq) = target_seq {
+                    body_parts.push(format!("针对 #{seq} 的决定："));
+                }
+                match (&resolved_label, custom_trimmed.is_empty()) {
+                    (Some(label), true) => body_parts.push(format!("选择「{label}」")),
+                    (Some(label), false) => body_parts.push(format!("选择「{label}」\n补充说明：{custom_trimmed}")),
+                    (None, false) => body_parts.push(format!("自定义指示：{custom_trimmed}")),
+                    (None, true) => bail!("decision requires selecting an option or entering custom instructions"),
+                }
+                body_parts.join(" ")
+            };
+
             let caller = self.board_caller(&g, "desktop:ui", Some(&board_id))?;
             let ev = g.store.append_board_event(&BoardEventInput {
                 board_id: &board_id,
@@ -1811,20 +1931,36 @@ impl Daemon {
             let title = summary.title.clone();
             let mut instruction =
                 format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 提交了决策（事件 `#{}`）：\n", event.seq);
-            if let Some(q) = question_context {
-                instruction.push_str(&format!("- 决策问题：{q}\n"));
-            }
-            if let Some(label) = resolved_label {
-                instruction.push_str(&format!("- 选中方案：{label}\n"));
-                if let Some(desc) = resolved_desc {
-                    instruction.push_str(&format!("- 方案说明：{desc}\n"));
+            if !resolved_answers.is_empty() {
+                for (idx, (ans, desc)) in resolved_answers.iter().enumerate() {
+                    let item_title = if ans.item_title.is_empty() { &ans.item_id } else { &ans.item_title };
+                    instruction.push_str(&format!("\n{}. 问题：{item_title}\n", idx + 1));
+                    if let Some(ref lbl) = ans.option_label {
+                        instruction.push_str(&format!("   - 主人选择：{lbl}\n"));
+                        if let Some(d) = desc {
+                            instruction.push_str(&format!("   - 方案说明：{d}\n"));
+                        }
+                    }
+                    if !ans.custom_input.is_empty() {
+                        instruction.push_str(&format!("   - 自定义/补充指示：{}\n", ans.custom_input));
+                    }
+                }
+            } else {
+                if let Some(q) = question_context {
+                    instruction.push_str(&format!("- 决策问题：{q}\n"));
+                }
+                if let Some(label) = resolved_label {
+                    instruction.push_str(&format!("- 选中方案：{label}\n"));
+                    if let Some(desc) = resolved_desc {
+                        instruction.push_str(&format!("- 方案说明：{desc}\n"));
+                    }
+                }
+                if !custom_trimmed.is_empty() {
+                    instruction.push_str(&format!("- 主人补充/自定义指示：{custom_trimmed}\n"));
                 }
             }
-            if !custom_trimmed.is_empty() {
-                instruction.push_str(&format!("- 主人补充/自定义指示：{custom_trimmed}\n"));
-            }
             instruction.push_str(
-                "\n请严格按照主人的决定继续推进：调用 `board(action: \"dispatch\", ...)` 派发对应阶段（修改或进入下一阶段）；若无需继续派发，直接用 `board(action: \"post\", ...)` 贴总结结束。不要再调用 `ask_user`。",
+                "\n请严格按主人的逐项决定继续推进：调用 `board(action: \"dispatch\", ...)` 将上述具体决策清单派发给对应阶段执行；若无需继续派发，直接用 `board(action: \"post\", ...)` 贴总结结束。不要再调用 `ask_user`。",
             );
             self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人决策：{title}"));
         }
@@ -3861,7 +3997,7 @@ mod tests {
         assert!(lead_prompt.contains("decision"));
         assert!(lead_prompt.contains("严禁调用 `ask_user`"));
 
-        // Post a structured decision card.
+        // Post a multi-issue structured decision deck.
         let ev: BoardEvent = serde_json::from_value(
             d.board_action(
                 "codex:lead".into(),
@@ -3871,25 +4007,52 @@ mod tests {
                     body: String::new(),
                     task: None,
                     meta: None,
-                    decision: Some(BoardDecision {
-                        question: "How should we handle the 3 review blockers?".into(),
-                        options: vec![
-                            BoardDecisionOption {
-                                id: "opt-1".into(),
-                                label: "Fix all 3 items".into(),
-                                description: "Bounce to previous stage".into(),
-                                recommended: true,
+                    decision: Some(Box::new(BoardDecision {
+                        question: String::new(),
+                        items: vec![
+                            BoardDecisionItem {
+                                id: "q-1".into(),
+                                title: "Old boards match original template only".into(),
+                                context: "Should deleted templates stop falling back to bare IDs?".into(),
+                                options: vec![
+                                    BoardDecisionOption {
+                                        id: "opt-1".into(),
+                                        label: "Drop bare ID fallback".into(),
+                                        description: "Use saved board stages after template deletion".into(),
+                                        recommended: true,
+                                    },
+                                    BoardDecisionOption {
+                                        id: "opt-2".into(),
+                                        label: "Keep bare ID fallback".into(),
+                                        description: "Remain compatible with legacy boards".into(),
+                                        recommended: false,
+                                    },
+                                ],
                             },
-                            BoardDecisionOption {
-                                id: "opt-2".into(),
-                                label: "Proceed to next stage".into(),
-                                description: "Track remaining items later".into(),
-                                recommended: false,
+                            BoardDecisionItem {
+                                id: "q-2".into(),
+                                title: "Keep canvas draft on tab switch".into(),
+                                context: "Preserve unsaved canvas state when switching pages?".into(),
+                                options: vec![
+                                    BoardDecisionOption {
+                                        id: "opt-1".into(),
+                                        label: "Keep canvas mounted".into(),
+                                        description: "Reuse draft when returning".into(),
+                                        recommended: true,
+                                    },
+                                    BoardDecisionOption {
+                                        id: "opt-2".into(),
+                                        label: "Prompt on leave".into(),
+                                        description: "Ask before discarding".into(),
+                                        recommended: false,
+                                    },
+                                ],
                             },
                         ],
+                        options: Vec::new(),
                         ref_seq: Some(1),
                         task_id: Some("stage-2".into()),
-                    }),
+                    })),
                     files: Vec::new(),
                 },
             )
@@ -3898,31 +4061,54 @@ mod tests {
         .unwrap();
         assert_eq!(ev.kind, BoardEventKind::Decision);
 
-        // Board detail and list both expose the unresolved pending decision.
+        // Board detail and list both expose the unresolved pending decision deck.
         let detail = d.board_detail(&bid).unwrap();
         assert!(detail.board.has_pending_decision);
         assert_eq!(detail.board.pending_count, 1);
         let pending = detail.pending_decision.expect("pending_decision should be present");
         assert_eq!(pending.seq, ev.seq);
-        assert_eq!(pending.decision.options.len(), 2);
-        assert!(pending.decision.options[0].recommended);
+        assert_eq!(pending.decision.items.len(), 2);
+        assert!(pending.decision.items[0].options[0].recommended);
 
         let list = d.boards(false).unwrap();
         let row = list.iter().find(|b| b.board_id == bid).unwrap();
         assert!(row.has_pending_decision);
         assert_eq!(row.pending_count, 1);
 
-        // Submitting an owner decision records DecisionReply and clears pending_decision.
-        let after =
-            d.board_decide(bid.clone(), Some(ev.seq), Some("opt-1".into()), None, "Skip item 3".into()).unwrap();
+        // Submitting per-item owner answers records DecisionReply and clears pending_decision.
+        let after = d
+            .board_decide(
+                bid.clone(),
+                Some(ev.seq),
+                vec![
+                    BoardDecisionAnswer {
+                        item_id: "q-1".into(),
+                        item_title: String::new(),
+                        option_id: Some("opt-1".into()),
+                        option_label: None,
+                        custom_input: String::new(),
+                    },
+                    BoardDecisionAnswer {
+                        item_id: "q-2".into(),
+                        item_title: String::new(),
+                        option_id: None,
+                        option_label: None,
+                        custom_input: "Keep draft in memory only".into(),
+                    },
+                ],
+                None,
+                None,
+                String::new(),
+            )
+            .unwrap();
         assert!(!after.board.has_pending_decision);
         assert!(after.pending_decision.is_none());
         let reply_ev = after.events.last().unwrap();
         assert_eq!(reply_ev.kind, BoardEventKind::DecisionReply);
         let reply: BoardDecisionReply = serde_json::from_value(reply_ev.control.clone().unwrap()).unwrap();
         assert_eq!(reply.decision_seq, Some(ev.seq));
-        assert_eq!(reply.option_id.as_deref(), Some("opt-1"));
-        assert_eq!(reply.option_label.as_deref(), Some("Fix all 3 items"));
-        assert_eq!(reply.custom_input, "Skip item 3");
+        assert_eq!(reply.answers.len(), 2);
+        assert_eq!(reply.answers[0].option_label.as_deref(), Some("Drop bare ID fallback"));
+        assert_eq!(reply.answers[1].custom_input, "Keep draft in memory only");
     }
 }
