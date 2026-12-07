@@ -1785,7 +1785,7 @@ impl Daemon {
                 (None, true) => bail!("decision requires selecting an option or entering custom instructions"),
             }
             let body = body_parts.join(" ");
-            let caller = self.board_caller(&g, "terminal", Some(&board_id))?;
+            let caller = self.board_caller(&g, "desktop:ui", Some(&board_id))?;
             let ev = g.store.append_board_event(&BoardEventInput {
                 board_id: &board_id,
                 op_id: &Ulid::generate().to_string(),
