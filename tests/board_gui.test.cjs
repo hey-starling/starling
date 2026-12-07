@@ -9,6 +9,7 @@ const guiDir = path.join(__dirname, "../src/daemon/gui");
 const i18nSource = fs.readFileSync(path.join(guiDir, "i18n.js"), "utf8");
 const boardSource = fs.readFileSync(path.join(guiDir, "board.js"), "utf8");
 const projectsHtml = fs.readFileSync(path.join(guiDir, "projects.html"), "utf8");
+const projectsCss = fs.readFileSync(path.join(guiDir, "projects.css"), "utf8");
 
 function loadBoardContext(lang = "zh") {
   const ctx = vm.createContext({
@@ -133,6 +134,23 @@ test("groupBoards separates active, 24h+ inactive (UI-only), and archived boards
   assert.match(expandedHtml, /data-board-group="archived"/);
   assert.match(expandedHtml, /Finished sprint/);
   assert.match(expandedHtml, /aria-expanded="true"/);
+});
+
+test("board list rows align with group headings and retain their full-width hit area and divider", () => {
+  const row = projectsCss.match(/^\.board-row\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(row, /(?:^|;)\s*padding:\s*12px 8px;[^}]*?padding-inline-start:\s*0;/);
+  assert.match(row, /(?:^|;)\s*width:\s*100%;/);
+  assert.match(row, /(?:^|;)\s*border-bottom:\s*1px solid var\(--line\);/);
+  assert.match(row, /(?:^|;)\s*border-radius:\s*0;/);
+  assert.doesNotMatch(row, /margin-inline(?:-start|-end)?:[^;]*-\d/);
+  assert.doesNotMatch(projectsCss, /\.board-row::after\b/);
+});
+
+test("archive toggle text aligns with group headings in both states", () => {
+  const toggle = projectsCss.match(/^\.board-archived-toggle-btn\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(toggle, /(?:^|;)\s*margin-left:\s*-8px;/);
+  assert.match(toggle, /(?:^|;)\s*padding:\s*4px 8px;/);
+  assert.match(toggle, /(?:^|;)\s*border:\s*0;/);
 });
 
 test("renderBoardDetailHtml renders progress, stall & pending banners, tasks with conflict/live/open info, waiting edges, and #seq timeline without any post box", () => {
