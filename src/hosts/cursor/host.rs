@@ -31,11 +31,7 @@ impl Host for CursorHost {
         lower_name.contains("cursor")
     }
 
-    fn find_bin(&self, configured: Option<&str>) -> Option<PathBuf> {
-        if let Some(c) = configured.map(str::trim).filter(|c| !c.is_empty()) {
-            let p = PathBuf::from(c);
-            return p.is_file().then_some(p).or_else(|| crate::hosts::agent::find_bin(c));
-        }
+    fn default_bin(&self) -> Option<PathBuf> {
         super::find_bin()
     }
 
