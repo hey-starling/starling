@@ -823,19 +823,76 @@ function nextUnansweredBlock(tasks, events) {
   return null;
 }
 
+function isBoardImageFile(file) {
+  return Boolean(file && /^[a-f0-9]{64}$/.test(file.hash) && /\.(png|jpe?g|gif|webp)$/i.test(file.name));
+}
+
+function renderBoardImageThumbsHtml(boardId, files, esc) {
+  if (!boardId || !Array.isArray(files) || files.length === 0) return "";
+  return files
+    .filter(isBoardImageFile)
+    .map((file) => {
+      const src = esc(`/api/boards/${encodeURIComponent(boardId)}/files/${file.hash}`);
+      const name = esc(file.name);
+      return `<button type="button" class="board-file-thumb" data-board-action="preview-image" data-image-src="${src}" data-image-name="${name}">
+        <img loading="lazy" src="${src}" alt=""><span>${name}</span></button>`;
+    })
+    .join("");
+}
+
+function collectDecisionImages(events, decisionSeq, refSeq) {
+  if (!Array.isArray(events) || events.length === 0) return { files: [], sourceSeq: null };
+  const bySeq = new Map();
+  for (const ev of events) {
+    if (ev && Number(ev.seq || 0) > 0) bySeq.set(Number(ev.seq), ev);
+  }
+  const seen = new Set();
+  const files = [];
+  let sourceSeq = null;
+  const pushFrom = (ev) => {
+    if (!ev || !Array.isArray(ev.files)) return false;
+    let added = false;
+    for (const file of ev.files) {
+      if (!isBoardImageFile(file) || seen.has(file.hash)) continue;
+      seen.add(file.hash);
+      files.push(file);
+      added = true;
+    }
+    if (added && sourceSeq == null) sourceSeq = Number(ev.seq || 0) || null;
+    return added;
+  };
+  if (decisionSeq) pushFrom(bySeq.get(Number(decisionSeq)));
+  if (refSeq) pushFrom(bySeq.get(Number(refSeq)));
+  if (files.length === 0) {
+    const ceiling = Number(decisionSeq || refSeq || 0);
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
+      const seq = Number(ev?.seq || 0);
+      if (ceiling > 0 && seq > ceiling) continue;
+      if (pushFrom(ev)) break;
+    }
+  }
+  return { files, sourceSeq };
+}
+
 function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
   const board = detail?.board || detail || {};
   const boardId = board.board_id || "";
+  const events = Array.isArray(detail?.events) ? detail.events : [];
   const canDecide = !isArchived && !sandboxNetBlock;
   const pending = canDecide && detail?.pending_decision;
   if (pending && Array.isArray(pending.options) && pending.options.length > 0) {
     const seq = Number(pending.seq || 0);
+    const decisionSeq = seq > 0 ? seq : null;
+    const refSeq = pending.ref_seq ? Number(pending.ref_seq) : null;
     return {
       key: `${boardId}:${seq}`,
-      decisionSeq: seq > 0 ? seq : null,
-      refSeq: pending.ref_seq ? Number(pending.ref_seq) : null,
+      boardId,
+      decisionSeq,
+      refSeq,
       taskId: pending.task_id || "",
       question: String(pending.question || "").trim(),
+      images: collectDecisionImages(events, decisionSeq, refSeq),
       options: pending.options.map((opt, idx) => ({
         id: String(opt?.id || `opt-${idx + 1}`),
         label: String(opt?.label || "").trim(),
@@ -848,7 +905,6 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
   }
   const workflow = detail?.workflow;
   const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
-  const events = Array.isArray(detail?.events) ? detail.events : [];
   const block = canDecide && workflow && nextUnansweredBlock(tasks, events);
   if (!block) {
     const reply = [...events].reverse().find((ev) => ev?.kind === "decision_reply");
@@ -869,6 +925,7 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
   const { task: blockedTask, refSeq } = block;
   return {
     key: `${boardId}:fallback:${blockedTask.task_id}:${refSeq || 0}`,
+    boardId,
     decisionSeq: null,
     refSeq,
     taskId: blockedTask.task_id,
@@ -876,6 +933,7 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
       `阶段「${blockedTask.title || blockedTask.task_id}」当前受阻，请选择推进方式或输入自定义指示：`,
       `Stage "${blockedTask.title || blockedTask.task_id}" is blocked. Choose how to proceed or enter custom instructions:`,
     ),
+    images: collectDecisionImages(events, null, refSeq),
     options: [
       {
         id: "fallback-bounce",
@@ -975,6 +1033,23 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
     ? `<button type="button" class="board-seq-anchor board-decision-ref" data-board-seq="${decisionView.refSeq}">#${decisionView.refSeq}</button>`
     : "";
 
+  const decisionImageThumbs = renderBoardImageThumbsHtml(
+    decisionView.boardId,
+    decisionView.images?.files,
+    esc,
+  );
+  const imageSourceSeq = decisionView.images?.sourceSeq;
+  const imageSourceHtml =
+    imageSourceSeq && imageSourceSeq !== decisionView.decisionSeq && imageSourceSeq !== decisionView.refSeq
+      ? `<button type="button" class="board-seq-anchor board-decision-images-source" data-board-seq="${imageSourceSeq}">#${imageSourceSeq}</button>`
+      : "";
+  const decisionImagesHtml = decisionImageThumbs
+    ? `<div class="board-decision-images" data-decision-images="1">
+        ${imageSourceHtml ? `<div class="board-decision-images-head">${imageSourceHtml}</div>` : ""}
+        <div class="board-event-images">${decisionImageThumbs}</div>
+      </div>`
+    : "";
+
   const hintText = selectedOpt
     ? boardT(`已选方案：${selectedOpt.label}`, `Selected: ${selectedOpt.label}`)
     : customInput.trim()
@@ -999,6 +1074,7 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
         ${refSeqHtml}
       </div>
       ${decisionView.question ? `<p class="board-decision-question">${renderSeqBody(decisionView.question, esc)}</p>` : ""}
+      ${decisionImagesHtml}
       <div class="board-decision-options">${optionsHtml}</div>
       <div class="board-decision-custom">
         <label class="board-decision-custom-label" for="board-decision-custom-input">${esc(
@@ -1223,17 +1299,10 @@ function renderBoardDetailHtml(
           const summaryHtml = renderBoardMarkdown(summaryText, esc);
           const detailHtml = hasSplit && isExpanded ? renderBoardMarkdown(detailText, esc) : "";
           const files = Array.isArray(ev.files) ? ev.files.filter(Boolean) : [];
-          const images = [], fileLabels = [];
-          for (const file of files) {
-            if (board.board_id && /^[a-f0-9]{64}$/.test(file.hash) && /\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
-              const src = esc(`/api/boards/${encodeURIComponent(board.board_id)}/files/${file.hash}`);
-              const name = esc(file.name);
-              images.push(`<button type="button" class="board-file-thumb" data-board-action="preview-image" data-image-src="${src}" data-image-name="${name}">
-                <img loading="lazy" src="${src}" alt=""><span>${name}</span></button>`);
-            } else {
-              fileLabels.push(`<code class="board-inline-code">${esc(file.name || file.hash || "")}</code>`);
-            }
-          }
+          const imageThumbsHtml = renderBoardImageThumbsHtml(board.board_id, files, esc);
+          const fileLabels = files
+            .filter((file) => !(board.board_id && isBoardImageFile(file)))
+            .map((file) => `<code class="board-inline-code">${esc(file.name || file.hash || "")}</code>`);
           const filesHtml = fileLabels.length ? `<div class="board-event-files">${fileLabels.join("")}</div>` : "";
           const decisionOptionsHtml =
             ev.kind === "decision" && Array.isArray(ev.control?.options) && ev.control.options.length
@@ -1283,7 +1352,7 @@ function renderBoardDetailHtml(
                       </div>`
                     : ""
                 }
-                ${images.length ? `<div class="board-event-images">${images.join("")}</div>` : ""}
+                ${imageThumbsHtml ? `<div class="board-event-images">${imageThumbsHtml}</div>` : ""}
               </div>
             </article>
           `;

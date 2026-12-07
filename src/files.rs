@@ -92,8 +92,9 @@ impl Confine {
                 self.root.display()
             );
         };
+        let checked = strip_worktree_prefix(inside);
         let hidden =
-            inside.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
+            checked.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')));
         if hidden {
             bail!(
                 "{given} is a hidden file or in a hidden folder, which often hold secrets; send_message doesn't send those"
@@ -110,6 +111,25 @@ impl Confine {
         }
         Ok(real)
     }
+}
+
+fn strip_worktree_prefix(inside: &Path) -> &Path {
+    let mut comps = inside.components();
+    let Some(Component::Normal(dir)) = comps.next() else {
+        return inside;
+    };
+    let dir = dir.to_string_lossy();
+    if !matches!(dir.as_ref(), ".starling-worktrees" | ".peerly-worktrees" | ".worktrees") {
+        return inside;
+    }
+    let Some(Component::Normal(wt)) = comps.next() else {
+        return inside;
+    };
+    if wt.to_string_lossy().starts_with('.') {
+        return inside;
+    }
+    let rest = comps.as_path();
+    if rest.as_os_str().is_empty() { inside } else { rest }
 }
 
 fn outside_projects(given: &str) -> anyhow::Error {
@@ -1137,6 +1157,57 @@ mod tests {
         assert!(e.contains("credentials"), "{e}");
         // A person's own `send --file` reads anywhere.
         assert_eq!(read(&[home.join(".ssh/id_ed25519").display().to_string()], &repo).unwrap()[0].content, "key");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_agent_sends_visible_files_from_shared_worktree_but_not_hidden_ones() {
+        let d = temp();
+        let (home, repo, state) = (d.join("home"), d.join("home/src/api"), d.join("state"));
+        let starling_wt = repo.join(".starling-worktrees/m4zcyejc");
+        let peerly_wt = repo.join(".peerly-worktrees/a840cead");
+        let generic_wt = repo.join(".worktrees/feat-ui");
+        for dir in [
+            starling_wt.join("docs"),
+            starling_wt.join(".git"),
+            peerly_wt.join("docs"),
+            generic_wt.clone(),
+            state.clone(),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(starling_wt.join("ui-preview-1.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+        std::fs::write(starling_wt.join("docs/spec.md"), "spec").unwrap();
+        std::fs::write(starling_wt.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(starling_wt.join(".git/config"), "[core]").unwrap();
+        std::fs::write(repo.join(".starling-worktrees/.secret.txt"), "nope").unwrap();
+        std::fs::write(peerly_wt.join("docs/ui.png"), b"\x89PNG\r\n\x1a\npeerly").unwrap();
+        std::fs::write(generic_wt.join("preview.png"), b"\x89PNG\r\n\x1a\ngeneric").unwrap();
+
+        let confine = Confine::new(&repo, &home, &state).unwrap();
+        let ok = read_within(
+            &[
+                starling_wt.join("ui-preview-1.png").display().to_string(),
+                ".starling-worktrees/m4zcyejc/docs/spec.md".into(),
+                ".peerly-worktrees/a840cead/docs/ui.png".into(),
+                ".worktrees/feat-ui/preview.png".into(),
+            ],
+            &repo,
+            &confine,
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 4);
+        assert_eq!(ok[0].name, "ui-preview-1.png");
+        assert_eq!(ok[1].name, "spec.md");
+
+        for blocked in [
+            ".starling-worktrees/m4zcyejc/.env",
+            ".starling-worktrees/m4zcyejc/.git/config",
+            ".starling-worktrees/.secret.txt",
+        ] {
+            let err = read_within(&[blocked.to_string()], &repo, &confine).unwrap_err().to_string();
+            assert!(err.contains("hidden file"), "{blocked}: {err}");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 

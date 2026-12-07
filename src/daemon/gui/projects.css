@@ -3973,6 +3973,21 @@ dialog::backdrop {
   overflow-wrap: break-word;
 }
 
+.board-decision-images {
+  margin: 0 0 12px;
+}
+
+.board-decision-images-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.board-decision-images .board-event-images {
+  margin-top: 0;
+}
+
 .board-decision-options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));

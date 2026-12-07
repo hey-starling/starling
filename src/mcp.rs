@@ -581,7 +581,8 @@ impl ReasonNetworkMcp {
                                 key.split_once(':').filter(|(ag, _)| *ag == agent).map(|(_, id)| id.to_string())
                             });
                         let cwd = self.resolve_session_cwd(agent, &key, id.as_deref()).await;
-                        agent_files(&raw_files, &cwd)?
+                        let resolved = self.resolve_board_file_paths(&key, &board_id, &raw_files).await;
+                        agent_files(&resolved, &cwd)?
                     };
                     BoardRequestAction::Post {
                         board_id,
@@ -902,6 +903,37 @@ impl ReasonNetworkMcp {
         tokio::time::timeout(Duration::from_secs(5), ask).await.ok().flatten()
     }
 
+    /// Resolves relative `board(post, files: ...)` paths against the board's shared worktree when present so
+    /// multiplexed hosts (whose MCP cwd stays in the main checkout) can attach files created in the board worktree.
+    async fn resolve_board_file_paths(
+        &self,
+        key: &str,
+        board_id: &str,
+        raw_files: &[String],
+    ) -> Vec<String> {
+        if !raw_files.iter().any(|p| !std::path::Path::new(p).is_absolute()) {
+            return raw_files.to_vec();
+        }
+        let worktree = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.link.call::<BoardDetail>(Request::Board {
+                key: key.to_string(),
+                action: BoardRequestAction::Read {
+                    board_id: board_id.to_string(),
+                    since_seq: Some(i64::MAX),
+                    seqs: None,
+                    limit: Some(0),
+                },
+            }),
+        )
+        .await
+        .ok()
+        .and_then(|res| res.ok())
+        .and_then(|detail| detail.workflow)
+        .and_then(|wf| wf.worktree);
+        resolve_relative_files_in_worktree(raw_files, worktree.as_deref().map(std::path::Path::new))
+    }
+
     /// Resolves the calling session's working folder for attachment confinement: host metadata (`session_folder`) first,
     /// then the daemon's bound project scope for multiplexed MCP servers, finally the process cwd for `agent`.
     async fn resolve_session_cwd(&self, agent: &str, key: &str, id: Option<&str>) -> String {
@@ -1114,6 +1146,25 @@ fn session_cwd_with_fallback(agent: &str, id: Option<&str>, daemon_cwd: Option<&
 
 fn session_cwd(agent: &str, id: Option<&str>) -> String {
     session_cwd_with_fallback(agent, id, None)
+}
+
+fn resolve_relative_files_in_worktree(raw_files: &[String], worktree: Option<&std::path::Path>) -> Vec<String> {
+    let Some(wt) = worktree.filter(|w| w.is_dir()) else {
+        return raw_files.to_vec();
+    };
+    raw_files
+        .iter()
+        .map(|raw| {
+            let p = std::path::Path::new(raw);
+            if !p.is_absolute() {
+                let candidate = wt.join(p);
+                if candidate.is_file() {
+                    return candidate.display().to_string();
+                }
+            }
+            raw.clone()
+        })
+        .collect()
 }
 
 /// The files an agent asked to send, read only from its own folder: its repository (or where it works), none of its
@@ -1553,5 +1604,30 @@ mod tests {
         let cwd = io_ready(call).await.unwrap();
         assert_eq!(cwd, "/projects/agy-demo");
         let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn board_post_relative_files_resolve_from_shared_worktree_under_main_repo_confine() {
+        let d = std::env::temp_dir().join(format!("rn-mcp-wt-files-{}", ulid::Ulid::generate()));
+        let user_home = d.join("home");
+        let project = user_home.join("work/demo");
+        let worktree = project.join(".starling-worktrees/m4zcyejc");
+        let state_home = d.join("state");
+        let blobs = state_home.join("blobs");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(worktree.join("ui-preview-1.png"), b"\x89PNG\r\n\x1a\npreview").unwrap();
+
+        let project_str = std::fs::canonicalize(&project).unwrap().display().to_string();
+        let cfg = crate::config::Config {
+            projects: vec![crate::config::Project::at(project_str.clone())],
+            ..Default::default()
+        };
+        let resolved = super::resolve_relative_files_in_worktree(&["ui-preview-1.png".into()], Some(&worktree));
+        let staged =
+            super::agent_files_in(&resolved, &project_str, cfg, &user_home, &state_home, &blobs).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].name, "ui-preview-1.png");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
