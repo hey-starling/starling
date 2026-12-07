@@ -1162,30 +1162,33 @@ mod tests {
 
     #[test]
     fn an_agent_sends_visible_files_from_shared_worktree_but_not_hidden_ones() {
-        let d = temp();
-        let (home, repo, state) = (d.join("home"), d.join("home/src/api"), d.join("state"));
-        let starling_wt = repo.join(".starling-worktrees/m4zcyejc");
-        let peerly_wt = repo.join(".peerly-worktrees/a840cead");
-        let generic_wt = repo.join(".worktrees/feat-ui");
+        let d =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("files-wt-{}", ulid::Ulid::generate()));
+        let (home, state, blobs) = (d.join("home"), d.join("state"), d.join("blobs"));
+        let repo = home.join("work");
+        let starling_wt = repo.join(".starling-worktrees").join("m4zcyejc");
+        let peerly_wt = repo.join(".peerly-worktrees").join("a840cead");
+        let generic_wt = repo.join(".worktrees").join("feat-ui");
         for dir in [
             starling_wt.join("docs"),
             starling_wt.join(".git"),
             peerly_wt.join("docs"),
             generic_wt.clone(),
             state.clone(),
+            blobs.clone(),
         ] {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(starling_wt.join("ui-preview-1.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
-        std::fs::write(starling_wt.join("docs/spec.md"), "spec").unwrap();
+        std::fs::write(starling_wt.join("docs").join("spec.md"), "spec").unwrap();
         std::fs::write(starling_wt.join(".env"), "SECRET=1").unwrap();
-        std::fs::write(starling_wt.join(".git/config"), "[core]").unwrap();
-        std::fs::write(repo.join(".starling-worktrees/.secret.txt"), "nope").unwrap();
-        std::fs::write(peerly_wt.join("docs/ui.png"), b"\x89PNG\r\n\x1a\npeerly").unwrap();
+        std::fs::write(starling_wt.join(".git").join("config"), "[core]").unwrap();
+        std::fs::write(repo.join(".starling-worktrees").join(".secret.txt"), "nope").unwrap();
+        std::fs::write(peerly_wt.join("docs").join("ui.png"), b"\x89PNG\r\n\x1a\npeerly").unwrap();
         std::fs::write(generic_wt.join("preview.png"), b"\x89PNG\r\n\x1a\ngeneric").unwrap();
 
         let confine = Confine::new(&repo, &home, &state).unwrap();
-        let ok = read_within(
+        let ok = super::read_within(
             &[
                 starling_wt.join("ui-preview-1.png").display().to_string(),
                 ".starling-worktrees/m4zcyejc/docs/spec.md".into(),
@@ -1194,6 +1197,7 @@ mod tests {
             ],
             &repo,
             &confine,
+            &blobs,
         )
         .unwrap();
         assert_eq!(ok.len(), 4);
@@ -1205,7 +1209,7 @@ mod tests {
             ".starling-worktrees/m4zcyejc/.git/config",
             ".starling-worktrees/.secret.txt",
         ] {
-            let err = read_within(&[blocked.to_string()], &repo, &confine).unwrap_err().to_string();
+            let err = super::read_within(&[blocked.to_string()], &repo, &confine, &blobs).unwrap_err().to_string();
             assert!(err.contains("hidden file"), "{blocked}: {err}");
         }
         std::fs::remove_dir_all(&d).unwrap();

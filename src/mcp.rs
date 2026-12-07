@@ -1603,17 +1603,21 @@ mod tests {
 
     #[test]
     fn board_post_relative_files_resolve_from_shared_worktree_under_main_repo_confine() {
-        let d = std::env::temp_dir().join(format!("rn-mcp-wt-files-{}", ulid::Ulid::generate()));
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("rn-mcp-wt-{}", ulid::Ulid::generate()));
         let user_home = d.join("home");
-        let project = user_home.join("work/demo");
-        let worktree = project.join(".starling-worktrees/m4zcyejc");
+        let project = user_home.join("work").join("demo");
+        let worktree = project.join(".starling-worktrees").join("m4zcyejc");
         let state_home = d.join("state");
         let blobs = state_home.join("blobs");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::create_dir_all(&blobs).unwrap();
         std::fs::write(worktree.join("ui-preview-1.png"), b"\x89PNG\r\n\x1a\npreview").unwrap();
 
-        let project_str = std::fs::canonicalize(&project).unwrap().display().to_string();
+        let project = std::fs::canonicalize(&project).unwrap();
+        let project_str =
+            crate::util::ordinary_path(&project.display().to_string()).unwrap_or_else(|| project.display().to_string());
         let cfg = crate::config::Config {
             projects: vec![crate::config::Project::at(project_str.clone())],
             ..Default::default()
