@@ -28,7 +28,7 @@ pub(super) const STALL_MS: i64 = 10 * 60 * 1000;
 pub(super) const INACTIVE_MS: i64 = 24 * 60 * 60 * 1000;
 /// Default Codex model for the lightweight board Lead orchestrator.
 const BOARD_LEAD_CODEX_MODEL: &str = "gpt-6.2-sol";
-/// Maximum automatic review loop-back rounds per stage before escalating to the owner via `ask_user`.
+/// Maximum automatic review loop-back rounds per stage before posting a board decision card for the owner.
 const BOARD_MAX_AUTO_BOUNCE_ROUNDS: usize = 2;
 /// Maximum character length of the core summary embedded in a Lead wakeup message.
 const BOARD_WAKE_SUMMARY_MAX_CHARS: usize = 600;
@@ -360,9 +360,9 @@ fn build_board_lead_prompt(
         1. 派发某个阶段时，调用 `board(action: \"dispatch\", board_id: \"{board_id}\", task_id: \"<阶段id>\", title: \"<阶段名>\", agent: \"<codex|claude|agy|cursor|inherit>\", model: \"<可选模型名>\", body: \"<本阶段具体要求>\")`。\n\
         2. 始终以原始需求（上方的任务标题与目标）作为唯一验收基准，不要把评审轮次里新增的需求外要求累积成下一阶段的验收条件。\n\
         3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要。\n\
-        4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）和 `ask_user`**：严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\
-        5. 评审阶段返回 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的才调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话修改；如果评审要求超出原始需求（如新增状态/交互流程、或顺手修原版老问题），或同一评审阶段累计 `blocked` 超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次，不要自动打回，直接调用 `ask_user` 请主人决定。\n\
-        6. 如流程要求人工确认或遇到分叉需要主人决策，调用 `ask_user` 请主人决定。\n\
+        4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）**：严禁调用 `ask_user`，严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\
+        5. 评审阶段返回 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的才调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话修改；如果评审要求超出原始需求（如新增状态/交互流程、或顺手修原版老问题），或同一评审阶段累计 `blocked` 超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次，不要自动打回，也**不要**调用 `ask_user`，而是调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"question\": \"<一句话说明要决定的问题>\", \"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"options\": [{{\"id\": \"opt-1\", \"label\": \"<方案标题>\", \"description\": \"<简短说明与影响>\", \"recommended\": true}}, {{\"id\": \"opt-2\", \"label\": \"<备选方案>\", \"description\": \"<简短说明与影响>\"}}]}})` 在桌面端看板呈现决策卡片，然后直接结束本轮休眠，等主人在看板点选或自定义输入后系统会自动唤醒你。\n\
+        6. 如流程要求人工确认或遇到分叉需要主人决策，同样调用 `board(action: \"post\", ..., decision: ...)` 在看板给出 2-3 个具体方案（标记一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
         7. 全部阶段完成后，在黑板贴一条总结即可结束。\n\n"
     ));
     if let Some(update) = initial_update.map(str::trim).filter(|s| !s.is_empty()) {
@@ -437,6 +437,33 @@ fn extract_board_summary(body: &str, max_chars: usize) -> String {
     if chars.next().is_some() { format!("{}…", prefix.trim_end()) } else { prefix }
 }
 
+/// Derives the latest unresolved decision card from a board's event log without extra state.
+fn active_pending_decision(board_state: BoardState, events: &[BoardEvent]) -> Option<BoardPendingDecision> {
+    if board_state == BoardState::Archived {
+        return None;
+    }
+    let latest_ev = events.iter().rev().find(|ev| ev.kind == BoardEventKind::Decision)?;
+    let decision: BoardDecision = serde_json::from_value(latest_ev.control.clone()?).ok()?;
+    let resolved = events.iter().any(|ev| {
+        if ev.kind != BoardEventKind::DecisionReply || ev.seq <= latest_ev.seq {
+            return false;
+        }
+        match ev.control.as_ref().and_then(|c| serde_json::from_value::<BoardDecisionReply>(c.clone()).ok()) {
+            Some(reply) => reply.decision_seq.is_none() || reply.decision_seq == Some(latest_ev.seq),
+            None => true,
+        }
+    });
+    if resolved {
+        return None;
+    }
+    Some(BoardPendingDecision {
+        seq: latest_ev.seq,
+        author_addr: latest_ev.author_addr.clone(),
+        created_at: latest_ev.created_at,
+        decision,
+    })
+}
+
 /// Counts how many times `task_id` has been marked `blocked` in the board's event log (derived without extra state).
 fn count_task_blocked_events(events: &[BoardEvent], task_id: &str) -> usize {
     events
@@ -472,11 +499,11 @@ fn build_board_lead_wake_prompt(
     if state_label == "blocked" {
         if blocked_count > BOARD_MAX_AUTO_BOUNCE_ROUNDS {
             out.push_str(&format!(
-                "\n\n`{task_id}` 已累计第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。请**不要**再自动打回，直接调用 `ask_user` 请主人决定（继续修改 / 放行进入下一阶段 / 调整需求范围）。"
+                "\n\n`{task_id}` 已累计第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。请**不要**再自动打回，也**不要**调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: ...)` 在桌面端看板发布决策卡片（给出 2-3 个具体方案如继续修改 / 放行下一阶段 / 调整范围，标记一个 `recommended: true`，并带上 `ref_seq: {event_seq}`、`task_id: \"{task_id}\"`），发布后直接结束本轮休眠。"
             ));
         } else {
             out.push_str(&format!(
-                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：若阻塞项超出原始需求（如要求新增状态/流程或顺手修原版老问题），请先调用 `ask_user` 问主人，不要自动打回；属于范围内的才调用 `board(dispatch)` 发回上一阶段原会话修改。"
+                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：若阻塞项超出原始需求（如要求新增状态/流程或顺手修原版老问题），请不要自动打回、也不要调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: ...)` 在看板发布带推荐方案的决策卡片（带上 `ref_seq: {event_seq}`、`task_id: \"{task_id}\"`）后休眠；属于范围内的才调用 `board(action: \"dispatch\")` 发回上一阶段原会话修改。"
             ));
         }
     } else {
@@ -585,19 +612,28 @@ impl Daemon {
                 }
                 Ok(serde_json::json!(self.board_detail_with(&board_id, since_seq, limit, seqs.as_deref(), now,)?))
             }
-            BoardRequestAction::Post { board_id, op_id, body, task, meta, files } => {
-                if task.is_some() && meta.is_some() {
-                    bail!("cannot combine 'task' and 'meta' updates in a single board post");
+            BoardRequestAction::Post { board_id, op_id, body, task, meta, decision, files } => {
+                let kind_count =
+                    usize::from(task.is_some()) + usize::from(meta.is_some()) + usize::from(decision.is_some());
+                if kind_count > 1 {
+                    bail!("cannot combine 'task', 'meta', and 'decision' updates in a single board post");
                 }
                 let files = files::check(files)?;
                 let kind = if task.is_some() {
                     BoardEventKind::TaskUpsert
                 } else if meta.is_some() {
                     BoardEventKind::BoardMeta
+                } else if decision.is_some() {
+                    BoardEventKind::Decision
                 } else {
                     BoardEventKind::Post
                 };
-                if kind == BoardEventKind::Post && body.trim().is_empty() && files.is_empty() {
+                let effective_body = if body.trim().is_empty() {
+                    decision.as_ref().map(|d| d.question.trim().to_string()).unwrap_or_default()
+                } else {
+                    body.trim().to_string()
+                };
+                if kind == BoardEventKind::Post && effective_body.is_empty() && files.is_empty() {
                     bail!("board post body cannot be empty");
                 }
                 let op_id = op_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Ulid::generate().to_string());
@@ -616,9 +652,11 @@ impl Daemon {
                         caller_aliases: &caller.aliases,
                         is_local_owner: caller.is_local_owner,
                         kind,
-                        body: body.trim(),
+                        body: &effective_body,
                         task: task.as_ref(),
                         meta: meta.as_ref(),
+                        decision: decision.as_ref(),
+                        decision_reply: None,
                         archived: None,
                         files: &files,
                         now,
@@ -655,6 +693,8 @@ impl Daemon {
                         body: "",
                         task: None,
                         meta: None,
+                        decision: None,
+                        decision_reply: None,
                         archived: Some(archived),
                         files: &[],
                         now,
@@ -694,9 +734,11 @@ impl Daemon {
             let alias_groups = build_alias_groups(&messages, &extra_aliases);
             let (_, stalled, _) = compute_waiting_and_stall(&messages, &events, &tasks, &alias_groups, now);
             let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
+            let has_pending_decision = active_pending_decision(b.state, &events).is_some();
             let pending_count =
                 attention.items.iter().filter(|item| attention_item_matches_board(item, &msg_ids, &asks_guard)).count()
-                    as u32;
+                    as u32
+                    + u32::from(has_pending_decision);
             let last_at = last_activity_at(b, &messages);
             let auth_error = if b.state == BoardState::Active {
                 detect_board_auth_error(&messages, &events, &tasks).is_some()
@@ -706,6 +748,7 @@ impl Daemon {
             b.stalled = stalled;
             b.auth_error = auth_error;
             b.pending_count = pending_count;
+            b.has_pending_decision = has_pending_decision;
             // UI-only grouping flag: never written to SQLite.
             b.inactive =
                 b.state == BoardState::Active && pending_count == 0 && now.saturating_sub(last_at) >= INACTIVE_MS;
@@ -770,7 +813,9 @@ impl Daemon {
             .into_iter()
             .filter(|item| attention_item_matches_board(item, &msg_ids, &asks_guard))
             .collect();
-        let pending_count = pending_items.len() as u32;
+        let pending_decision = active_pending_decision(board.state, &all_events);
+        let has_pending_decision = pending_decision.is_some();
+        let pending_count = pending_items.len() as u32 + u32::from(has_pending_decision);
         let last_at = last_activity_at(&board, &messages);
         let auth_error = if board.state == BoardState::Active {
             detect_board_auth_error(&messages, &all_events, &raw_tasks)
@@ -780,6 +825,7 @@ impl Daemon {
         board.stalled = stalled;
         board.auth_error = auth_error.is_some();
         board.pending_count = pending_count;
+        board.has_pending_decision = has_pending_decision;
         board.inactive =
             board.state == BoardState::Active && pending_count == 0 && now.saturating_sub(last_at) >= INACTIVE_MS;
 
@@ -828,7 +874,18 @@ impl Daemon {
             }
         }
 
-        Ok(BoardDetail { board, tasks, events, waiting, stalled, stall_since, pending_items, workflow, auth_error })
+        Ok(BoardDetail {
+            board,
+            tasks,
+            events,
+            waiting,
+            stalled,
+            stall_since,
+            pending_items,
+            pending_decision,
+            workflow,
+            auth_error,
+        })
     }
 
     fn load_workflow_run(&self, g: &Inner, board_id: &str) -> Option<BoardWorkflowRun> {
@@ -1079,6 +1136,8 @@ impl Daemon {
                 note: Some(note),
             }),
             meta: None,
+            decision: None,
+            decision_reply: None,
             archived: None,
             files: &[],
             now,
@@ -1150,6 +1209,8 @@ impl Daemon {
                 note: Some(err_note),
             }),
             meta: None,
+            decision: None,
+            decision_reply: None,
             archived: None,
             files: &[],
             now,
@@ -1196,6 +1257,8 @@ impl Daemon {
                 body: &event_body,
                 task: None,
                 meta: None,
+                decision: None,
+                decision_reply: None,
                 archived: None,
                 files: &[],
                 now,
@@ -1413,6 +1476,8 @@ impl Daemon {
                 note: Some(note),
             }),
             meta: None,
+            decision: None,
+            decision_reply: None,
             archived: None,
             files: &[],
             now,
@@ -1569,6 +1634,8 @@ impl Daemon {
                     body: &event_body,
                     task: None,
                     meta: None,
+                    decision: None,
+                    decision_reply: None,
                     archived: None,
                     files: &[],
                     now,
@@ -1658,6 +1725,110 @@ impl Daemon {
             format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 确认推进，请查看黑板最新记录并派发下一阶段。")
         };
         self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人指示：{title}"));
+        self.board_detail(&board_id)
+    }
+
+    /// Records the owner's choice from a desktop board decision card and wakes the board's Lead Agent to continue.
+    pub(super) fn board_decide(
+        self: &Arc<Self>,
+        board_id: String,
+        decision_seq: Option<i64>,
+        option_id: Option<String>,
+        option_label: Option<String>,
+        custom_input: String,
+    ) -> Result<BoardDetail> {
+        let now = util::now_ms();
+        let custom_trimmed = custom_input.trim().to_string();
+        let opt_id_trimmed = option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let mut resolved_label = option_label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let mut resolved_desc: Option<String> = None;
+        let mut question_context: Option<String> = None;
+
+        let (event, run_and_summary) = {
+            let g = self.lock_inner();
+            let Some(summary) = g.store.board_summary(&board_id)? else {
+                bail!("board not found: {board_id}");
+            };
+            let events = g.store.board_events(&board_id, None, None)?;
+            let target_seq = decision_seq.or_else(|| active_pending_decision(summary.state, &events).map(|p| p.seq));
+            if let Some(seq) = target_seq
+                && let Some(ev) = events.iter().find(|e| e.seq == seq && e.kind == BoardEventKind::Decision)
+                && let Some(dec) =
+                    ev.control.as_ref().and_then(|c| serde_json::from_value::<BoardDecision>(c.clone()).ok())
+            {
+                question_context = Some(dec.question.clone());
+                if let Some(ref oid) = opt_id_trimmed
+                    && let Some(found) = dec.options.iter().find(|o| o.id == *oid)
+                {
+                    resolved_label = Some(found.label.clone());
+                    if !found.description.trim().is_empty() {
+                        resolved_desc = Some(found.description.trim().to_string());
+                    }
+                }
+            }
+
+            let reply = BoardDecisionReply {
+                decision_seq: target_seq,
+                option_id: opt_id_trimmed.clone(),
+                option_label: resolved_label.clone(),
+                custom_input: custom_trimmed.clone(),
+            };
+
+            let mut body_parts = Vec::new();
+            if let Some(seq) = target_seq {
+                body_parts.push(format!("针对 #{seq} 的决定："));
+            }
+            match (&resolved_label, custom_trimmed.is_empty()) {
+                (Some(label), true) => body_parts.push(format!("选择「{label}」")),
+                (Some(label), false) => body_parts.push(format!("选择「{label}」\n补充说明：{custom_trimmed}")),
+                (None, false) => body_parts.push(format!("自定义指示：{custom_trimmed}")),
+                (None, true) => bail!("decision requires selecting an option or entering custom instructions"),
+            }
+            let body = body_parts.join(" ");
+            let caller = self.board_caller(&g, "desktop:ui", Some(&board_id))?;
+            let ev = g.store.append_board_event(&BoardEventInput {
+                board_id: &board_id,
+                op_id: &Ulid::generate().to_string(),
+                author_addr: &caller.author_addr,
+                author_key: &caller.author_key,
+                caller_aliases: &caller.aliases,
+                is_local_owner: true,
+                kind: BoardEventKind::DecisionReply,
+                body: &body,
+                task: None,
+                meta: None,
+                decision: None,
+                decision_reply: Some(&reply),
+                archived: None,
+                files: &[],
+                now,
+            })?;
+            let run = self.load_workflow_run(&g, &board_id);
+            (ev, run.map(|r| (r, summary)))
+        };
+
+        if let Some((run, summary)) = run_and_summary {
+            let title = summary.title.clone();
+            let mut instruction =
+                format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 提交了决策（事件 `#{}`）：\n", event.seq);
+            if let Some(q) = question_context {
+                instruction.push_str(&format!("- 决策问题：{q}\n"));
+            }
+            if let Some(label) = resolved_label {
+                instruction.push_str(&format!("- 选中方案：{label}\n"));
+                if let Some(desc) = resolved_desc {
+                    instruction.push_str(&format!("- 方案说明：{desc}\n"));
+                }
+            }
+            if !custom_trimmed.is_empty() {
+                instruction.push_str(&format!("- 主人补充/自定义指示：{custom_trimmed}\n"));
+            }
+            instruction.push_str(
+                "\n请严格按照主人的决定继续推进：调用 `board(action: \"dispatch\", ...)` 派发对应阶段（修改或进入下一阶段）；若无需继续派发，直接用 `board(action: \"post\", ...)` 贴总结结束。不要再调用 `ask_user`。",
+            );
+            self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人决策：{title}"));
+        }
+
         self.board_detail(&board_id)
     }
 
@@ -2009,6 +2180,8 @@ impl Daemon {
             body: &event_body,
             task: None,
             meta: None,
+            decision: None,
+            decision_reply: None,
             archived: None,
             files: &[],
             now,
@@ -2413,6 +2586,8 @@ mod tests {
                     body: "working on it",
                     task: None,
                     meta: None,
+                    decision: None,
+                    decision_reply: None,
                     archived: None,
                     files: &[],
                     now: t0 + 2000,
@@ -2440,6 +2615,8 @@ mod tests {
                         note: Some("started".into()),
                     }),
                     meta: None,
+                    decision: None,
+                    decision_reply: None,
                     archived: None,
                     files: &[],
                     now: t0 + 3000,
@@ -2527,6 +2704,7 @@ mod tests {
                     note: None,
                 }),
                 meta: None,
+                decision: None,
                 files: Vec::new(),
             },
         )
@@ -2583,6 +2761,7 @@ mod tests {
                     note: None,
                 }),
                 meta: None,
+                decision: None,
                 files: Vec::new(),
             },
         );
@@ -2622,6 +2801,7 @@ mod tests {
                         note: Some("PR ready".into()),
                     }),
                     meta: None,
+                    decision: None,
                     files: Vec::new(),
                 },
             )
@@ -2687,6 +2867,7 @@ mod tests {
                 total_tasks: 2,
                 inactive: false,
                 pending_count: 0,
+                has_pending_decision: false,
                 stalled: false,
                 auth_error: false,
             },
@@ -2707,6 +2888,7 @@ mod tests {
             stalled: false,
             stall_since: None,
             pending_items: Vec::new(),
+            pending_decision: None,
             workflow: None,
             auth_error: None,
         };
@@ -2879,6 +3061,7 @@ mod tests {
                     note: None,
                 }),
                 meta: None,
+                decision: None,
                 files: Vec::new(),
             },
         )
@@ -3083,6 +3266,7 @@ mod tests {
                     note: None,
                 }),
                 meta: None,
+                decision: None,
                 files: Vec::new(),
             },
         )
@@ -3188,6 +3372,7 @@ mod tests {
                     note: None,
                 }),
                 meta: None,
+                decision: None,
                 files: Vec::new(),
             },
         )
@@ -3236,6 +3421,7 @@ mod tests {
                         note: None,
                     }),
                     meta: None,
+                    decision: None,
                     files: Vec::new(),
                 },
             )
@@ -3315,6 +3501,7 @@ mod tests {
                         note: None,
                     }),
                     meta: None,
+                    decision: None,
                     files: Vec::new(),
                 },
             )
@@ -3412,6 +3599,7 @@ mod tests {
                     body: "dispatched stage-2".into(),
                     task: None,
                     meta: None,
+                    decision: None,
                     files: Vec::new(),
                 },
             )
@@ -3646,5 +3834,95 @@ mod tests {
         assert!(!created2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn board_decision_card_posts_resolves_and_clears_pending_decision() {
+        let d = Arc::new(test_daemon(Config::default()));
+        reg(&d, "codex:lead", "lead", "/tmp/a", "codex");
+
+        let created: BoardDetail = serde_json::from_value(
+            d.board_action(
+                "codex:lead".into(),
+                BoardRequestAction::Create {
+                    title: "Decision flow".into(),
+                    goal: "Verify board decision cards".into(),
+                    tasks: Vec::new(),
+                    op_id: Some("op-dec-create".into()),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let bid = created.board.board_id.clone();
+
+        // Lead prompt must instruct posting a board decision card instead of calling ask_user.
+        let lead_prompt = build_board_lead_prompt(&bid, "Decision flow", "goal", "skill", None, None, None);
+        assert!(lead_prompt.contains("decision"));
+        assert!(lead_prompt.contains("严禁调用 `ask_user`"));
+
+        // Post a structured decision card.
+        let ev: BoardEvent = serde_json::from_value(
+            d.board_action(
+                "codex:lead".into(),
+                BoardRequestAction::Post {
+                    board_id: bid.clone(),
+                    op_id: Some("op-dec-1".into()),
+                    body: String::new(),
+                    task: None,
+                    meta: None,
+                    decision: Some(BoardDecision {
+                        question: "How should we handle the 3 review blockers?".into(),
+                        options: vec![
+                            BoardDecisionOption {
+                                id: "opt-1".into(),
+                                label: "Fix all 3 items".into(),
+                                description: "Bounce to previous stage".into(),
+                                recommended: true,
+                            },
+                            BoardDecisionOption {
+                                id: "opt-2".into(),
+                                label: "Proceed to next stage".into(),
+                                description: "Track remaining items later".into(),
+                                recommended: false,
+                            },
+                        ],
+                        ref_seq: Some(1),
+                        task_id: Some("stage-2".into()),
+                    }),
+                    files: Vec::new(),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ev.kind, BoardEventKind::Decision);
+
+        // Board detail and list both expose the unresolved pending decision.
+        let detail = d.board_detail(&bid).unwrap();
+        assert!(detail.board.has_pending_decision);
+        assert_eq!(detail.board.pending_count, 1);
+        let pending = detail.pending_decision.expect("pending_decision should be present");
+        assert_eq!(pending.seq, ev.seq);
+        assert_eq!(pending.decision.options.len(), 2);
+        assert!(pending.decision.options[0].recommended);
+
+        let list = d.boards(false).unwrap();
+        let row = list.iter().find(|b| b.board_id == bid).unwrap();
+        assert!(row.has_pending_decision);
+        assert_eq!(row.pending_count, 1);
+
+        // Submitting an owner decision records DecisionReply and clears pending_decision.
+        let after =
+            d.board_decide(bid.clone(), Some(ev.seq), Some("opt-1".into()), None, "Skip item 3".into()).unwrap();
+        assert!(!after.board.has_pending_decision);
+        assert!(after.pending_decision.is_none());
+        let reply_ev = after.events.last().unwrap();
+        assert_eq!(reply_ev.kind, BoardEventKind::DecisionReply);
+        let reply: BoardDecisionReply = serde_json::from_value(reply_ev.control.clone().unwrap()).unwrap();
+        assert_eq!(reply.decision_seq, Some(ev.seq));
+        assert_eq!(reply.option_id.as_deref(), Some("opt-1"));
+        assert_eq!(reply.option_label.as_deref(), Some("Fix all 3 items"));
+        assert_eq!(reply.custom_input, "Skip item 3");
     }
 }

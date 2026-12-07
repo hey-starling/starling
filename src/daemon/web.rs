@@ -337,6 +337,7 @@ impl Gui {
                 | Request::BoardDetail { .. }
                 | Request::BoardStart { .. }
                 | Request::BoardAdvance { .. }
+                | Request::BoardDecide { .. }
                 | Request::BoardRecoverAuth { .. }
                 | Request::Board { action: BoardRequestAction::Archive { .. }, .. }
         ) {
@@ -577,6 +578,7 @@ mod tests {
                 body: "Proposal".into(),
                 task: None,
                 meta: None,
+                decision: None,
                 files: files.clone(),
             },
         )

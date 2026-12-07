@@ -877,6 +877,121 @@ test("board auth error renders persistent detail banner, list flag, and recoverB
   assert.deepEqual(recoverCall, { op: "board_recover_auth", args: { board_id: "b-auth" } });
 });
 
+test("board decision card renders recommended options, fallback blocked options, and submits board_decide", async () => {
+  const mod = loadBoardContext();
+  const detailWithDecision = {
+    board: {
+      board_id: "b-dec",
+      title: "Workflow migration",
+      state: "active",
+      done_tasks: 1,
+      total_tasks: 3,
+      has_pending_decision: true,
+      pending_count: 1,
+    },
+    tasks: [{ task_id: "stage-2", title: "Review", state: "blocked", assignee: "chunlin/codex" }],
+    events: [
+      {
+        seq: 9,
+        author_addr: "chunlin/codex",
+        kind: "task_upsert",
+        body: "3 blocking items remain",
+        control: { task_id: "stage-2", state: "blocked" },
+        created_at: 2000,
+      },
+      {
+        seq: 10,
+        author_addr: "chunlin/lead",
+        kind: "decision",
+        body: "Choose how to handle the 3 blockers",
+        control: {
+          question: "Choose how to handle the 3 blockers",
+          ref_seq: 9,
+          task_id: "stage-2",
+          options: [
+            { id: "opt-1", label: "Fix all 3 items", description: "Bounce to stage-1", recommended: true },
+            { id: "opt-2", label: "Defer to follow-up", description: "Proceed to stage-3", recommended: false },
+          ],
+        },
+        created_at: 3000,
+      },
+    ],
+    pending_decision: {
+      seq: 10,
+      author_addr: "chunlin/lead",
+      created_at: 3000,
+      question: "Choose how to handle the 3 blockers",
+      ref_seq: 9,
+      task_id: "stage-2",
+      options: [
+        { id: "opt-1", label: "Fix all 3 items", description: "Bounce to stage-1", recommended: true },
+        { id: "opt-2", label: "Defer to follow-up", description: "Proceed to stage-3", recommended: false },
+      ],
+    },
+  };
+
+  const listHtml = mod.renderBoardListHtml([detailWithDecision.board]);
+  assert.match(listHtml, /board-row-flag is-decision/);
+
+  const detailHtml = mod.renderBoardDetailHtml(detailWithDecision);
+  assert.match(detailHtml, /data-board-decision="1"/);
+  assert.match(detailHtml, /data-option-id="opt-1"[^>]*aria-pressed="true"/);
+  assert.match(detailHtml, /data-option-id="opt-2"[^>]*aria-pressed="false"/);
+  assert.match(detailHtml, /data-decision-input="custom"/);
+  assert.match(detailHtml, /data-board-seq="9"/);
+
+  // Fallback decision card appears when a workflow task is blocked without an explicit pending_decision
+  const fallbackHtml = mod.renderBoardDetailHtml({
+    board: { board_id: "b-fb", title: "Blocked flow", state: "active" },
+    workflow: { project: "starling", workflow_name: "default", stages: [] },
+    tasks: [{ task_id: "stage-2", title: "Review", state: "blocked", assignee: "chunlin/codex" }],
+    events: [
+      {
+        seq: 7,
+        author_addr: "chunlin/codex",
+        kind: "task_upsert",
+        body: "Still blocked",
+        control: { task_id: "stage-2", state: "blocked" },
+        created_at: 2000,
+      },
+    ],
+  });
+  assert.match(fallbackHtml, /data-board-decision="1"/);
+  assert.match(fallbackHtml, /data-option-id="fallback-bounce"/);
+  assert.match(fallbackHtml, /data-option-id="fallback-continue"/);
+
+  // Client decideBoard sends board_decide RPC with selected option and custom note
+  const calls = [];
+  const client = mod.createBoardClient({
+    async call(op, args) {
+      calls.push({ op, args });
+      if (op === "board_decide") {
+        return { board: { board_id: args.board_id, title: "Workflow migration", state: "active" }, tasks: [], events: [] };
+      }
+      if (op === "boards") return [];
+      return {};
+    },
+  });
+  await client.decideBoard({
+    boardId: "b-dec",
+    decisionSeq: 10,
+    optionId: "opt-1",
+    optionLabel: "Fix all 3 items",
+    customInput: "Skip item 3 for now",
+  });
+  const req = JSON.parse(JSON.stringify(calls.find((c) => c.op === "board_decide")));
+  assert.deepEqual(req, {
+    op: "board_decide",
+    args: {
+      board_id: "b-dec",
+      decision_seq: 10,
+      option_id: "opt-1",
+      option_label: "Fix all 3 items",
+      custom_input: "Skip item 3 for now",
+    },
+  });
+});
+
 test("board.js and projects.html stay compliant with strict CSP and wire #board-nav / #board-content", () => {
   assert.match(projectsHtml, /<script src="\/board\.js" defer><\/script>/);
   assert.match(projectsHtml, /id="board-nav"/);
