@@ -136,11 +136,20 @@ async function request(path, options = {}, timeoutMs = 20000) {
   }
   if (response.status === 401) {
     csrf = undefined;
-    throw Error(
-      globalThis.peerlyI18n?.isEn()
-        ? "This window session expired. Close and reopen the window."
-        : "窗口已过期，请关闭窗口后重新打开。",
-    );
+    const message = globalThis.peerlyI18n?.isEn()
+      ? "This window session expired. Close and reopen the window."
+      : "窗口已过期，请关闭窗口后重新打开。";
+    if (
+      typeof loaded !== "undefined" &&
+      loaded &&
+      typeof nativeBridge !== "undefined" &&
+      nativeBridge &&
+      !autoReconnectTried
+    ) {
+      autoReconnectTried = true;
+      await requestNativeReconnect(message);
+    }
+    throw Error(message);
   }
   return response;
 }
@@ -1236,6 +1245,7 @@ function openProject(path) {
 }
 
 function toast(message, error = false) {
+  if (error && initialLoadState?.kind === "reconnecting") return;
   const node = $("#toast"),
     version = ++toastVersion,
     style = node.hidden ? null : getComputedStyle(node);
@@ -2283,10 +2293,24 @@ function renderInitialReconnecting() {
 }
 async function requestNativeReconnect(fallbackMessage) {
   if (!nativeBridge) return false;
+  const pane =
+    pendingPane ||
+    (room?.active?.()
+      ? "room"
+      : typeof boards !== "undefined" && boards?.active?.()
+        ? "boards"
+        : null);
+  pendingPane = pane;
+  if (loaded) {
+    loaded = false;
+    if (grokProjects?.active?.()) grokProjects.leave?.();
+    if (room?.active?.()) room.leave?.();
+    if (typeof boards !== "undefined" && boards?.active?.()) boards.leave?.();
+  }
   clearTimeout(autoReconnectTimer);
   renderInitialReconnecting();
   try {
-    if ((await nativeBridge.postMessage({ op: "reconnect", pane: pendingPane })) === true) {
+    if ((await nativeBridge.postMessage({ op: "reconnect", pane })) === true) {
       autoReconnectTimer = setTimeout(() => {
         if (!loaded) renderInitialError(fallbackMessage);
       }, 12000);
