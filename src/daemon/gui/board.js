@@ -210,21 +210,77 @@ function pendingItemOpenUrl(item) {
   return `starling://messages/${encodeURIComponent(messageId)}`;
 }
 
+function sanitizeBoardLinkUrl(raw) {
+  if (!/^https?:\/\/[^/\\?#\s]/i.test(raw)) return null;
+  try {
+    return new URL(raw).href;
+  } catch {
+    return null;
+  }
+}
+
+// Keep balanced delimiters in paths and IPv6 hosts. Leave surrounding prose outside the link.
+function boardLinkEnd(text, start, markdown) {
+  const delimiter = markdown ? /[\s<>`]/ : /[\s<>"`，。；：！？、（）【】「」“”‘’]/;
+  const closing = [];
+  let end = start;
+  for (; end < text.length; end++) {
+    const ch = text[end];
+    if (delimiter.test(ch)) break;
+    if (ch === "(") closing.push(")");
+    if (!markdown && ch === "[") closing.push("]");
+    if (ch === ")" || (!markdown && ch === "]")) {
+      if (ch !== closing.pop()) break;
+    }
+  }
+  return end;
+}
+
 function renderSeqBody(text, esc = boardDefaultEsc) {
-  const codeTokens = [];
-  const raw = String(text ?? "").replace(/`([^`\n]+)`/g, (_, code) => {
-    const idx = codeTokens.length;
-    codeTokens.push(`<code class="board-inline-code">${esc(code)}</code>`);
-    return `\u0000CODE${idx}\u0000`;
-  });
-  let html = esc(raw);
+  const source = String(text ?? "").replace(/\0/g, "\uFFFD");
+  const tokens = [];
+  const inline = /`([^`\n]+)`|\[([^\[\]\n]*)\]\((?=https?:\/\/)|<(https?:\/\/[^\s<>]+)>|\bhttps?:\/\//gi;
+  let raw = "";
+  let cursor = 0;
+  let match;
+  while ((match = inline.exec(source))) {
+    const [, code, label, angleUrl] = match;
+    let token;
+    if (code !== undefined) {
+      token = `<code class="board-inline-code">${esc(code)}</code>`;
+    } else {
+      let url = angleUrl;
+      if (!url) {
+        const markdown = label !== undefined;
+        const start = markdown ? inline.lastIndex : match.index;
+        const end = boardLinkEnd(source, start, markdown);
+        if (markdown && source[end] !== ")") continue;
+        url = source.slice(start, end);
+        if (!markdown) {
+          url = url.replace(/[.,;:!?'…]+$/, "");
+          if (url.endsWith("*")) {
+            const opener = source.slice(cursor, start).match(/(?:^|[\s(（:：])(\*{1,2})[^*\n]*$/);
+            if (opener && url.endsWith(opener[1])) url = url.slice(0, -opener[1].length);
+          }
+        }
+        inline.lastIndex = markdown ? end + 1 : start + url.length;
+      }
+      const href = sanitizeBoardLinkUrl(url);
+      if (!href) continue;
+      token = `<a class="board-md-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(label ?? url)}</a>`;
+    }
+    raw += source.slice(cursor, match.index) + `\u0000${tokens.length}\u0000`;
+    tokens.push(token);
+    cursor = inline.lastIndex;
+  }
+  let html = esc(raw + source.slice(cursor));
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   html = html.replace(/(^|[\s(（[【,，。:：;；])\*([^*\n]+)\*(?=[\s)）\]】,，。:：;；!?！？]|$)/g, "$1<em>$2</em>");
   html = html.replace(
     /(^|[\s(（[【,，。:：;；>])#(\d+)\b/g,
     '$1<button type="button" class="board-seq-ref" data-board-seq="$2">#$2</button>',
   );
-  return html.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+  return html.replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[i]);
 }
 
 function renderBoardMarkdown(text, esc = boardDefaultEsc) {
@@ -630,7 +686,7 @@ function renderTaskRowHtml(task, esc, inlineActionsHtml = "") {
         </span>
         <div class="board-task-line">
           <span class="board-task-title">${esc(task.title || task.task_id)}</span>
-          <span class="board-task-assignee">${esc(assignee)}</span>
+          <span class="board-task-assignee">${task.assignee ? esc(assignee) : renderSeqBody(assignee, esc)}</span>
           ${detailParts.length ? `<span class="board-task-detail">${detailParts.join('<span class="board-dot-sep">·</span>')}</span>` : ""}
         </div>
       </div>
@@ -1191,6 +1247,7 @@ function mountBoard({
   call,
   esc = boardDefaultEsc,
   toast,
+  nativeBridge,
   openUrl = defaultOpenExternalUrl,
   getProjects = () => [],
   getHostAgentsReport = () => null,
@@ -1344,6 +1401,18 @@ function mountBoard({
   });
 
   pane?.addEventListener("click", async (event) => {
+    const link = event.target.closest("a.board-md-link");
+    if (link) {
+      if (!nativeBridge) return;
+      event.preventDefault();
+      try {
+        if ((await nativeBridge.postMessage({ op: "openExternalUrl", url: link.href })) === true) return;
+      } catch {
+        // A refused bridge request and a failed system launch use the same retry message.
+      }
+      toast?.(boardT("无法打开链接，请重试。", "Could not open the link. Please try again."), true);
+      return;
+    }
     const clickedInsideDd = Boolean(event.target.closest("[data-board-dd]"));
     const hadOpenDd = Boolean(creating && createForm?.openDd);
     if (hadOpenDd && !clickedInsideDd) {

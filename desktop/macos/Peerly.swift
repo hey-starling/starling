@@ -163,6 +163,13 @@ final class ProjectWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
             && url.user == nil && url.password == nil && url.path == "/projects" && url.query == nil
     }
 
+    static func externalURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty
+        else { return nil }
+        return url
+    }
+
     func show(_ url: URL, pendingPane: String? = nil) {
         origin = url
         self.pendingPane = pendingPane
@@ -350,6 +357,13 @@ final class ProjectWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
         }
         if op == "openFeishuConsole" {
             replyHandler(NSWorkspace.shared.open(URL(string: "https://open.feishu.cn/app")!), nil)
+            return
+        }
+        if op == "openExternalUrl" {
+            guard let raw = (message.body as? [String: Any])?["url"] as? String,
+                  let url = Self.externalURL(raw)
+            else { replyHandler(nil, "refused"); return }
+            replyHandler(NSWorkspace.shared.open(url), nil)
             return
         }
         if op == "reconnect" {
@@ -956,6 +970,15 @@ final class PeerlyApp: NSObject, NSApplicationDelegate, UNUserNotificationCenter
             precondition(!ProjectWindow.allows(URL(string: raw)!, from: projects), raw)
         }
         print("PASS project window keeps the one-time token and rejects non-project or external navigation")
+        for raw in ["http://example.com", "HTTPS://example.com/pull/99?q=1#123"] {
+            precondition(ProjectWindow.externalURL(raw)?.absoluteString == raw, raw)
+        }
+        for raw in ["", "/relative", "//example.com", "http://", "https:///path", "https:example.com",
+                    "javascript:alert(1)", "data:text/plain,test", "file:///tmp/file",
+                    "starling://messages/id", "codex://threads/id"] {
+            precondition(ProjectWindow.externalURL(raw) == nil, raw)
+        }
+        print("PASS board external URLs require HTTP or HTTPS and a host")
         let dragWindow = PeerlyWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
             styleMask: [.titled, .closable, .fullSizeContentView],

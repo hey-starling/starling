@@ -3214,6 +3214,15 @@ dialog::backdrop {
   font-weight: 600;
   color: var(--text);
 }
+.board-md-link {
+  color: var(--accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.board-md-link:hover,
+.board-md-link:focus-visible {
+  text-decoration: underline;
+}
 .board-md-p {
   margin: 0;
 }

@@ -26,6 +26,7 @@ function loadBoardContext(lang = "zh") {
     RegExp,
     Error,
     Promise,
+    URL,
     encodeURIComponent,
     setTimeout,
     clearTimeout,
@@ -463,6 +464,105 @@ test("renderBoardMarkdown renders bold, italic, inline code, lists, code blocks,
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /<blockquote class="board-md-quote">注意：不要写冗余状态<\/blockquote>/);
   assert.match(html, /<pre class="board-md-pre"><code>let ok = true; \/\/ #99<\/code><\/pre>/);
+});
+
+test("board links render in published PR posts, expanded details and visible task notes", () => {
+  const mod = loadBoardContext();
+  const pr = "https://example.com/org/repo/pull/99";
+  const note = `[PR](${pr})`;
+  const html = mod.renderBoardDetailHtml({
+    tasks: [
+      { task_id: "assigned", state: "review", assignee: "alice", note },
+      { task_id: "unassigned", state: "queued", note },
+    ],
+    events: [{ seq: 1, body: `已提交并创建 PR：${pr}\n- 分支：\`fix\` → \`main\`\n---\n<${pr}#123>，见 #1` }],
+  }, { expandedSeqs: new Set([1]) });
+  const anchor = (url, label) =>
+    `<a class="board-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  assert.ok(html.includes(`已提交并创建 PR：${anchor(pr, pr)}`), "published PR URL is a link");
+  assert.ok(html.includes(`${anchor(pr + "#123", pr + "#123")}，见 <button`));
+  assert.ok(html.includes(`class="board-task-note">${anchor(pr, "PR")}</span>`));
+  assert.ok(html.includes(`class="board-task-assignee">${anchor(pr, "PR")}</span>`));
+  assert.deepEqual([...html.matchAll(/data-board-seq="(\d+)"[^>]*>#\d+<\/button>/g)].map(m => m[1]), ["1", "1"]);
+});
+
+test("board links preserve URL characters, escape labels and exclude punctuation and code", () => {
+  const mod = loadBoardContext();
+  const url = "http://example.com/wiki/Foo_(bar)?q=*fix*&n=2#123";
+  const href = url.replace("&", "&amp;");
+  const html = mod.renderBoardMarkdown([
+    `**[<PR> & #9](${url})**，<${url}>。(${url}). 裸链接：${url}，见 #3`,
+    `\`${url}\` [bad](javascript:alert(1)) <file:///tmp/a> data:text/plain,x`,
+    "[bad](data:text/html,no) [empty](https://) <https:///path> <https://bad:port>",
+    "\`\`\`", url, "\`\`\`",
+  ].join("\n"));
+  const hrefs = [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(hrefs, Array(4).fill(href));
+  assert.match(html, /&lt;PR&gt; &amp; #9<\/a><\/strong>/);
+  assert.match(html, /#123<\/a>\)\./);
+  assert.deepEqual([...html.matchAll(/data-board-seq="(\d+)"/g)].map(m => m[1]), ["3"]);
+  assert.ok(html.includes(`<code class="board-inline-code">${href}</code>`));
+  assert.ok(html.includes(`<pre class="board-md-pre"><code>${href}</code></pre>`));
+  const wrapped = mod.renderSeqBody("**PR: https://example.com/pr** [http://[::1]/wiki/Dog's_(life)]");
+  assert.match(wrapped, /<strong>PR: <a [^>]*href="https:\/\/example.com\/pr"[^>]*>[^<]+<\/a><\/strong>/);
+  assert.match(wrapped, /href="http:\/\/\[::1\]\/wiki\/Dog&#39;s_\(life\)"[^>]*>[^<]+<\/a>\]/);
+});
+
+test("external clicks bypass collapsible and session rows while #seq still expands and scrolls", async () => {
+  const url = "https://example.com/org/repo/pull/99#123";
+  for (const desktop of [false, true]) {
+    const mod = loadBoardContext();
+    const listeners = {};
+    const scrolls = [];
+    const pane = {
+      addEventListener(name, handler) { listeners[name] = handler; },
+      querySelector(id) { return { scrollIntoView() { scrolls.push(id); } }; },
+    };
+    mod.document = {
+      querySelector(selector) { return selector === "#board-content" ? pane : null; },
+      addEventListener() {},
+    };
+    const messages = [];
+    const sessions = [];
+    const notices = [];
+    let opened = true;
+    const board = mod.mountBoard({
+      nativeBridge: desktop && { postMessage(msg) { messages.push({ ...msg }); return opened; } },
+      toast: (...args) => notices.push(args),
+      openUrl: value => sessions.push(value),
+      call: async () => ({ tasks: [{ task_id: "t", can_open: true, open_message_id: "m" }] }),
+    });
+    async function click(elements) {
+      let prevented = false;
+      await listeners.click({
+        target: { closest: selector => elements[selector] },
+        preventDefault() { prevented = true; },
+      });
+      return prevented;
+    }
+    const row = { ".board-event-row.is-collapsible": { dataset: { seqRow: "9" } } };
+    const task = { "[data-board-session]": { dataset: { boardSession: "t" } } };
+    const link = { "a.board-md-link": { href: url } };
+    await click({ "[data-board-id]": { dataset: { boardId: "b" } } });
+    assert.equal(await click({ ...row, ...link }), desktop);
+    assert.equal(await click({ ...task, ...link }), desktop);
+    assert.deepEqual(messages, desktop ? Array(2).fill({ op: "openExternalUrl", url }) : []);
+    assert.deepEqual(sessions, []);
+    assert.equal(board.view().expandedSeqs.size, 0);
+    assert.deepEqual(notices, []);
+    if (desktop) {
+      opened = false;
+      await click({ ...row, ...link });
+      assert.equal(notices.length, 1);
+      assert.equal(board.view().expandedSeqs.size, 0);
+    }
+    await click({ ...row, "[data-board-seq]": { dataset: { boardSeq: "3" } } });
+    assert.equal(board.view().highlightSeq, 3);
+    assert.deepEqual([...board.view().expandedSeqs], [3]);
+    assert.deepEqual(scrolls, ["#board-seq-3"]);
+    await click(task);
+    assert.deepEqual(sessions, ["starling://messages/m"]);
+  }
 });
 
 test("task composer shows one input above the project and workflow choices", () => {
