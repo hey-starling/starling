@@ -508,6 +508,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_seq: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        ref_seq: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         option_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         option_label: Option<String>,
@@ -1573,6 +1575,9 @@ pub struct BoardDecision {
 pub struct BoardDecisionReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_seq: Option<i64>,
+    /// Blocking task event answered by a fallback card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_seq: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

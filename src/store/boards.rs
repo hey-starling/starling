@@ -544,6 +544,7 @@ impl Store {
                 }
                 let normalized = BoardDecisionReply {
                     decision_seq: reply.decision_seq,
+                    ref_seq: reply.ref_seq.filter(|&seq| seq > 0),
                     option_id: reply.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
                     option_label: reply
                         .option_label

@@ -769,11 +769,65 @@ function splitBoardSummaryBody(raw) {
   return { summary: text.trim(), detail: "" };
 }
 
+// Replay the ordered floors so a reply closes the round its card displayed.
+function nextUnansweredBlock(tasks, events) {
+  const isBlocked = (task) => String(task?.state || "").toLowerCase() === "blocked";
+  const blocked = new Map();
+  const blockBySeq = new Map();
+  const decisionBlock = new Map();
+  const answered = new Set();
+
+  // Older task snapshots can have no corresponding task event (and thus no floor).
+  for (const task of tasks) {
+    if (isBlocked(task)) blocked.set(task.task_id, { taskId: task.task_id, seq: null });
+  }
+  if (!blocked.size) return null;
+  for (const ev of events) {
+    if (ev?.kind === "task_upsert") blocked.delete(ev.control?.task_id);
+  }
+
+  for (const ev of events) {
+    if (!ev) continue;
+    const { task_id: taskId, decision_seq: decisionSeq, ref_seq: refSeq } = ev.control || {};
+    if (ev.kind === "task_upsert" && taskId) {
+      if (isBlocked(ev.control)) {
+        const block = { taskId, seq: ev.seq };
+        blocked.set(taskId, block);
+        blockBySeq.set(ev.seq, block);
+      } else {
+        blocked.delete(taskId);
+      }
+    } else if (ev.kind === "decision") {
+      const ref = blockBySeq.get(refSeq);
+      // A decision can cite discussion on another floor. Use the task as of publication.
+      decisionBlock.set(ev.seq, ref && (!taskId || ref.taskId === taskId) ? ref : blocked.get(taskId));
+    } else if (ev.kind === "decision_reply") {
+      let block;
+      if (decisionSeq > 0) {
+        block = decisionBlock.get(decisionSeq);
+      } else if (refSeq > 0) {
+        block = blockBySeq.get(refSeq);
+      } else {
+        // The old UI kept showing the first blocked task, even after repeated replies.
+        const first = tasks.find((task) => blocked.has(task?.task_id));
+        if (first) block = blocked.get(first.task_id);
+      }
+      if (block) answered.add(block);
+    }
+  }
+
+  for (const task of tasks) {
+    const block = blocked.get(task?.task_id);
+    if (isBlocked(task) && block && !answered.has(block)) return { task, refSeq: block.seq };
+  }
+  return null;
+}
+
 function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
-  if (isArchived || sandboxNetBlock) return null;
   const board = detail?.board || detail || {};
   const boardId = board.board_id || "";
-  const pending = detail?.pending_decision;
+  const canDecide = !isArchived && !sandboxNetBlock;
+  const pending = canDecide && detail?.pending_decision;
   if (pending && Array.isArray(pending.options) && pending.options.length > 0) {
     const seq = Number(pending.seq || 0);
     return {
@@ -789,27 +843,34 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
         recommended: Boolean(opt?.recommended),
       })),
       isFallback: false,
+      resolved: false,
     };
   }
   const workflow = detail?.workflow;
   const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
-  if (!workflow) return null;
-  const blockedTask = tasks.find((t) => t && String(t.state || "").toLowerCase() === "blocked");
-  if (!blockedTask) return null;
   const events = Array.isArray(detail?.events) ? detail.events : [];
-  const latestBlockedEv = [...events]
-    .reverse()
-    .find(
-      (ev) =>
-        ev &&
-        ev.kind === "task_upsert" &&
-        ev.control?.task_id === blockedTask.task_id &&
-        String(ev.control?.state || "").toLowerCase() === "blocked",
-    );
+  const block = canDecide && workflow && nextUnansweredBlock(tasks, events);
+  if (!block) {
+    const reply = [...events].reverse().find((ev) => ev?.kind === "decision_reply");
+    if (!reply) return null;
+    const saved = reply.control || {};
+    let label = saved.option_label;
+    if (!label && saved.decision_seq && saved.option_id) {
+      const decision = events.find((ev) => ev?.seq === saved.decision_seq && ev.kind === "decision");
+      label = decision?.control?.options?.find((opt) => opt.id === saved.option_id)?.label;
+    }
+    return {
+      resolved: true,
+      reply,
+      label: label || "",
+      notes: saved.custom_input || "",
+    };
+  }
+  const { task: blockedTask, refSeq } = block;
   return {
-    key: `${boardId}:fallback:${blockedTask.task_id}:${latestBlockedEv?.seq || 0}`,
+    key: `${boardId}:fallback:${blockedTask.task_id}:${refSeq || 0}`,
     decisionSeq: null,
-    refSeq: latestBlockedEv?.seq ? Number(latestBlockedEv.seq) : null,
+    refSeq,
     taskId: blockedTask.task_id,
     question: boardT(
       `阶段「${blockedTask.title || blockedTask.task_id}」当前受阻，请选择推进方式或输入自定义指示：`,
@@ -836,11 +897,26 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
       },
     ],
     isFallback: true,
+    resolved: false,
   };
 }
 
 function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
   if (!decisionView) return "";
+  if (decisionView.resolved) {
+    const { reply, label, notes } = decisionView;
+    const record = [`#${reply.seq}`, reply.author_addr, formatBoardTimestamp(reply.created_at)].filter(Boolean);
+    return `
+      <section class="board-decision-panel is-resolved" data-decision-resolved="1">
+        <div class="board-decision-head">
+          <span class="board-decision-badge">${esc(boardT("已决策", "Decision recorded"))}</span>
+          <span class="board-event-time">${esc(record.join(" · "))}</span>
+        </div>
+        <p class="board-decision-result">${esc(label || notes || reply.body)}</p>
+        ${label && notes ? `<p class="board-decision-notes">${esc(notes)}</p>` : ""}
+      </section>
+    `;
+  }
   const recommendedOpt = decisionView.options.find((o) => o.recommended);
   const selectedId =
     draft && draft.touched
@@ -1285,6 +1361,13 @@ function createBoardClient({ call, onUpdate }) {
     onUpdate?.({ ...state, expandedSeqs: new Set(state.expandedSeqs) });
   }
 
+  function canApplyDetail(boardId, detail) {
+    // An in-flight poll can arrive after the reply and reopen the card with an older snapshot.
+    const currentBoard = state.detail?.board;
+    return state.selectedId === boardId &&
+      !(currentBoard?.board_id === boardId && detail?.board?.head_seq < currentBoard.head_seq);
+  }
+
   async function refreshList() {
     state.loading = true;
     state.error = "";
@@ -1313,7 +1396,7 @@ function createBoardClient({ call, onUpdate }) {
     if (!boardId) return null;
     try {
       const res = await call("board_detail", { board_id: boardId });
-      if (state.selectedId === boardId) {
+      if (canApplyDetail(boardId, res)) {
         state.detail = res;
         state.error = "";
         emit();
@@ -1432,6 +1515,7 @@ function createBoardClient({ call, onUpdate }) {
   async function decideBoard({
     boardId,
     decisionSeq = null,
+    refSeq = null,
     optionId = null,
     optionLabel = null,
     customInput = "",
@@ -1440,12 +1524,13 @@ function createBoardClient({ call, onUpdate }) {
     const payload = {
       board_id: boardId,
       decision_seq: decisionSeq ?? null,
+      ref_seq: refSeq,
       option_id: optionId || null,
       option_label: optionLabel || null,
       custom_input: String(customInput || ""),
     };
     const res = await call("board_decide", payload);
-    if (state.selectedId === boardId && res) {
+    if (res && canApplyDetail(boardId, res)) {
       state.detail = res;
       emit();
     }
@@ -1522,13 +1607,14 @@ function mountBoard({
   const dismissedSandboxPrompts = new Set();
   const decisionDrafts = new Map();
 
-  function currentDecisionView(view = current || client.view()) {
+  function currentPendingDecision(view = current || client.view()) {
     if (!view?.selectedId || !view?.detail) return null;
     const board = view.detail?.board || view.detail || {};
     const isArchived = board.state === "archived";
     const hostReport = getHostAgentsReport?.() || null;
     const sandboxNetBlock = detectCodexSandboxNetworkBlock(view.detail, hostReport);
-    return resolveBoardDecisionView(view.detail, isArchived, sandboxNetBlock);
+    const decision = resolveBoardDecisionView(view.detail, isArchived, sandboxNetBlock);
+    return decision?.resolved ? null : decision;
   }
 
   function ensureDecisionDraft(decisionView) {
@@ -1550,7 +1636,7 @@ function mountBoard({
   async function submitDecision(decisionKey) {
     const view = current || client.view();
     const boardId = view?.selectedId;
-    const decisionView = currentDecisionView(view);
+    const decisionView = currentPendingDecision(view);
     if (!boardId || !decisionView || (decisionKey && decisionView.key !== decisionKey)) return;
     const draft = ensureDecisionDraft(decisionView);
     if (!draft || draft.busy) return;
@@ -1564,11 +1650,14 @@ function mountBoard({
       await client.decideBoard({
         boardId,
         decisionSeq: decisionView.decisionSeq,
+        refSeq: decisionView.isFallback ? decisionView.refSeq : null,
         optionId: selectedOpt ? selectedOpt.id : null,
         optionLabel: selectedOpt ? selectedOpt.label : null,
         customInput,
       });
       decisionDrafts.delete(decisionView.key);
+      // The reply already rendered its successor. Only this card could still show the busy draft.
+      if (currentPendingDecision()?.key === decisionView.key) renderPane(current || client.view());
       toast?.(boardT("已提交决策，正在唤醒调度者继续推进", "Decision submitted; waking Lead Agent"));
     } catch (err) {
       draft.busy = false;
@@ -1718,10 +1807,9 @@ function mountBoard({
         !view.selectedId &&
         typeof document !== "undefined" &&
         Boolean(document.activeElement?.closest?.("[data-board-create]"));
-      const editingDecision =
-        Boolean(view.selectedId) &&
-        typeof document !== "undefined" &&
-        Boolean(document.activeElement?.closest?.("[data-board-decision]"));
+      const focusedKey = typeof document !== "undefined" &&
+        document.activeElement?.closest?.("[data-board-decision]")?.dataset.decisionKey;
+      const editingDecision = focusedKey && focusedKey === currentPendingDecision(view)?.key;
       if (!editingCreate && !editingDecision) {
         renderPane(view);
       }
@@ -1732,7 +1820,7 @@ function mountBoard({
 
   pane?.addEventListener("input", (event) => {
     if (event.target.dataset?.decisionInput === "custom") {
-      const decisionView = currentDecisionView();
+      const decisionView = currentPendingDecision();
       const key = event.target.dataset.decisionKey || decisionView?.key;
       if (!decisionView || decisionView.key !== key) return;
       const draft = ensureDecisionDraft(decisionView);
@@ -1909,7 +1997,7 @@ function mountBoard({
         const url = actionBtn.dataset.openUrl;
         if (url) openUrl(url);
       } else if (action === "decision-select") {
-        const decisionView = currentDecisionView();
+        const decisionView = currentPendingDecision();
         const key = actionBtn.dataset.decisionKey || decisionView?.key;
         const optionId = actionBtn.dataset.optionId || "";
         if (decisionView && decisionView.key === key && optionId) {
