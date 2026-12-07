@@ -22,16 +22,13 @@ use std::{
 use tokio::net::TcpListener;
 
 const LAUNCH_TTL: Duration = Duration::from_secs(60);
-const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_SESSIONS: usize = 32;
 const MAX_BODY: usize = 256 * 1024;
 type HttpResponse = Response<Full<Bytes>>;
 
 struct Session {
     csrf: String,
-    /// Login time. Twelve hours after this the window is signed out, however recently it was used.
-    at: Instant,
-    /// Last successful authentication. A full table drops the session idle the longest, not the one opened first.
+    /// Last successful authentication. A full table drops the session idle the longest.
     used: Instant,
 }
 #[derive(Default)]
@@ -92,15 +89,13 @@ impl Gui {
             return Ok(None);
         }
         let (cookie, csrf) = (secret()?, secret()?);
-        auth.sessions.retain(|_, s| s.at.elapsed() < SESSION_TTL);
         // The window open the longest may be the one still refreshing. Drop whichever has been idle the longest.
         while auth.sessions.len() >= MAX_SESSIONS {
             let idle = auth.sessions.iter().min_by_key(|(_, s)| s.used).map(|(key, _)| key.clone());
             let Some(idle) = idle else { break };
             auth.sessions.remove(&idle);
         }
-        let now = Instant::now();
-        auth.sessions.insert(cookie.clone(), Session { csrf: csrf.clone(), at: now, used: now });
+        auth.sessions.insert(cookie.clone(), Session { csrf: csrf.clone(), used: Instant::now() });
         Ok(Some((cookie, csrf)))
     }
 
@@ -120,9 +115,6 @@ impl Gui {
         }
         let mut auth = self.auth.lock().unwrap();
         let s = auth.sessions.get_mut(values[0])?;
-        if s.at.elapsed() >= SESSION_TTL {
-            return None;
-        }
         s.used = Instant::now();
         Some(s.csrf.clone())
     }
@@ -283,13 +275,7 @@ impl Gui {
                     let mut res = response(StatusCode::OK, "application/json", json!({"csrf":csrf}).to_string());
                     res.headers_mut().insert(
                         header::SET_COOKIE,
-                        format!(
-                            "{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
-                            self.cookie,
-                            SESSION_TTL.as_secs()
-                        )
-                        .parse()
-                        .unwrap(),
+                        format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/", self.cookie).parse().unwrap(),
                     );
                     res
                 }
@@ -544,7 +530,8 @@ mod tests {
         let res = gui.request(d, req("POST", "/auth", None, None, &json!({"token":token}).to_string())).await;
         assert_eq!(res.status(), StatusCode::OK);
         let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
-        assert!(cookie.contains("HttpOnly; SameSite=Strict; Path=/; Max-Age=43200"));
+        assert!(cookie.contains("HttpOnly; SameSite=Strict; Path=/"));
+        assert!(!cookie.contains("Max-Age="));
         let body: serde_json::Value =
             serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
         (cookie.split(';').next().unwrap().into(), body["csrf"].as_str().unwrap().into())
@@ -702,12 +689,10 @@ mod tests {
         assert!(gui.exchange(token).unwrap().is_none());
         gui.auth.lock().unwrap().launches.insert("old".into(), Instant::now() - LAUNCH_TTL);
         assert!(gui.exchange("old").unwrap().is_none());
-        gui.auth.lock().unwrap().sessions.get_mut(cookie.split('=').nth(1).unwrap()).unwrap().at =
-            Instant::now() - SESSION_TTL;
-        assert_eq!(
-            gui.request(&d, req("GET", "/api/session", Some(&cookie), None, "")).await.status(),
-            StatusCode::UNAUTHORIZED
-        );
+        if let Some(old) = Instant::now().checked_sub(Duration::from_secs(48 * 60 * 60)) {
+            gui.auth.lock().unwrap().sessions.get_mut(cookie.split('=').nth(1).unwrap()).unwrap().used = old;
+        }
+        assert_eq!(gui.request(&d, req("GET", "/api/session", Some(&cookie), None, "")).await.status(), StatusCode::OK);
     }
     #[tokio::test]
     async fn rejects_rebinding_cross_origin_missing_or_forged_credentials() {
@@ -802,8 +787,8 @@ mod tests {
         for i in 0..MAX_SESSIONS {
             let (cookie, csrf) = login(&gui, &d).await;
             let key = cookie.split('=').nth(1).unwrap().to_string();
-            // Oldest by login time, so eviction by `at` would drop it first. Use is what keeps it.
-            gui.auth.lock().unwrap().sessions.get_mut(&key).unwrap().at =
+            // Oldest by last-used time, so an unused session would be evicted first. Use is what keeps it.
+            gui.auth.lock().unwrap().sessions.get_mut(&key).unwrap().used =
                 Instant::now() - Duration::from_secs(40 - i as u64);
             opened.push((cookie, csrf));
         }

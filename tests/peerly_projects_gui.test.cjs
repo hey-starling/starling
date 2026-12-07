@@ -407,6 +407,79 @@ test("initial load failure and retry-load request native reconnect in Peerly win
   assert.match(elements["#content"].innerHTML, /data-action="retry-load"/);
 });
 
+test("unauthorized response after load triggers native reconnect once and preserves active pane", async () => {
+  const posted = [];
+  const timers = [];
+  let boardsVisible = true;
+  let boardsLeft = 0;
+  const elements = {
+    "#project-items": { innerHTML: "" },
+    "#content": { innerHTML: "" },
+  };
+  const ctx = vm.createContext({
+    AbortController,
+    $: (sel) => elements[sel],
+    esc: (v) => String(v ?? ""),
+    csrf: "token-1",
+    loaded: true,
+    pendingPane: null,
+    autoReconnectTried: false,
+    autoReconnectTimer: undefined,
+    grokProjects: { active: () => false, leave() {} },
+    room: { active: () => false, leave() {} },
+    boards: {
+      active: () => boardsVisible,
+      leave() {
+        boardsVisible = false;
+        boardsLeft += 1;
+      },
+    },
+    fetch: async () => ({ status: 401, ok: false }),
+    nativeBridge: {
+      async postMessage(msg) {
+        posted.push({ op: msg.op, pane: msg.pane });
+        return true;
+      },
+    },
+    setTimeout(fn, ms) {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const timer = timers.find((t) => t.id === id);
+      if (timer) timer.cleared = true;
+    },
+  });
+
+  vm.runInContext(
+    between("async function request(", "async function authenticate(") +
+      "\n" +
+      between("function renderInitialError(", "async function retryLoad("),
+    ctx,
+    { filename: sourcePath },
+  );
+
+  await assert.rejects(() => vm.runInContext('request("/api")', ctx));
+  assert.equal(ctx.csrf, undefined);
+  assert.equal(ctx.loaded, false);
+  assert.equal(boardsLeft, 1);
+  assert.equal(ctx.pendingPane, "boards");
+  assert.deepEqual(posted, [{ op: "reconnect", pane: "boards" }]);
+  assert.equal(vm.runInContext("initialLoadState.kind", ctx), "reconnecting");
+
+  // A concurrent 401 while reconnecting does not trigger a second reconnect.
+  await assert.rejects(() => vm.runInContext('request("/api")', ctx));
+  assert.equal(posted.length, 1);
+
+  // If the native reload times out, the window falls back to the retry-load error state.
+  const reconnectTimer = timers.find((t) => !t.cleared && t.ms === 12000);
+  assert.ok(reconnectTimer);
+  reconnectTimer.fn();
+  assert.equal(vm.runInContext("initialLoadState.kind", ctx), "error");
+  assert.match(elements["#content"].innerHTML, /data-action="retry-load"/);
+});
+
 test("dragging inside non-interactive panel areas requests native window drag while controls and selectable text stay untouched", () => {
   const docListeners = new Map();
   const winListeners = new Map();
