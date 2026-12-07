@@ -449,7 +449,9 @@ fn active_pending_decision(board_state: BoardState, events: &[BoardEvent]) -> Op
             return false;
         }
         match ev.control.as_ref().and_then(|c| serde_json::from_value::<BoardDecisionReply>(c.clone()).ok()) {
-            Some(reply) => reply.decision_seq.is_none() || reply.decision_seq == Some(latest_ev.seq),
+            Some(reply) => {
+                reply.decision_seq == Some(latest_ev.seq) || (reply.decision_seq.is_none() && reply.ref_seq.is_none())
+            }
             None => true,
         }
     });
@@ -1733,6 +1735,7 @@ impl Daemon {
         self: &Arc<Self>,
         board_id: String,
         decision_seq: Option<i64>,
+        ref_seq: Option<i64>,
         option_id: Option<String>,
         option_label: Option<String>,
         custom_input: String,
@@ -1750,7 +1753,11 @@ impl Daemon {
                 bail!("board not found: {board_id}");
             };
             let events = g.store.board_events(&board_id, None, None)?;
-            let target_seq = decision_seq.or_else(|| active_pending_decision(summary.state, &events).map(|p| p.seq));
+            let (target_seq, ref_seq) = match (decision_seq, ref_seq.filter(|&seq| seq > 0)) {
+                (Some(seq), _) => (Some(seq), None),
+                (None, Some(seq)) => (None, Some(seq)),
+                (None, None) => (active_pending_decision(summary.state, &events).map(|p| p.seq), None),
+            };
             if let Some(seq) = target_seq
                 && let Some(ev) = events.iter().find(|e| e.seq == seq && e.kind == BoardEventKind::Decision)
                 && let Some(dec) =
@@ -1769,6 +1776,7 @@ impl Daemon {
 
             let reply = BoardDecisionReply {
                 decision_seq: target_seq,
+                ref_seq,
                 option_id: opt_id_trimmed.clone(),
                 option_label: resolved_label.clone(),
                 custom_input: custom_trimmed.clone(),
@@ -3836,10 +3844,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn board_decision_card_posts_resolves_and_clears_pending_decision() {
-        let d = Arc::new(test_daemon(Config::default()));
-        reg(&d, "codex:lead", "lead", "/tmp/a", "codex");
+    fn board_with_pending_decision(d: &Arc<Daemon>) -> (BoardDetail, BoardEvent) {
+        reg(d, "codex:lead", "lead", "/tmp/a", "codex");
 
         let created: BoardDetail = serde_json::from_value(
             d.board_action(
@@ -3847,7 +3853,13 @@ mod tests {
                 BoardRequestAction::Create {
                     title: "Decision flow".into(),
                     goal: "Verify board decision cards".into(),
-                    tasks: Vec::new(),
+                    tasks: vec![BoardTaskUpdate {
+                        task_id: "stage-1".into(),
+                        title: Some("A".into()),
+                        assignee: None,
+                        state: Some(BoardTaskState::Blocked),
+                        note: None,
+                    }],
                     op_id: Some("op-dec-create".into()),
                 },
             )
@@ -3855,11 +3867,6 @@ mod tests {
         )
         .unwrap();
         let bid = created.board.board_id.clone();
-
-        // Lead prompt must instruct posting a board decision card instead of calling ask_user.
-        let lead_prompt = build_board_lead_prompt(&bid, "Decision flow", "goal", "skill", None, None, None);
-        assert!(lead_prompt.contains("decision"));
-        assert!(lead_prompt.contains("严禁调用 `ask_user`"));
 
         // Post a structured decision card.
         let ev: BoardEvent = serde_json::from_value(
@@ -3896,6 +3903,17 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        (created, ev)
+    }
+
+    #[test]
+    fn board_decision_card_posts_resolves_and_clears_pending_decision() {
+        let d = Arc::new(test_daemon(Config::default()));
+        let (created, ev) = board_with_pending_decision(&d);
+        let bid = created.board.board_id;
+        let lead_prompt = build_board_lead_prompt(&bid, "Decision flow", "goal", "skill", None, None, None);
+        assert!(lead_prompt.contains("decision"));
+        assert!(lead_prompt.contains("严禁调用 `ask_user`"));
         assert_eq!(ev.kind, BoardEventKind::Decision);
 
         // Board detail and list both expose the unresolved pending decision.
@@ -3914,7 +3932,7 @@ mod tests {
 
         // Submitting an owner decision records DecisionReply and clears pending_decision.
         let after =
-            d.board_decide(bid.clone(), Some(ev.seq), Some("opt-1".into()), None, "Skip item 3".into()).unwrap();
+            d.board_decide(bid.clone(), Some(ev.seq), None, Some("opt-1".into()), None, "Skip item 3".into()).unwrap();
         assert!(!after.board.has_pending_decision);
         assert!(after.pending_decision.is_none());
         let reply_ev = after.events.last().unwrap();
@@ -3924,5 +3942,37 @@ mod tests {
         assert_eq!(reply.option_id.as_deref(), Some("opt-1"));
         assert_eq!(reply.option_label.as_deref(), Some("Fix all 3 items"));
         assert_eq!(reply.custom_input, "Skip item 3");
+    }
+
+    #[tokio::test]
+    async fn fallback_reply_keeps_its_block_floor_when_a_decision_has_just_been_posted() {
+        let d = Arc::new(test_daemon(Config::default()));
+        let (created, decision) = board_with_pending_decision(&d);
+        let board_id = created.board.board_id;
+        let block = created.events.last().unwrap();
+        assert_eq!(block.kind, BoardEventKind::TaskUpsert);
+        let fallback = serde_json::from_value(serde_json::json!({
+            "op": "board_decide", "board_id": board_id, "ref_seq": block.seq, "custom_input": "Saved A",
+        }))
+        .unwrap();
+        let after: BoardDetail = serde_json::from_value(d.handle(0, fallback).await.unwrap()).unwrap();
+        assert!(after.board.has_pending_decision);
+        assert_eq!(after.pending_decision.unwrap().seq, decision.seq);
+        let control = after.events.last().unwrap().control.as_ref().unwrap();
+        assert_eq!(control["ref_seq"], block.seq);
+        assert!(control.get("decision_seq").is_none());
+        assert_eq!(control["custom_input"], "Saved A");
+
+        // Old clients omit both floors. Their answer still resolves the pending decision.
+        let legacy = serde_json::from_value(serde_json::json!({
+            "op": "board_decide", "board_id": board_id, "option_id": "opt-1",
+        }))
+        .unwrap();
+        let after: BoardDetail = serde_json::from_value(d.handle(0, legacy).await.unwrap()).unwrap();
+        assert!(!after.board.has_pending_decision);
+        assert!(after.pending_decision.is_none());
+        let control = after.events.last().unwrap().control.as_ref().unwrap();
+        assert_eq!(control["decision_seq"], decision.seq);
+        assert!(control.get("ref_seq").is_none());
     }
 }
