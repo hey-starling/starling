@@ -3948,11 +3948,12 @@ dialog::backdrop {
   font-size: 13.5px;
   font-weight: 500;
   line-height: 1.55;
+  overflow-wrap: break-word;
 }
 
 .board-decision-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }
@@ -3961,14 +3962,18 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  justify-content: flex-start;
   gap: 6px;
   width: 100%;
+  min-width: 0;
   padding: 12px 13px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #ffffff;
   color: var(--text);
   text-align: left;
+  white-space: normal;
+  font-weight: 400;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -3991,8 +3996,10 @@ dialog::backdrop {
 
 .board-decision-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
+  width: 100%;
+  min-width: 0;
 }
 
 .board-decision-card-num {
@@ -4019,7 +4026,8 @@ dialog::backdrop {
   min-width: 0;
   font-size: 13px;
   font-weight: 550;
-  line-height: 1.35;
+  line-height: 20px;
+  overflow-wrap: break-word;
 }
 
 .board-decision-rec-badge {
@@ -4035,9 +4043,15 @@ dialog::backdrop {
   flex: none;
 }
 
+.board-decision-card-head > .board-decision-rec-badge {
+  line-height: 14px;
+  margin-top: 1px;
+}
+
 .board-decision-radio {
   width: 15px;
   height: 15px;
+  margin-top: 2.5px;
   flex: none;
   border-radius: 999px;
   border: 1.5px solid var(--line-strong);
@@ -4051,10 +4065,13 @@ dialog::backdrop {
 }
 
 .board-decision-card-desc {
+  min-width: 0;
   padding-left: 27px;
   color: var(--text-3);
   font-size: 12px;
+  font-weight: 400;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .board-decision-custom {
