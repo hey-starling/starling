@@ -877,6 +877,41 @@ test("board auth error renders persistent detail banner, list flag, and recoverB
   assert.deepEqual(recoverCall, { op: "board_recover_auth", args: { board_id: "b-auth" } });
 });
 
+test("decision cards wrap within their columns and align controls with the first title line", () => {
+  function rule(selector) {
+    const match = projectsCss.match(new RegExp("^" + RegExp.escape(selector) + "\\s*\\{([^}]*)\\}", "m"));
+    assert.ok(match, selector);
+    return match[1];
+  }
+
+  const card = rule(".board-decision-card");
+  assert.match(card, /^\s*white-space:\s*normal;/m);
+  assert.match(card, /^\s*justify-content:\s*flex-start;/m);
+  assert.match(card, /^\s*min-width:\s*0;/m);
+  assert.match(card, /^\s*font-weight:\s*400;/m);
+  assert.match(rule(".board-decision-options"), /grid-template-columns:\s*repeat\(auto-fit, minmax\(min\(220px, 100%\), 1fr\)\);/);
+  assert.match(rule(".board-decision-question"), /overflow-wrap:\s*break-word;/);
+
+  const desc = rule(".board-decision-card-desc");
+  assert.match(desc, /^\s*min-width:\s*0;/m);
+  assert.match(desc, /^\s*font-weight:\s*400;/m);
+  assert.match(desc, /^\s*overflow-wrap:\s*anywhere;/m);
+
+  const head = rule(".board-decision-card-head");
+  assert.match(head, /^\s*align-items:\s*flex-start;/m);
+  assert.match(head, /^\s*width:\s*100%;/m);
+  assert.match(head, /^\s*min-width:\s*0;/m);
+  const title = rule(".board-decision-card-title");
+  assert.match(title, /^\s*line-height:\s*20px;/m);
+  assert.match(title, /^\s*overflow-wrap:\s*break-word;/m);
+  assert.match(rule(".board-decision-radio"), /margin-top:\s*2\.5px;/);
+
+  const cardBadge = rule(".board-decision-card-head > .board-decision-rec-badge");
+  assert.match(cardBadge, /^\s*line-height:\s*14px;/m);
+  assert.match(cardBadge, /^\s*margin-top:\s*1px;/m);
+  assert.doesNotMatch(rule(".board-decision-rec-badge"), /(?:^|;)\s*(?:line-height|margin-top)\s*:/);
+});
+
 test("board decision card renders recommended options, fallback blocked options, and submits board_decide", async () => {
   const mod = loadBoardContext();
   const detailWithDecision = {
