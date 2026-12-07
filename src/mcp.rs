@@ -905,12 +905,7 @@ impl ReasonNetworkMcp {
 
     /// Resolves relative `board(post, files: ...)` paths against the board's shared worktree when present so
     /// multiplexed hosts (whose MCP cwd stays in the main checkout) can attach files created in the board worktree.
-    async fn resolve_board_file_paths(
-        &self,
-        key: &str,
-        board_id: &str,
-        raw_files: &[String],
-    ) -> Vec<String> {
+    async fn resolve_board_file_paths(&self, key: &str, board_id: &str, raw_files: &[String]) -> Vec<String> {
         if !raw_files.iter().any(|p| !std::path::Path::new(p).is_absolute()) {
             return raw_files.to_vec();
         }
@@ -1624,8 +1619,7 @@ mod tests {
             ..Default::default()
         };
         let resolved = super::resolve_relative_files_in_worktree(&["ui-preview-1.png".into()], Some(&worktree));
-        let staged =
-            super::agent_files_in(&resolved, &project_str, cfg, &user_home, &state_home, &blobs).unwrap();
+        let staged = super::agent_files_in(&resolved, &project_str, cfg, &user_home, &state_home, &blobs).unwrap();
         assert_eq!(staged.len(), 1);
         assert_eq!(staged[0].name, "ui-preview-1.png");
         let _ = std::fs::remove_dir_all(&d);
