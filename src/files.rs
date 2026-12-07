@@ -198,6 +198,24 @@ fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     opts.open(path)
 }
 
+fn image_kind(mime: &str) -> Option<(&'static str, &'static [&'static str])> {
+    Some(match mime {
+        "image/png" => ("a PNG image", &["png"]),
+        "image/jpeg" => ("a JPEG image", &["jpg", "jpeg"]),
+        "image/gif" => ("a GIF image", &["gif"]),
+        "image/webp" => ("a WebP image", &["webp"]),
+        _ => return None,
+    })
+}
+
+/// The raster image type when the file signature agrees with the attachment's extension.
+pub(crate) fn image_mime(name: &str, bytes: &[u8]) -> Option<&'static str> {
+    let mime = infer::get(bytes)?.mime_type();
+    let (_, extensions) = image_kind(mime)?;
+    let ext = split_ext(name).1.strip_prefix('.')?;
+    extensions.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)).then_some(mime)
+}
+
 /// What a file that isn't text is, by how it begins (`infer` knows the signatures), and the extensions such a file
 /// goes by: a name that says otherwise isn't sent (a program named `notes.pdf`). Anything else `infer` knows (a
 /// program, a video) isn't one of these, and isn't text either.
@@ -205,10 +223,6 @@ fn kind(head: &[u8]) -> Option<(&'static str, &'static [&'static str])> {
     const ZIPPED: &[&str] = &["zip", "docx", "xlsx", "pptx", "docm", "xlsm", "pptm"];
     Some(match infer::get(head)?.mime_type() {
         "application/pdf" => ("a PDF", &["pdf"]),
-        "image/png" => ("a PNG image", &["png"]),
-        "image/jpeg" => ("a JPEG image", &["jpg", "jpeg"]),
-        "image/gif" => ("a GIF image", &["gif"]),
-        "image/webp" => ("a WebP image", &["webp"]),
         // An Office document is a zip archive, told from one only by the files in it, which may come past `HEAD`.
         "application/zip"
         | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -224,7 +238,7 @@ fn kind(head: &[u8]) -> Option<(&'static str, &'static [&'static str])> {
         "application/x-bzip2" => ("a bzip2 archive", &["bz2", "tbz", "tbz2"]),
         "application/x-xz" => ("an xz archive", &["xz", "txz"]),
         "application/x-tar" => ("a tar archive", &["tar"]),
-        _ => return None,
+        mime => return image_kind(mime),
     })
 }
 
@@ -354,7 +368,7 @@ pub fn open_part(blobs: &Path, hash: &str, size: u64) -> Result<(std::fs::File, 
 }
 
 /// A BLAKE3 hash as every engine writes it: nothing else names a file in the blobs folder.
-fn is_hash(hash: &str) -> bool {
+pub(crate) fn is_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

@@ -885,3 +885,102 @@ test("board.js and projects.html stay compliant with strict CSP and wire #board-
   assert.doesNotMatch(boardSource, /\son(?:click|change|input|submit)=/i);
   assert.doesNotMatch(boardSource, /<select\b/i);
 });
+
+const proposalImages = [
+  { name: "Overview.PNG", hash: "a".repeat(64) },
+  { name: "Detail.webp", hash: "b".repeat(64) },
+];
+
+test("a collapsed proposal shows both image buttons outside its clipped content", () => {
+  const mod = loadBoardContext("en");
+  for (const body of ["Paragraph\n\n".repeat(80), "Proposal\n---\nHidden details"]) {
+    const detail = {
+      board: { board_id: "proposal", title: "Proposal" },
+      events: [{ seq: 3, kind: "task_upsert", body, files: [
+        ...proposalImages, { name: "notes.md" }, { name: "legacy.png" },
+        { name: "bad.jpg", hash: "short" }, { name: "diagram.svg", hash: "c".repeat(64) },
+      ] }],
+    };
+    const html = mod.renderBoardDetailHtml(detail);
+    assert.match(html, /data-expanded="false"/);
+    assert.match(html, /<code class="board-inline-code">diagram.svg<\/code><\/div>\s*<\/div>\s*<div class="board-event-images">/);
+    assert.equal(html.match(/data-board-action="preview-image"/g)?.length, 2);
+    for (const { name, hash } of proposalImages) {
+      assert.ok(html.includes(`src="/api/boards/proposal/files/${hash}"`));
+      assert.ok(html.includes(`data-image-name="${name}"`));
+    }
+    for (const name of ["notes.md", "legacy.png", "bad.jpg"]) {
+      assert.ok(html.includes(`<code class="board-inline-code">${name}</code>`));
+    }
+    assert.doesNotMatch(html, /Hidden details/);
+  }
+});
+
+test("image preview survives the polling redraw and closes when leaving the board", async () => {
+  const mod = loadBoardContext("en");
+  const paneHandlers = {}, keyHandlers = {};
+  const pane = {
+    addEventListener(name, fn) { paneHandlers[name] = fn; },
+    querySelectorAll() { return []; },
+  };
+  let preview, poll;
+  const body = { appendChild(el) { preview = el; } };
+  mod.document = {
+    body,
+    querySelector(selector) {
+      if (selector === "#board-content") return pane;
+      if (selector === ".board-image-lightbox") return preview;
+      return null;
+    },
+    addEventListener(name, fn) { keyHandlers[name] = fn; },
+    createElement() {
+      const button = { focus() {} }, img = { addEventListener() {} };
+      return {
+        setAttribute() {},
+        querySelector(selector) { return selector === "button" ? button : img; },
+        addEventListener() {},
+        remove() { preview = null; },
+      };
+    },
+  };
+  mod.setInterval = (fn, ms) => { assert.equal(ms, 5000); poll = fn; };
+  let reads = 0;
+  const board = mod.mountBoard({
+    async call(op, args) {
+      if (op === "boards") return [];
+      assert.equal(op, "board_detail");
+      return { board: { board_id: args.board_id, title: "Proposal" }, events: [
+        { seq: 3, body: `Revision ${++reads}`, files: proposalImages },
+      ] };
+    },
+  });
+  const click = (selector, dataset) => paneHandlers.click({ target: {
+    closest(key) { return key === selector ? { dataset } : null; },
+  } });
+  const openImage = () => click("[data-board-action]", {
+    boardAction: "preview-image", imageSrc: `/api/boards/one/files/${proposalImages[0].hash}`, imageName: "Overview.PNG",
+  });
+  board.enter();
+  await click("[data-board-id]", { boardId: "one" });
+  await new Promise(setImmediate);
+  await openImage();
+  assert.ok(preview, "preview is mounted on document.body");
+  const opened = preview, beforePoll = pane.innerHTML;
+  poll();
+  await new Promise(setImmediate);
+  assert.notEqual(pane.innerHTML, beforePoll);
+  assert.equal(preview, opened);
+  assert.equal(board.view().expandedSeqs.size, 0);
+  keyHandlers.keydown({ key: "Escape", preventDefault() {} });
+  assert.ok(!preview);
+  await openImage();
+  await click("[data-board-id]", { boardId: "two" });
+  assert.ok(!preview);
+  await openImage();
+  await click("[data-board-action]", { boardAction: "back" });
+  assert.ok(!preview);
+  await click("[data-board-id]", { boardId: "one" });
+  await openImage();
+  board.leave();
+  assert.ok(!preview);
+});

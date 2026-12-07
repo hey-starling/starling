@@ -402,6 +402,7 @@ fn build_board_worker_prompt(
         "\n读取黑板上下文：若本阶段要求中已指明楼层号（如 `#15`），直接调用 `board(action: \"read\", board_id: \"{board_id}\", seqs: [<楼层号>])` 只读对应楼层；否则先调用 `board(action: \"read\", board_id: \"{board_id}\")` 查看楼层目录，再按需用 `seqs` 只读与本阶段直接相关的 1–2 层楼（不要翻读已被覆盖的旧草稿）。\n\
         提交与建 PR：需要提交改动、推送分支并创建 PR 时，直接调用 `board(action: \"publish_pr\", board_id: \"{board_id}\", commit_message: \"<提交说明>\", title: \"<PR 标题>\", body: \"<PR 正文>\")`（由宿主机在当前任务分支代为执行 `git commit`、`git push` 与 `gh pr create`，不受宿主沙箱 `.git` 只读限制；不要在沙箱内直接执行 `git commit`/`git push`/`gh pr create`）。\n\
         完成后调用 `board(action: \"post\", board_id: \"{board_id}\", body: \"<结论与产物>\", task: {{\"task_id\": \"{task_id}\", \"state\": \"done\"}})` 提交结论。\n\
+        若阶段职责要求交互图或示意图，在同一次完成阶段的发帖中加上 files: [\"ui-preview-1.png\", ...]，并说明每张图对应的交互状态。使用工作目录内非隐藏路径的 PNG、JPEG、GIF 或 WebP。发帖成功后可删除临时图片。\n\
         输出格式要求：黑板 `body` 用一行 `---` 分成上下两段：\n\
         - `---` 上方（直接给人看的核心结论）：用加粗要点 + 编号清单直接写清「要改哪些东西 / 核心问题清单 / 最小改动范围与结论」，控制在 10 行左右，不要写背景套话；\n\
         - `---` 下方（按需展开的详细依据）：放逐文件分析、代码行号与完整测试输出。\n\
@@ -710,6 +711,17 @@ impl Daemon {
                 b.state == BoardState::Active && pending_count == 0 && now.saturating_sub(last_at) >= INACTIVE_MS;
         }
         Ok(list)
+    }
+
+    pub(super) fn board_attachment_for_current_team(
+        &self,
+        board_id: &str,
+        hash: &str,
+    ) -> Result<Option<(Attachment, PathBuf)>> {
+        let g = self.lock_inner();
+        Ok(g.store
+            .board_attachment(&team_key(&g), board_id, hash)?
+            .map(|attachment| (attachment, files::blob(&g.store.blobs(), hash))))
     }
 
     /// Full board detail snapshot with dynamic live session enrichment, conflict warnings, waiting/stall state, and
@@ -2943,6 +2955,7 @@ mod tests {
         );
         assert!(worker.contains("原始需求（验收基准）：把新建任务页改成居中单输入框"));
         assert!(worker.contains("必须修"));
+        assert!(worker.contains("files: [\"ui-preview-1.png\""));
         assert!(worker.contains("建议另开任务"));
         assert!(worker.contains("要求删掉而不是补全"));
         assert!(!worker.contains("不要自行妥协通过"));

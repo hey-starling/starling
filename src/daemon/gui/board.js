@@ -949,9 +949,18 @@ function renderBoardDetailHtml(
           const summaryHtml = renderBoardMarkdown(summaryText, esc);
           const detailHtml = hasSplit && isExpanded ? renderBoardMarkdown(detailText, esc) : "";
           const files = Array.isArray(ev.files) ? ev.files.filter(Boolean) : [];
-          const filesHtml = files.length
-            ? `<div class="board-event-files">${files.map((f) => `<code class="board-inline-code">${esc(f.name || f.hash || "")}</code>`).join("")}</div>`
-            : "";
+          const images = [], fileLabels = [];
+          for (const file of files) {
+            if (board.board_id && /^[a-f0-9]{64}$/.test(file.hash) && /\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
+              const src = esc(`/api/boards/${encodeURIComponent(board.board_id)}/files/${file.hash}`);
+              const name = esc(file.name);
+              images.push(`<button type="button" class="board-file-thumb" data-board-action="preview-image" data-image-src="${src}" data-image-name="${name}">
+                <img loading="lazy" src="${src}" alt=""><span>${name}</span></button>`);
+            } else {
+              fileLabels.push(`<code class="board-inline-code">${esc(file.name || file.hash || "")}</code>`);
+            }
+          }
+          const filesHtml = fileLabels.length ? `<div class="board-event-files">${fileLabels.join("")}</div>` : "";
           const avatarChar = boardAuthorInitial(ev.author_addr);
           const authorLabel = formatBoardAuthor(ev.author_addr, rawTasks);
           const kindLabel = formatEventStageOrKindLabel(ev, rawTasks);
@@ -990,6 +999,7 @@ function renderBoardDetailHtml(
                       </div>`
                     : ""
                 }
+                ${images.length ? `<div class="board-event-images">${images.join("")}</div>` : ""}
               </div>
             </article>
           `;
@@ -1277,6 +1287,36 @@ function mountBoard({
   let recoveringAuth = false;
   const dismissedSandboxPrompts = new Set();
 
+  function closeImagePreview() {
+    document.querySelector(".board-image-lightbox")?.remove();
+  }
+
+  function previewImage(src, name) {
+    closeImagePreview();
+    const overlay = document.createElement("div");
+    overlay.className = "board-modal-backdrop board-image-lightbox";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", name);
+    overlay.innerHTML = `<figure class="board-modal-card">
+      <img alt="">
+      <p hidden role="status">${esc(boardT("无法加载图片", "Could not load image"))}</p>
+      <figcaption><span>${esc(name)}</span><button type="button">${esc(boardT("关闭", "Close"))}</button></figcaption>
+    </figure>`;
+    const img = overlay.querySelector("img");
+    img.addEventListener("error", () => {
+      img.hidden = true;
+      overlay.querySelector("[role=status]").hidden = false;
+    });
+    img.src = src;
+    const button = overlay.querySelector("button");
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay || event.target === button) closeImagePreview();
+    });
+    document.body.appendChild(overlay);
+    button.focus();
+  }
+
   function buildCreateForm(projectKey = "", workflowId = "") {
     const list = (getProjects?.() || []).filter((p) => p && p.name !== "-no-project");
     const chosen = list.find((p) => (p.name || p.path) === projectKey) || list[0];
@@ -1379,6 +1419,7 @@ function mountBoard({
   const client = createBoardClient({
     call,
     onUpdate(view) {
+      if (current?.selectedId && current.selectedId !== view.selectedId) closeImagePreview();
       current = view;
       renderSidebar(view);
       const editingCreate =
@@ -1437,7 +1478,9 @@ function mountBoard({
     const actionBtn = event.target.closest("[data-board-action]");
     if (actionBtn) {
       const action = actionBtn.dataset.boardAction;
-      if (action === "back") {
+      if (action === "preview-image") {
+        previewImage(actionBtn.dataset.imageSrc, actionBtn.dataset.imageName);
+      } else if (action === "back") {
         client.backToList();
       } else if (action === "toggle-dd") {
         if (!createForm) return;
@@ -1652,7 +1695,10 @@ function mountBoard({
   function leave() {
     if (!visible) return;
     visible = false;
-    if (pane) pane.hidden = true;
+    if (pane) {
+      closeImagePreview();
+      pane.hidden = true;
+    }
     clearInterval(pollTimer);
     pollTimer = null;
     renderSidebar(current || client.view());
@@ -1668,6 +1714,11 @@ function mountBoard({
   if (typeof document !== "undefined") {
     document.addEventListener("keydown", (event) => {
       if (!visible || !current?.selectedId || !current?.detail) return;
+      if (event.key === "Escape" && document.querySelector(".board-image-lightbox")) {
+        closeImagePreview();
+        event.preventDefault();
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       if (String(event.key || "").toLowerCase() !== "c") return;
       const tag = String(document.activeElement?.tagName || "").toLowerCase();

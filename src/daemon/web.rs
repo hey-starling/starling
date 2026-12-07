@@ -189,6 +189,52 @@ impl Gui {
                     ),
                 };
             }
+            ("GET", path)
+                if let Some((board_id, hash)) =
+                    path.strip_prefix("/api/boards/").and_then(|p| p.split_once("/files/")) =>
+            {
+                if self.session(&parts.headers).is_none() {
+                    return response(
+                        StatusCode::UNAUTHORIZED,
+                        "text/plain",
+                        lang.pick("请重新打开窗口", "Please reopen the window"),
+                    );
+                }
+                if !crate::files::is_hash(hash) {
+                    return response(
+                        StatusCode::BAD_REQUEST,
+                        "text/plain",
+                        lang.pick("附件哈希无效", "Invalid attachment hash"),
+                    );
+                }
+                let missing =
+                    || response(StatusCode::NOT_FOUND, "text/plain", lang.pick("找不到附件", "Attachment not found"));
+                let failed = || {
+                    response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "text/plain",
+                        lang.pick("无法读取附件", "Cannot read attachment"),
+                    )
+                };
+                let (attachment, blob) = match daemon.board_attachment_for_current_team(board_id, hash) {
+                    Ok(Some(file)) => file,
+                    Ok(None) => return missing(),
+                    Err(_) => return failed(),
+                };
+                let bytes = match tokio::fs::read(blob).await {
+                    Ok(bytes) => bytes,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return missing(),
+                    Err(_) => return failed(),
+                };
+                return match crate::files::image_mime(&attachment.name, &bytes) {
+                    Some(mime) => response(StatusCode::OK, mime, bytes),
+                    None => response(
+                        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                        "text/plain",
+                        lang.pick("不支持预览此附件", "Unsupported image format"),
+                    ),
+                };
+            }
             _ => {}
         }
         if !post || !matches!(parts.uri.path(), "/auth" | "/api" | "/feishu") {
@@ -354,7 +400,7 @@ fn response(status: StatusCode, content: &str, body: impl Into<Bytes>) -> HttpRe
     Response::builder().status(status).header(header::CONTENT_TYPE, content)
         .header(header::CACHE_CONTROL, "no-store").header("referrer-policy", "no-referrer")
         .header("x-content-type-options", "nosniff").header("x-frame-options", "DENY")
-        .header("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        .header("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         .body(Full::new(body.into())).unwrap()
 }
 
@@ -505,6 +551,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn board_images_require_a_session_and_a_reference_in_this_teams_board() {
+        let gui = Gui::new(41234);
+        let (d, dir) = super::super::test_daemon_on_disk(Default::default());
+        super::super::test_team(&d);
+        let d = Arc::new(d);
+        let (cookie, _) = login(&gui, &d).await;
+        let create = |title: &str| {
+            let result = d
+                .board_action(
+                    "cli:terminal".into(),
+                    BoardRequestAction::Create { title: title.into(), goal: String::new(), tasks: vec![], op_id: None },
+                )
+                .unwrap();
+            result["board"]["board_id"].as_str().unwrap().to_owned()
+        };
+        let board = create("Proposal");
+        let other = create("Another board");
+        let blobs = d.lock_inner().store.blobs();
+        let samples: &[(&str, &[u8], Option<&str>)] = &[
+            ("first.PNG", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", Some("image/png")),
+            ("second.webp", b"RIFF\x24\x00\x00\x00WEBPVP8 ", Some("image/webp")),
+            ("notes.md", b"Notes", None),
+            ("vector.svg", b"<svg></svg>", None),
+            ("renamed.jpg", b"<svg>renamed</svg>", None),
+        ];
+        let mut names = Vec::new();
+        for &(name, bytes, _) in samples {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            names.push(name.to_owned());
+        }
+        let files = crate::files::read(&names, &dir, &blobs).unwrap();
+        d.board_action(
+            "cli:terminal".into(),
+            BoardRequestAction::Post {
+                board_id: board.clone(),
+                op_id: None,
+                body: "Proposal".into(),
+                task: None,
+                meta: None,
+                files: files.clone(),
+            },
+        )
+        .unwrap();
+        let image_url = |id: &str, hash: &str| format!("/api/boards/{id}/files/{hash}");
+        let get = |url: String| gui.request(&d, req("GET", &url, Some(&cookie), None, ""));
+        let hash = files[0].hash.as_deref().unwrap();
+        let url = image_url(&board, hash);
+        assert_eq!(gui.request(&d, req("GET", &url, None, None, "")).await.status(), StatusCode::UNAUTHORIZED);
+        let mut cross = req("GET", &url, Some(&cookie), None, "");
+        cross.headers_mut().insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert_eq!(gui.request(&d, cross).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(get(image_url(&board, "short")).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(get(image_url(&other, hash)).await.status(), StatusCode::NOT_FOUND);
+        for (file, &(_, bytes, mime)) in files.iter().zip(samples) {
+            let res = get(image_url(&board, file.hash.as_deref().unwrap())).await;
+            if let Some(mime) = mime {
+                assert_eq!(res.status(), StatusCode::OK);
+                assert_eq!(res.headers()[header::CONTENT_TYPE], mime);
+                assert_eq!(res.into_body().collect().await.unwrap().to_bytes().as_ref(), bytes);
+            } else {
+                assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
+        }
+        std::fs::remove_file(blobs.join(files[1].hash.as_ref().unwrap())).unwrap();
+        assert_eq!(get(image_url(&board, files[1].hash.as_ref().unwrap())).await.status(), StatusCode::NOT_FOUND);
+        super::super::test_team(&d); // A newly founded team has a different ID.
+        assert_eq!(get(url).await.status(), StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn project_window_loads_locally_and_requires_authentication_for_its_data() {
         let gui = Gui::new(41234);
         let d = Arc::new(super::super::test_daemon_as_is(Default::default()));
@@ -520,6 +637,7 @@ mod tests {
             let res = gui.request(&d, req("GET", path, None, None, "")).await;
             assert_eq!(res.status(), StatusCode::OK, "{path} must be embedded in the engine");
             assert_eq!(res.headers()[header::CONTENT_TYPE], mime);
+            assert!(res.headers()["content-security-policy"].to_str().unwrap().contains("img-src 'self' data:;"));
             let mut cross = req("GET", path, None, None, "");
             cross.headers_mut().insert("origin", "https://example.com".parse().unwrap());
             assert_eq!(gui.request(&d, cross).await.status(), StatusCode::FORBIDDEN);
