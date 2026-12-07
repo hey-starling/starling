@@ -3908,6 +3908,223 @@ dialog::backdrop {
   color: var(--text-4);
 }
 
+.board-row-flag.is-decision {
+  color: var(--text);
+  font-weight: 550;
+}
+
+.board-decision-panel {
+  margin: 14px 0 18px;
+  padding: 16px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(32, 33, 36, 0.04);
+}
+
+.board-decision-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.board-decision-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--sidebar);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+}
+
+.board-decision-question {
+  margin: 0 0 12px;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.55;
+}
+
+.board-decision-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.board-decision-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.board-decision-card:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: #fafafa;
+}
+
+.board-decision-card.is-selected {
+  border-color: var(--text);
+  background: var(--sidebar);
+  box-shadow: 0 0 0 1px var(--text);
+}
+
+.board-decision-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.board-decision-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.board-decision-card-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.board-decision-card.is-selected .board-decision-card-num {
+  background: var(--text);
+  color: #ffffff;
+}
+
+.board-decision-card-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.board-decision-rec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  flex: none;
+}
+
+.board-decision-radio {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border-radius: 999px;
+  border: 1.5px solid var(--line-strong);
+  background: #ffffff;
+  box-sizing: border-box;
+}
+
+.board-decision-card.is-selected .board-decision-radio {
+  border-color: var(--text);
+  border-width: 5px;
+}
+
+.board-decision-card-desc {
+  padding-left: 27px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.board-decision-custom {
+  margin-bottom: 12px;
+}
+
+.board-decision-custom-label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.board-decision-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: #ffffff;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 54px;
+}
+
+.board-decision-textarea:focus {
+  outline: none;
+  border-color: var(--text);
+}
+
+.board-decision-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.board-decision-hint {
+  color: var(--text-3);
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-decision-submit {
+  flex: none;
+}
+
+.board-event-decision-opts {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.board-event-decision-opts li {
+  margin-bottom: 4px;
+}
+
+.board-event-decision-opt-desc {
+  color: var(--text-3);
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

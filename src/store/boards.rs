@@ -5,8 +5,8 @@
 
 use super::Store;
 use crate::proto::{
-    Attachment, BoardEvent, BoardEventKind, BoardMetaUpdate, BoardState, BoardSummary, BoardTask, BoardTaskState,
-    BoardTaskUpdate, MessageRecord,
+    Attachment, BoardDecision, BoardDecisionReply, BoardEvent, BoardEventKind, BoardMetaUpdate, BoardState,
+    BoardSummary, BoardTask, BoardTaskState, BoardTaskUpdate, MessageRecord,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -87,6 +87,8 @@ pub struct BoardEventInput<'a> {
     pub body: &'a str,
     pub task: Option<&'a BoardTaskUpdate>,
     pub meta: Option<&'a BoardMetaUpdate>,
+    pub decision: Option<&'a BoardDecision>,
+    pub decision_reply: Option<&'a BoardDecisionReply>,
     pub archived: Option<bool>,
     pub files: &'a [Attachment],
     pub now: i64,
@@ -148,6 +150,7 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<BoardSummary> {
         done_tasks: r.get::<_, i64>(10)?.max(0) as u32,
         inactive: false,
         pending_count: 0,
+        has_pending_decision: false,
         stalled: false,
         auth_error: false,
     })
@@ -478,6 +481,80 @@ impl Store {
                     "note": final_note,
                 }))
             }
+            BoardEventKind::Decision => {
+                let Some(raw) = input.decision else {
+                    bail!("decision event requires decision payload");
+                };
+                let question = raw.question.trim();
+                if question.is_empty() {
+                    bail!("decision question cannot be empty");
+                }
+                if raw.options.is_empty() {
+                    bail!("decision must include at least one option");
+                }
+                let mut options = Vec::with_capacity(raw.options.len());
+                for (idx, opt) in raw.options.iter().enumerate() {
+                    let label = opt.label.trim();
+                    if label.is_empty() {
+                        bail!("decision option {} requires a non-empty label", idx + 1);
+                    }
+                    let id = {
+                        let trimmed = opt.id.trim();
+                        if trimmed.is_empty() { format!("opt-{}", idx + 1) } else { trimmed.to_string() }
+                    };
+                    options.push(crate::proto::BoardDecisionOption {
+                        id,
+                        label: label.to_string(),
+                        description: opt.description.trim().to_string(),
+                        recommended: opt.recommended,
+                    });
+                }
+                let normalized = BoardDecision {
+                    question: question.to_string(),
+                    options,
+                    ref_seq: raw.ref_seq.filter(|&s| s > 0),
+                    task_id: raw.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                };
+                Some(serde_json::to_value(normalized)?)
+            }
+            BoardEventKind::DecisionReply => {
+                if !input.is_local_owner {
+                    bail!("only the local board owner can submit a decision reply");
+                }
+                let Some(reply) = input.decision_reply else {
+                    bail!("decision_reply event requires decision_reply payload");
+                };
+                let has_choice = reply.option_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || reply.option_label.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || !reply.custom_input.trim().is_empty();
+                if !has_choice {
+                    bail!("decision reply requires a selected option or custom input");
+                }
+                if let Some(target_seq) = reply.decision_seq {
+                    let target_kind: Option<String> = tx
+                        .query_row(
+                            "SELECT kind FROM board_events WHERE board_id = ?1 AND seq = ?2",
+                            params![input.board_id, target_seq],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if target_kind.as_deref() != Some(BoardEventKind::Decision.as_str()) {
+                        bail!("decision event #{target_seq} not found on board '{}'", input.board_id);
+                    }
+                }
+                let normalized = BoardDecisionReply {
+                    decision_seq: reply.decision_seq,
+                    option_id: reply.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                    option_label: reply
+                        .option_label
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    custom_input: reply.custom_input.trim().to_string(),
+                };
+                Some(serde_json::to_value(normalized)?)
+            }
         };
 
         let control_str = control.as_ref().map(serde_json::to_string).transpose()?;
@@ -657,6 +734,8 @@ mod tests {
             body,
             task: None,
             meta: None,
+            decision: None,
+            decision_reply: None,
             archived: None,
             files: &[],
             now,
@@ -681,6 +760,8 @@ mod tests {
             body: "",
             task: Some(task),
             meta: None,
+            decision: None,
+            decision_reply: None,
             archived: None,
             files: &[],
             now,
@@ -746,6 +827,8 @@ mod tests {
                 body: "",
                 task: None,
                 meta: None,
+                decision: None,
+                decision_reply: None,
                 archived: Some(true),
                 files: &[],
                 now: 300,
@@ -769,6 +852,8 @@ mod tests {
                 body: "",
                 task: None,
                 meta: None,
+                decision: None,
+                decision_reply: None,
                 archived: Some(false),
                 files: &[],
                 now: 400,

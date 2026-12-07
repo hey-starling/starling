@@ -163,6 +163,37 @@ pub struct BoardMetaArg {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BoardDecisionOptionArg {
+    /// Optional stable option id (e.g. "opt-1"); auto-assigned if omitted.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Concise option title shown on the desktop board decision card.
+    pub label: String,
+    /// Brief explanation of what this option does and its impact.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Mark true on the model-recommended option.
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardDecisionArg {
+    /// One-sentence summary of what the owner needs to decide.
+    pub question: String,
+    /// Selectable options rendered as cards on the desktop board (typically 2-3, with one recommended).
+    pub options: Vec<BoardDecisionOptionArg>,
+    /// Optional `#seq` floor number this decision refers to.
+    #[serde(default)]
+    pub ref_seq: Option<i64>,
+    /// Optional task/stage id this decision relates to.
+    #[serde(default)]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BoardArgs {
     /// Action to perform: "create", "read", "post", "dispatch", "publish_pr", or "archive".
     pub action: String,
@@ -188,6 +219,9 @@ pub struct BoardArgs {
     /// Board metadata update payload for "post" (creator only).
     #[serde(default)]
     pub meta: Option<BoardMetaArg>,
+    /// Structured decision card payload for "post" (renders selectable option cards + custom input on the desktop board).
+    #[serde(default)]
+    pub decision: Option<BoardDecisionArg>,
     /// For "archive": true to archive (default), false to reopen.
     #[serde(default)]
     pub archived: Option<bool>,
@@ -517,6 +551,26 @@ impl ReasonNetworkMcp {
                         a.board_id.ok_or_else(|| anyhow::anyhow!("board action 'post' requires 'board_id'"))?;
                     let task = a.task.map(convert_task).transpose()?;
                     let meta = a.meta.map(|m| BoardMetaUpdate { title: m.title, goal: m.goal });
+                    let decision = a.decision.map(|d| BoardDecision {
+                        question: d.question,
+                        options: d
+                            .options
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, o)| BoardDecisionOption {
+                                id: o
+                                    .id
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| format!("opt-{}", idx + 1)),
+                                label: o.label,
+                                description: o.description.unwrap_or_default(),
+                                recommended: o.recommended,
+                            })
+                            .collect(),
+                        ref_seq: d.ref_seq,
+                        task_id: d.task_id,
+                    });
                     let raw_files = a.files.unwrap_or_default();
                     let files = if raw_files.is_empty() {
                         Vec::new()
@@ -535,6 +589,7 @@ impl ReasonNetworkMcp {
                         body: a.body.unwrap_or_default(),
                         task,
                         meta,
+                        decision,
                         files,
                     }
                 }

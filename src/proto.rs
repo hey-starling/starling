@@ -502,6 +502,18 @@ pub enum Request {
         #[serde(default)]
         action: String,
     },
+    /// Submit an owner decision from the desktop board decision card and wake the board's Lead Agent.
+    BoardDecide {
+        board_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_seq: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option_label: Option<String>,
+        #[serde(default)]
+        custom_input: String,
+    },
     /// Refresh Codex's local managed daemon credentials and re-wake a board's Lead Agent after an auth error.
     BoardRecoverAuth {
         board_id: String,
@@ -1503,6 +1515,8 @@ pub enum BoardEventKind {
     TaskUpsert,
     BoardMeta,
     Archive,
+    Decision,
+    DecisionReply,
 }
 
 impl BoardEventKind {
@@ -1512,6 +1526,8 @@ impl BoardEventKind {
             Self::TaskUpsert => "task_upsert",
             Self::BoardMeta => "board_meta",
             Self::Archive => "archive",
+            Self::Decision => "decision",
+            Self::DecisionReply => "decision_reply",
         }
     }
 
@@ -1521,9 +1537,58 @@ impl BoardEventKind {
             "task_upsert" => Some(Self::TaskUpsert),
             "board_meta" => Some(Self::BoardMeta),
             "archive" => Some(Self::Archive),
+            "decision" => Some(Self::Decision),
+            "decision_reply" => Some(Self::DecisionReply),
             _ => None,
         }
     }
+}
+
+/// One selectable option inside a board decision card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardDecisionOption {
+    #[serde(default)]
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
+}
+
+/// Structured decision card posted to a board so the owner can choose a recommended option or enter custom instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardDecision {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<BoardDecisionOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+/// Owner's submitted decision recorded on the board timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardDecisionReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_label: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_input: String,
+}
+
+/// Active unresolved decision card derived from board events for the desktop board view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardPendingDecision {
+    pub seq: i64,
+    pub author_addr: String,
+    pub created_at: i64,
+    #[serde(flatten)]
+    pub decision: BoardDecision,
 }
 
 /// Payload for creating or updating a task on a board.
@@ -1581,6 +1646,8 @@ pub enum BoardRequestAction {
         task: Option<BoardTaskUpdate>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         meta: Option<BoardMetaUpdate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<BoardDecision>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<Attachment>,
     },
@@ -1642,6 +1709,8 @@ pub struct BoardSummary {
     pub inactive: bool,
     #[serde(default)]
     pub pending_count: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_pending_decision: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stalled: bool,
     /// Dynamic read-time flag: latest board dispatch failed due to host authentication (e.g. Codex `unauthorized`).
@@ -1787,6 +1856,8 @@ pub struct BoardDetail {
     pub stall_since: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_items: Vec<AttentionItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_decision: Option<BoardPendingDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<BoardWorkflowRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
