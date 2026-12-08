@@ -11,6 +11,12 @@ const boardSource = fs.readFileSync(path.join(guiDir, "board.js"), "utf8");
 const projectsHtml = fs.readFileSync(path.join(guiDir, "projects.html"), "utf8");
 const projectsCss = fs.readFileSync(path.join(guiDir, "projects.css"), "utf8");
 
+function rule(selector) {
+  const match = projectsCss.match(new RegExp("^" + RegExp.escape(selector) + "\\s*\\{([^}]*)\\}", "m"));
+  assert.ok(match, selector);
+  return match[1];
+}
+
 function loadBoardContext(lang = "zh") {
   const ctx = vm.createContext({
     navigator: { language: lang === "en" ? "en-US" : "zh-CN" },
@@ -609,6 +615,7 @@ test("task composer shows one input above the project and workflow choices", () 
     assert.equal((html.match(/<(?:textarea|input)\b/g) || []).length, 1);
     assert.match(html, /board-back-btn[^>]*data-board-action="toggle-create"/);
     assert.match(html, /board-create-center[\s\S]*data-board-create="1"/);
+    assert.match(html, /<textarea\b[^>]*\brows="5"/);
     assert.match(html, /<textarea[^>]*data-create-field="title"[^>]*>[\s\S]*draft\n&lt;\/textarea&gt;<\/textarea>/);
     assert.match(html, /<\/textarea>[\s\S]*board-create-bar[\s\S]*data-board-dd="create-project"[\s\S]*data-board-dd="create-workflow"[\s\S]*data-board-action="submit-create"/);
     assert.match(html, lang === "en" ? /Project: app/ : /项目: app/);
@@ -619,11 +626,79 @@ test("task composer shows one input above the project and workflow choices", () 
   }
 });
 
+test("task composer uses the viewport scroll limit and a single blue focus ring", () => {
+  const input = rule(".board-create-input");
+  assert.match(input, /min-height:\s*120px;/);
+  assert.match(input, /max-height:\s*min\(48vh, 360px\);/);
+  assert.match(input, /overflow-y:\s*auto;/);
+  assert.match(input, /border:\s*0;/);
+  assert.match(rule(".board-create-input:focus"), /box-shadow:\s*none;/);
+  assert.doesNotMatch(input + rule(".board-create-input:focus"), /\boutline:/);
+  assert.match(projectsCss, /@media \(forced-colors: active\)\s*\{[^}]*textarea:focus[^}]*outline:\s*1px solid Highlight;/);
+  assert.match(rule(".board-create-card"), /max-width:\s*720px;/);
+  const focus = rule(".board-create-card:focus-within");
+  assert.match(focus, /border-color:\s*var\(--accent\);/);
+  assert.match(focus, /box-shadow:\s*0 0 0 [1-9]/);
+  assert.match(rule(".board-create-bar .primary"), /background:\s*var\(--accent\);/);
+  assert.match(rule(".board-create-pickers .board-dd-trigger"), /background:\s*var\(--sidebar\);/);
+});
+
+test("task composer grows, remeasures a redrawn draft and shrinks after resize or deletion", async (t) => {
+  const mod = loadBoardContext();
+  mod.window = new EventTarget();
+  const listeners = {};
+  let input;
+  let textHeight = 120;
+  const pane = {
+    addEventListener(name, handler) { listeners[name] = handler; },
+    set innerHTML(html) {
+      input = html.includes('data-create-field="title"') ? {
+        dataset: { createField: "title" },
+        style: {},
+        get scrollHeight() { return Math.max(textHeight, parseFloat(this.style.height) || 0); },
+      } : null;
+    },
+    querySelector(selector) { return selector === ".board-create-input" ? input : null; },
+  };
+  mod.document = {
+    querySelector(selector) { return selector === "#board-content" ? pane : null; },
+    addEventListener() {},
+  };
+  const board = mod.mountBoard({ getProjects: () => [{ name: "app" }], call: async () => [] });
+  function click(boardAction) {
+    const button = { dataset: { boardAction } };
+    return listeners.click({ target: { closest: s => s === "[data-board-action]" ? button : null } });
+  }
+  function type(value, height) {
+    input.value = value;
+    textHeight = height;
+    listeners.input({ target: input });
+  }
+  board.enter();
+  t.after(() => board.leave());
+  await click("toggle-create");
+  assert.equal(input.style.height, "120px");
+  type("a long draft that wraps ".repeat(60), 552);
+  assert.equal(input.style.height, "552px");
+  const beforeRedraw = input;
+  await click("create-pick-workflow");
+  assert.notEqual(input, beforeRedraw);
+  assert.equal(input.style.height, "552px");
+  textHeight = 276;
+  mod.window.dispatchEvent(new Event("resize"));
+  assert.equal(input.style.height, "276px");
+  // In a 400px window this still exceeds 48vh. CSS must be free to scroll it.
+  assert.notEqual(input.style.overflowY, "hidden");
+  type("short", 120);
+  assert.equal(input.style.height, "120px");
+});
+
 test("task composer keeps the selected draft and retries the same board_start request", async (t) => {
   const mod = loadBoardContext("en");
   const listeners = {};
   const pane = {
     addEventListener(name, handler) { listeners[name] = handler; },
+    querySelector() { return null; },
     querySelectorAll() { return []; },
   };
   mod.document = {
@@ -891,12 +966,6 @@ test("board auth error renders persistent detail banner, list flag, and recoverB
 });
 
 test("decision cards wrap within their columns and align controls with the first title line", () => {
-  function rule(selector) {
-    const match = projectsCss.match(new RegExp("^" + RegExp.escape(selector) + "\\s*\\{([^}]*)\\}", "m"));
-    assert.ok(match, selector);
-    return match[1];
-  }
-
   const card = rule(".board-decision-card");
   assert.match(card, /^\s*white-space:\s*normal;/m);
   assert.match(card, /^\s*justify-content:\s*flex-start;/m);
