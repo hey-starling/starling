@@ -315,6 +315,19 @@ test("renderBoardDetailHtml renders progress, stall & pending banners, tasks wit
   assert.doesNotMatch(html, /<textarea|<input|<form/i);
 });
 
+for (const inputSeqs of [[1, 2, 10], [2, 10, 1]]) {
+  test(`renderBoardDetailHtml renders newest floors first and preserves input order [${inputSeqs}]`, () => {
+    const mod = loadBoardContext();
+    const detail = { events: inputSeqs.map((seq) => ({ seq, body: `Post ${seq}` })) };
+
+    const html = mod.renderBoardDetailHtml(detail);
+    const renderedSeqs = Array.from(html.matchAll(/id="board-seq-(\d+)"/g), (match) => Number(match[1]));
+
+    assert.deepEqual(renderedSeqs, [10, 2, 1]);
+    assert.deepEqual(detail.events.map((ev) => ev.seq), inputSeqs);
+  });
+}
+
 test("board.js switches cleanly between zh and en via peerlyI18n", () => {
   const mod = loadBoardContext("zh");
   const now = 1_750_000_000_000;
