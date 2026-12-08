@@ -1383,6 +1383,12 @@ pub fn mail_title(name: &str) -> String {
     format!("{name}的来信")
 }
 
+/// Clean single-line title for a newly started board stage/lead session derived from its message summary.
+pub fn board_title(summary: &str) -> Option<String> {
+    let cleaned = util::excerpt(&util::printable(summary), 60);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// `text`, at most about `max` characters of it, and whether it was cut: between lines, or, its first line longer than
 /// that, between words. Never inside a word, so no reference (`codex:<id>#<n>`, which has no space) is cut short: a first
 /// word longer than `max` is kept whole.
@@ -2801,6 +2807,15 @@ mod tests {
         assert_eq!(mail_title("春林"), "春林的来信");
         assert_eq!(mail_title("bob\nx"), "bob x的来信");
         assert_eq!(mail_title("  "), "同事的来信");
+    }
+
+    #[test]
+    fn a_board_title_collapses_whitespace_and_truncates_long_summaries() {
+        assert_eq!(board_title("  stage-1 ·\n  line two\t "), Some("stage-1 · line two".into()));
+        assert_eq!(board_title(" \n\t\x1b "), None);
+        let long = "a".repeat(80);
+        let cut = board_title(&long).expect("non-empty");
+        assert!(cut.ends_with('…') && cut.chars().count() == 61, "{cut}");
     }
 
     #[test]
