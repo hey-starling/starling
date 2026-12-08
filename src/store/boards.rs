@@ -358,6 +358,20 @@ impl Store {
                     "UPDATE boards SET state = ?2 WHERE board_id = ?1",
                     params![input.board_id, next_state.as_str()],
                 )?;
+                if archived {
+                    let why = super::Why::new("ignored_by_person", "board was archived");
+                    let pending_ids: Vec<String> = {
+                        let mut st = tx.prepare(
+                            "SELECT id FROM messages
+                             WHERE board_id = ?1 AND local_delivery = 1 AND read_at IS NULL AND held = 0
+                               AND status NOT IN ('expired', 'rejected', 'ignored', 'notice')",
+                        )?;
+                        st.query_map([input.board_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?
+                    };
+                    for id in pending_ids {
+                        super::transition(&tx, &id, "ignored", input.now, &why)?;
+                    }
+                }
                 Some(serde_json::json!({ "archived": archived }))
             }
             BoardEventKind::TaskUpsert => {
@@ -1206,6 +1220,103 @@ mod tests {
         store.sweep_files(future).unwrap();
         assert!(blobs.join(&board_hash).exists(), "board-referenced blob must never be pruned");
         assert!(!blobs.join(&stray_hash).exists(), "unreferenced blob should be pruned");
+        let _ = std::fs::remove_dir_all(inbox);
+    }
+
+    #[test]
+    fn archiving_board_ignores_unconsumed_board_messages_so_they_never_spill_to_inbox() {
+        let (store, inbox) = open_store();
+        store
+            .create_board(&NewBoard {
+                board_id: "b-arch",
+                team: "alpha",
+                orderer_key: "key-ord",
+                title: "Archive cleanup",
+                goal: "",
+                author_addr: "alex/lead",
+                author_key: "key-alex",
+                op_id: "op-0",
+                tasks: &[],
+                now: 100,
+            })
+            .unwrap();
+
+        let session = crate::store::Remembered {
+            name: "worker-agy".into(),
+            key: "agy:s-arch".into(),
+            agent: "agy".into(),
+            cwd: "/work/api".into(),
+            repo: None,
+            branch: None,
+            doing: None,
+            tier: crate::proto::Tier::Pull,
+            last_seen: 100,
+            dirs: Vec::new(),
+        };
+        store.upsert_session(&session).unwrap();
+
+        let ctx = RecordContext {
+            direction: Direction::Outgoing,
+            team: Some("alpha".into()),
+            sender_machine: Some("mbp".into()),
+            sender_key: None,
+            recipient_machine: Some("mbp".into()),
+            requested_recipient: "alex/worker-agy".into(),
+            sender_project: Some("api".into()),
+            recipient_project: Some("api".into()),
+        };
+
+        for id in ["01UNREAD", "01INBOX", "01READ"] {
+            let mut m = Message {
+                id: id.into(),
+                board_id: Some("b-arch".into()),
+                ..Message::plain("alex/terminal", "alex/worker-agy", "stage work")
+            };
+            store.record(&mut m, false, true, &ctx).unwrap();
+        }
+        store.status("01INBOX", "inbox", 150, &crate::store::Why::new("no_session", "waiting")).unwrap();
+        store
+            .mark_read_with(&["01READ".into()], 160, &crate::store::Why::new("delivered_to_session", "taken"))
+            .unwrap();
+
+        store
+            .append_board_event(&BoardEventInput {
+                board_id: "b-arch",
+                op_id: "op-archive",
+                author_addr: "alex/terminal",
+                author_key: "key-alex",
+                caller_aliases: &[],
+                is_local_owner: true,
+                kind: BoardEventKind::Archive,
+                body: "",
+                task: None,
+                meta: None,
+                decision: None,
+                decision_reply: None,
+                archived: Some(true),
+                files: &[],
+                now: 200,
+            })
+            .unwrap();
+
+        assert_eq!(store.record_by_id("01UNREAD").unwrap().unwrap().status, "ignored");
+        assert_eq!(store.record_by_id("01INBOX").unwrap().unwrap().status, "ignored");
+        assert_eq!(store.record_by_id("01READ").unwrap().unwrap().status, "handed_to_session");
+
+        // Subsequent session archival or 24h expiry must not resurrect archived board mail into inbox.
+        let archived = store
+            .unread_to_inbox(
+                "alex/worker-agy",
+                Some("alpha"),
+                Some("api"),
+                &crate::store::Why::new("agy_archived", "archived"),
+            )
+            .unwrap();
+        assert!(archived.is_empty());
+        let forgotten =
+            store.forget_sessions(1_000, &HashSet::new(), "alex", Some("alpha"), |_, _| Some("api".into())).unwrap();
+        assert!(forgotten.is_empty());
+        assert_eq!(store.record_by_id("01UNREAD").unwrap().unwrap().status, "ignored");
         let _ = std::fs::remove_dir_all(inbox);
     }
 }

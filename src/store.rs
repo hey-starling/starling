@@ -422,7 +422,7 @@ const MESSAGE_COLS: &str =
 /// Mail to a session that it hasn't taken yet (`recipient = ?1`, its address): not read, nor held for the person, nor
 /// ended, nor in the person's inbox or being placed, which is no session's whatever it is addressed to.
 const UNREAD: &str = "recipient = ?1 AND read_at IS NULL AND held = 0
-    AND local_delivery = 1 AND status NOT IN ('expired', 'rejected', 'inbox', 'routing')";
+    AND local_delivery = 1 AND status NOT IN ('expired', 'rejected', 'inbox', 'routing', 'ignored')";
 const IN_INBOX: &str = "status = 'inbox' AND delivered_session IS NULL
     AND (direction = 'incoming' OR (local_delivery = 1 AND sender_machine IS recipient_machine))";
 const SESSION_COLS: &str = "name, key, agent, cwd, repo, branch, doing, tier, last_seen, dirs";
@@ -1978,7 +1978,7 @@ impl Store {
         for id in ids {
             if tx.execute(
                 "UPDATE messages SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL AND local_delivery = 1
-                           AND status NOT IN ('expired', 'rejected', 'inbox', 'routing')",
+                           AND status NOT IN ('expired', 'rejected', 'inbox', 'routing', 'ignored')",
                 params![id, now],
             )? == 1
             {
@@ -2022,12 +2022,12 @@ impl Store {
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
             "UPDATE messages SET delivered_session = ?2, session_at = MAX(?3, session_at, COALESCE((SELECT MAX(at) FROM message_status WHERE message_id = messages.id), 0)) + 1 WHERE recipient = ?1 AND read_at IS NULL
-             AND local_delivery = 1 AND status NOT IN ('expired', 'rejected', 'inbox', 'routing')",
+             AND local_delivery = 1 AND status NOT IN ('expired', 'rejected', 'inbox', 'routing', 'ignored')",
             params![old_addr, new_addr, crate::util::now_ms()],
         )?;
         tx.execute(
             "UPDATE messages SET recipient = ?2, recipient_session = CASE WHEN recipient_session IS NULL THEN NULL
-             ELSE ?3 END WHERE recipient = ?1 AND local_delivery = 1 AND status NOT IN ('inbox', 'routing')",
+             ELSE ?3 END WHERE recipient = ?1 AND local_delivery = 1 AND status NOT IN ('inbox', 'routing', 'ignored')",
             params![old_addr, new_addr, new_name],
         )?;
         tx.execute(
@@ -4867,5 +4867,54 @@ mod tests {
         assert!(store.sweep_files(later).is_err());
         assert_eq!(store.record_by_id(&h2.id).unwrap().unwrap().status, "held");
         std::fs::remove_dir_all(inbox).unwrap();
+    }
+
+    #[test]
+    fn ignored_inbox_message_stays_ignored_when_target_session_archives_or_is_forgotten() {
+        let inbox = temp_inbox();
+        let store = Store::open(Path::new(":memory:"), inbox.clone()).unwrap();
+        let session = Remembered {
+            name: "api-codex".into(),
+            key: "codex:s1".into(),
+            agent: "codex".into(),
+            cwd: "/work/api".into(),
+            repo: None,
+            branch: None,
+            doing: None,
+            tier: Tier::Push,
+            last_seen: 100,
+            dirs: Vec::new(),
+        };
+        store.upsert_session(&session).unwrap();
+
+        let mut msg = Message { files: Vec::new(), ..with_files("01IGN", "lars/api-codex") };
+        store.insert(&mut msg, false).unwrap();
+        store
+            .unread_to_inbox("lars/api-codex", None, Some("api"), &Why::new("session_resume_failed", "resume failed"))
+            .unwrap();
+        store.status("01IGN", "ignored", 200, &Why::new("ignored_by_person", "cleared by person")).unwrap();
+
+        assert_eq!(store.unread_count("lars/api-codex").unwrap(), 0);
+        assert!(store.unread("lars/api-codex").unwrap().is_empty());
+        assert!(!store.unread_wakes("lars/api-codex", None).unwrap());
+
+        // Archiving or forgetting the target session must never move an already-ignored message back to inbox.
+        let archived = store
+            .unread_to_inbox("lars/api-codex", None, Some("api"), &Why::new("agy_archived", "archived"))
+            .unwrap();
+        assert!(archived.is_empty());
+        let forgotten = store.forget_sessions(1_000, &HashSet::new(), "lars", None, |_, _| Some("api".into())).unwrap();
+        assert!(forgotten.is_empty());
+
+        // Neither `mark_read_with` nor `rename` should reactivate or re-associate an ignored message.
+        store.mark_read_with(&["01IGN".into()], 300, &Why::new("delivered_to_session", "late read")).unwrap();
+        store.rename(&session.key, "api-codex", "api-codex-2", "lars/api-codex", "lars/api-codex-2").unwrap();
+
+        let record = store.record_by_id("01IGN").unwrap().unwrap();
+        assert_eq!(record.status, "ignored");
+        assert_eq!(record.read_at, None);
+        assert_eq!(record.delivered_session, None);
+        assert_eq!(record.message.to, "lars/api-codex");
+        let _ = std::fs::remove_dir_all(inbox);
     }
 }
