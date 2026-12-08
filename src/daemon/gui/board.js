@@ -445,16 +445,20 @@ function renderBoardDropdown({ id, label, value, options, openId, pickAction, es
   `;
 }
 
-function syncBoardCreateProject(form, projects) {
+function resolveBoardCreateProject(project, projects) {
   const keys = (Array.isArray(projects) ? projects : [])
     .map(p => p?.name || p?.path)
     .filter(key => key && key !== "-no-project");
-  if (!keys.includes(form.project)) form.project = keys[0] || "";
-  return keys;
+  const valid = Boolean(project) && keys.includes(project);
+  return {
+    keys,
+    project: valid ? project : (keys[0] || ""),
+    stale: Boolean(project) && !valid,
+  };
 }
 
 function renderBoardCreatePanelHtml(createForm, projects, esc) {
-  const projectKeys = syncBoardCreateProject(createForm, projects);
+  const { keys: projectKeys, project } = resolveBoardCreateProject(createForm.project, projects);
   if (!projectKeys.length) {
     return `
       <div class="board-create-card" data-board-create="1">
@@ -489,7 +493,7 @@ ${esc(createForm.title || "")}</textarea>
           ${renderBoardDropdown({
             id: "create-project",
             label: boardT("项目", "Project"),
-            value: createForm.project,
+            value: project,
             options: projectOpts,
             openId: openDd,
             pickAction: "create-pick-project",
@@ -2015,6 +2019,7 @@ function mountBoard({
       } else if (action === "create-pick-project") {
         if (!createForm) return;
         createForm.project = actionBtn.dataset.val;
+        createForm.error = "";
         createForm.openDd = null;
         renderPane(current || client.view());
       } else if (action === "create-pick-workflow") {
@@ -2027,6 +2032,7 @@ function mountBoard({
         creating = !creating;
         if (creating) {
           createForm ??= { project: "", workflowId: "", title: "", workflows: [] };
+          createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
           createForm.openDd = null;
           renderPane(current || client.view());
           await refreshWorkflowChoices(createForm);
@@ -2035,7 +2041,20 @@ function mountBoard({
         renderPane(current || client.view());
       } else if (action === "submit-create") {
         if (!createForm || createForm.busy) return;
-        if (!syncBoardCreateProject(createForm, getProjects()).length) {
+        const prevProject = createForm.project;
+        const resolved = resolveBoardCreateProject(prevProject, getProjects());
+        createForm.project = resolved.project;
+        if (!resolved.keys.length) {
+          createForm.error = "";
+          renderPane(current || client.view());
+          return;
+        }
+        if (resolved.stale) {
+          createForm.error = boardT(
+            `项目「${prevProject}」已注销，已切换到「${resolved.project}」，请确认后再开始运行`,
+            `Project "${prevProject}" was removed. Switched to "${resolved.project}" — confirm and click Start again.`,
+          );
+          toast?.(createForm.error, true);
           renderPane(current || client.view());
           return;
         }
@@ -2046,6 +2065,7 @@ function mountBoard({
           toast?.(boardT("请填写任务内容", "Please describe the task"), true);
           return;
         }
+        createForm.error = "";
         createForm.busy = true;
         renderPane(current || client.view());
         try {
@@ -2270,6 +2290,9 @@ function mountBoard({
     if (pane) pane.hidden = false;
     const view = current || client.view();
     renderSidebar(view);
+    if (creating && createForm) {
+      createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
+    }
     renderPane(view);
     if (creating && createForm) void refreshWorkflowChoices(createForm);
     void client.refresh();

@@ -626,21 +626,9 @@ test("task composer shows one input above the project and workflow choices", () 
 
 test("workflow stage confirm/advance strips render and call exact RPCs", async () => {
   const mod = loadBoardContext("zh");
-  const projects = [
-    {
-      name: "reason",
-      path: "/work/reason",
-      workflows: [
-        {
-          id: "wf-1",
-          name: "方案 → 开发 → Review",
-          stages: [
-            { name: "方案", agent: "agy", model: "", instructions: "", confirm_before_next: true },
-            { name: "Review", agent: "codex", model: "gpt-5.4", instructions: "", confirm_before_next: false },
-          ],
-        },
-      ],
-    },
+  const stages = [
+    { name: "方案", agent: "agy", model: "", instructions: "", confirm_before_next: true },
+    { name: "Review", agent: "codex", model: "gpt-5.4", instructions: "", confirm_before_next: false },
   ];
   const confirmHtml = mod.renderBoardDetailHtml({
     board: { board_id: "b-wf", title: "测试", state: "active", done_tasks: 1, total_tasks: 1 },
@@ -652,7 +640,7 @@ test("workflow stage confirm/advance strips render and call exact RPCs", async (
       project: "reason",
       workflow_id: "wf-1",
       workflow_name: "方案 → 开发 → Review",
-      stages: projects[0].workflows[0].stages,
+      stages,
       current_stage: 0,
       awaiting_confirm: true,
     },
@@ -674,7 +662,7 @@ test("workflow stage confirm/advance strips render and call exact RPCs", async (
       project: "reason",
       workflow_id: "wf-1",
       workflow_name: "方案 → 开发 → Review",
-      stages: projects[0].workflows[0].stages,
+      stages,
       current_stage: 0,
       awaiting_confirm: false,
     },
@@ -697,7 +685,7 @@ test("workflow stage confirm/advance strips render and call exact RPCs", async (
       project: "reason",
       workflow_id: "wf-1",
       workflow_name: "常规开发流程",
-      stages: projects[0].workflows[0].stages,
+      stages,
       current_stage: 4,
       awaiting_confirm: false,
     },

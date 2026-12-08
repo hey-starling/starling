@@ -977,6 +977,11 @@ async function persistWorkflow(op, args) {
       editingWorkflow = null;
       renderWorkflows();
     }
+    toast(
+      op === "workflow_delete"
+        ? t("工作流已删除", "Workflow deleted")
+        : t("工作流已保存", "Workflow saved"),
+    );
   } finally {
     setBusy(false);
   }

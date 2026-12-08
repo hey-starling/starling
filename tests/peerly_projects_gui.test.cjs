@@ -883,6 +883,7 @@ test("project execution_mode segmented control uses 3 columns, moves indicator p
 
 test("global workflows retry and edit a single ID without a registered project", async () => {
   const requests = [];
+  const notices = [];
   const pane = { hidden: true, firstElementChild: {}, innerHTML: "" };
   const existing = { id: "kept", name: "Before", stages: [{ name: "Review" }] };
   const ctx = vm.createContext({
@@ -899,7 +900,7 @@ test("global workflows retry and edit a single ID without a registered project",
     mountWorkflowCanvas() {},
     PeerlyWorkflowCanvas: {},
     setBusy(v) { ctx.busy = v; },
-    toast() {},
+    toast(message, isError = false) { notices.push({ message, isError }); },
     async call(op, args) {
       requests.push({ op, args });
       if (requests.length === 1) throw Error("duplicate ID kept in project app");
@@ -927,9 +928,13 @@ test("global workflows retry and edit a single ID without a registered project",
   assert.deepEqual(Object.keys(requests.at(-1).args), ["workflow"]);
   assert.equal(requests.at(-1).args.workflow.id, "kept");
   assert.equal(requests.at(-1).args.workflow.name, "After");
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].isError, false);
   await run('actions["wf-delete"]({dataset:{wfId:"kept"}})');
   assert.deepEqual(requests.map(r => r.op), ["workflows", "workflows", "workflow_save", "workflow_delete"]);
   assert.equal(requests.at(-1).args.id, "kept");
+  assert.equal(notices.length, 2);
+  assert.equal(notices[1].isError, false);
 });
 
 function mountTaskComposer(t, options) {
@@ -1015,12 +1020,14 @@ test("task composer preserves a cross-project selection and its draft when the t
   assert.doesNotMatch(pane.innerHTML, /data-board-create/);
 });
 
-test("task composer submits the displayed project after registration or removal", async (t) => {
+test("task composer confirms fallback project instead of silently submitting after removal", async (t) => {
   const projects = [{ name: "-no-project" }];
   const requests = [];
+  const notices = [];
   const { pane, click, type } = mountTaskComposer(t, {
     getProjects: () => projects,
     loadWorkflows: async () => [{ id: "release", name: "Release" }],
+    toast: (...args) => notices.push(args),
     async call(op, args) {
       if (op === "boards") return [];
       assert.equal(op, "board_start");
@@ -1045,13 +1052,19 @@ test("task composer submits the displayed project after registration or removal"
   assert.deepEqual(requests, [expected]);
   assert.match(pane.innerHTML, /aria-label="Project: first"/);
 
-  // Unregister the selection after rendering. Submit directly without picking another project.
+  // Unregister the selected project after rendering: first submit pauses to switch & alert instead of targeting another repo silently.
   projects.pop();
   await click("submit-create");
-  assert.deepEqual(requests, [expected, { ...expected, project: "next" }]);
+  assert.equal(requests.length, 1);
+  assert.equal(notices.at(-1)[1], true);
+  assert.match(pane.innerHTML, /role="alert"[^>]*>[^<]*first[^<]*next/);
   assert.match(pane.innerHTML, /aria-label="Project: next"/);
   assert.match(pane.innerHTML, /aria-label="Workflow: Release"/);
   assert.match(pane.innerHTML, /Keep this draft<\/textarea>/);
+
+  // Clicking Start again confirms the displayed fallback project.
+  await click("submit-create");
+  assert.deepEqual(requests, [expected, { ...expected, project: "next" }]);
 
   projects.shift(); // Only the built-in projectless workspace remains.
   await click("submit-create");
