@@ -1613,6 +1613,8 @@ mod tests {
         let blobs = state_home.join("blobs");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::create_dir_all(&blobs).unwrap();
+        let git = std::process::Command::new("git").arg("-C").arg(&project).args(["init", "-q"]).output().unwrap();
+        assert!(git.status.success(), "git init failed: {}", String::from_utf8_lossy(&git.stderr));
         std::fs::write(worktree.join("ui-preview-1.png"), b"\x89PNG\r\n\x1a\npreview").unwrap();
 
         let project = std::fs::canonicalize(&project).unwrap();
