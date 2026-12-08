@@ -1417,7 +1417,7 @@ impl Daemon {
             let title = prompt
                 .title
                 .clone()
-                .or_else(|| job.msgs.first().and_then(|m| m.summary.clone()))
+                .or_else(|| job.msgs.first().and_then(|m| m.summary.as_deref()).and_then(render::board_title))
                 .unwrap_or_else(|| format!("{} · {}", crate::BRAND, job.project));
             if let Some(conv) = conversation {
                 self.reception_spawning(conv, true);
@@ -1944,7 +1944,14 @@ impl Daemon {
         }
         let msgs = render::for_agent(&job.msgs, origin, Some(job.launch.agent.kind()), false);
         let title = if job.launch.resume.is_none() {
-            job.msgs.first().map(|m| render::mail_title(&self.teammate_written(g, &m.from)))
+            job.msgs.first().map(|m| {
+                m.board_id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+                    .and_then(|_| m.summary.as_deref())
+                    .and_then(render::board_title)
+                    .unwrap_or_else(|| render::mail_title(&self.teammate_written(g, &m.from)))
+            })
         } else {
             None
         };
@@ -4859,6 +4866,76 @@ pub(in crate::daemon) mod tests {
         std::fs::remove_file(wt_path.join("draft.txt")).unwrap();
         assert!(remove_clean_board_worktree(&wt, Some(&branch), &empty));
         assert!(!wt_path.exists(), "clean board worktree should be removed on archive");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn board_session_uses_stage_summary_title_instead_of_mail_title() {
+        let dir = std::env::temp_dir().join(format!("spawn-board-title-{}", Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Project::at(dir.display().to_string());
+        p.name = Some("api".into());
+        let d = Arc::new(crate::daemon::test_daemon(Config { projects: vec![p], ..Default::default() }));
+
+        let make_job = |msg: Message, resume: Option<Started>| Job {
+            msgs: vec![msg],
+            project: "api".into(),
+            launch: Launch {
+                agent: Agent::Agy,
+                bin: PathBuf::from("/bin/agy"),
+                cwd: dir.display().to_string(),
+                dirs: Vec::new(),
+                resume: resume.map(Box::new),
+                conversation: None,
+                assign: None,
+                instead: None,
+                offline_user: false,
+                model: None,
+                headless: false,
+            },
+            routed: None,
+        };
+
+        let sender = d.addr("terminal");
+        let sender_placeholder = render::mail_title(&d.person);
+        let board_msg = Message {
+            summary: Some("stage-1 · cross-project workflow".into()),
+            board_id: Some("01BOARD".into()),
+            ..Message::plain(&sender, &format!("{}/api", d.person), "draft plan")
+        };
+
+        let g = d.lock_inner();
+        // 1. New board stage session uses its stage summary rather than the sender mail placeholder.
+        let p_new = d.first_prompt(&g, &make_job(board_msg.clone(), None), None);
+        assert_eq!(p_new.title.as_deref(), Some("stage-1 · cross-project workflow"));
+        assert_ne!(p_new.title.as_deref(), Some(sender_placeholder.as_str()));
+
+        // 2. Resumed board session keeps its existing title (`None`).
+        let started = Started {
+            key: "agy:01934f56-7890-7000-8000-000000000001".into(),
+            name: "api-agy".into(),
+            agent: "agy".into(),
+            project: "api".into(),
+            from: d.person.clone(),
+            message: board_msg.id.clone(),
+            at: 0,
+            conversation: None,
+            cwd: Some(dir.display().to_string()),
+        };
+        let p_resume = d.first_prompt(&g, &make_job(board_msg.clone(), Some(started)), None);
+        assert_eq!(p_resume.title, None);
+
+        // 3. Board message without usable summary falls back to the sender placeholder.
+        let blank_board_msg = Message { summary: Some("   \n ".into()), ..board_msg.clone() };
+        let p_blank = d.first_prompt(&g, &make_job(blank_board_msg, None), None);
+        assert_eq!(p_blank.title.as_deref(), Some(sender_placeholder.as_str()));
+
+        // 4. Non-board message with a summary still keeps the sender mail placeholder.
+        let plain_msg = Message { board_id: None, ..board_msg };
+        let p_plain = d.first_prompt(&g, &make_job(plain_msg, None), None);
+        assert_eq!(p_plain.title.as_deref(), Some(sender_placeholder.as_str()));
+        drop(g);
 
         let _ = std::fs::remove_dir_all(dir);
     }
