@@ -1420,6 +1420,7 @@ function renderBoardDetailHtml(
     const hasFiles = Array.isArray(ev.files) && ev.files.filter(Boolean).length > 0;
     return hasBody || hasFiles;
   });
+  visibleEvents.sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0));
 
   const eventsHtml = visibleEvents.length
     ? visibleEvents
