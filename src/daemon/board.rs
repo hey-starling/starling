@@ -1189,7 +1189,7 @@ impl Daemon {
             via: None,
             reply_to: None,
             body: worker_body,
-            summary: Some(format!("{title} · {stage_title}")),
+            summary: Some(format!("{stage_title} · {title}")),
             wake: true,
             notify: false,
             sent_at: now,
@@ -1562,7 +1562,7 @@ impl Daemon {
             via: None,
             reply_to: None,
             body: worker_body,
-            summary: Some(format!("{} · {}", summary.title, stage_view.name)),
+            summary: Some(format!("{} · {}", stage_view.name, summary.title)),
             wake: true,
             notify: false,
             sent_at: now,
@@ -1718,13 +1718,11 @@ impl Daemon {
         self.wake_or_launch_board_lead(board_id, &run, &summary, wake_body, format!("黑板进展：{}", summary.title));
     }
 
-    /// Manually wakes (or lazily launches) the Lead Agent from the board UI (`"next"`, `"bounce"`, or `"breakdown"`).
+    /// Manually wakes (or lazily launches) the Lead Agent from the board UI (`"next"` or `"bounce"`).
     pub(super) fn board_advance(self: &Arc<Self>, board_id: String, action: String) -> Result<BoardDetail> {
         let lang = self.lang();
-        let act = action.trim().to_ascii_lowercase();
-        let is_bounce = act == "bounce";
-        let is_breakdown = act == "breakdown";
-        let (run, summary, latest_blocked) = {
+        let is_bounce = action.trim().eq_ignore_ascii_case("bounce");
+        let (run, summary) = {
             let g = self.lock_inner();
             let Some(run) = self.load_workflow_run(&g, &board_id) else {
                 bail!("{}", lang.pick("这块看板没有绑定工作流", "This board has no attached workflow"));
@@ -1732,48 +1730,17 @@ impl Daemon {
             let Some(summary) = g.store.board_summary(&board_id)? else {
                 bail!("board not found: {board_id}");
             };
-            let latest_blocked = if is_breakdown {
-                g.store.board_events(&board_id, None, None).ok().and_then(|evs| {
-                    evs.into_iter().rev().find(|ev| {
-                        ev.kind == BoardEventKind::TaskUpsert
-                            && ev.control.as_ref().and_then(|c| c.get("state")).and_then(Value::as_str)
-                                == Some("blocked")
-                    })
-                })
-            } else {
-                None
-            };
-            (run, summary, latest_blocked)
+            (run, summary)
         };
         let title = summary.title.clone();
-        let instruction = if is_breakdown {
-            let mut msg = format!(
-                "主人在看板「{title}」(`board_id: \"{board_id}\"`) 请求你把当前阻塞的评审问题拆解为逐题决策卡片。\n"
-            );
-            if let Some(ev) = latest_blocked {
-                let task_id = ev.control.as_ref().and_then(|c| c.get("task_id")).and_then(Value::as_str).unwrap_or("");
-                let excerpt = extract_board_summary(&ev.body, BOARD_WAKE_SUMMARY_MAX_CHARS);
-                msg.push_str(&format!("\n最新阻塞记录（`#{}`，任务 `{task_id}`）：\n{excerpt}\n", ev.seq));
-                msg.push_str(&format!(
-                    "\n请立即调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 把上面列出的**每一个具体问题**拆成独立决策题（每题包含 `title`、`context` 和针对该问题的 2 个具体方案并标记 `recommended: true`，直接让主人对问题拍板，**严禁**发笼统的“打回修改 vs 放行下一步”或询问“要不要继续评审/复审”），发布后直接结束本轮休眠。",
-                    ev.seq
-                ));
-            } else {
-                msg.push_str(
-                    "\n请调用 `board(action: \"post\", ..., decision: {\"items\": [...]})` 将当前待决定的具体问题拆成逐题卡片发布到看板后休眠。",
-                );
-            }
-            msg
-        } else if is_bounce {
+        let instruction = if is_bounce {
             format!(
                 "主人在看板「{title}」(`board_id: \"{board_id}\"`) 点击了「打回修改」，请查看黑板最新记录并派发上一阶段修改。"
             )
         } else {
             format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 确认推进，请查看黑板最新记录并派发下一阶段。")
         };
-        let wake_title =
-            if is_breakdown { format!("拆解问题卡片：{title}") } else { format!("主人指示：{title}") };
-        self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, wake_title);
+        self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人指示：{title}"));
         self.board_detail(&board_id)
     }
 
