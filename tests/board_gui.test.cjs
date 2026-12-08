@@ -1210,53 +1210,22 @@ function replyFloor(seq, control, body = "") {
   return { seq, kind: "decision_reply", control, body, author_addr: "owner/desktop", created_at: 2000 };
 }
 
-test("blocked tasks without pending_decision never fabricate a synthetic decision card and keep prior replies read-only", () => {
+test("blocked tasks and answered decisions collapse the top decision panel so replies stay in the #seq timeline", () => {
   const mod = loadBoardContext();
   const detail = {
+    board: { board_id: "b-collapse", title: "Decision history", state: "active" },
     workflow: {},
     tasks: ["A", "B"].map((task_id) => ({ task_id, state: "blocked" })),
     events: [taskFloor(7, "A"), taskFloor(8, "B")],
   };
   assert.equal(mod.resolveBoardDecisionView(detail, false, null), null);
-  detail.events.push(replyFloor(9, { decision_seq: 6, option_label: "Use lock" }));
-  const card = mod.resolveBoardDecisionView(detail, false, null);
-  assert.equal(card.resolved, true);
-  assert.equal(card.label, "Use lock");
-});
 
-test("the in-place history panel displays the saved answer, notes, multi-issue answers and record without any decision controls", () => {
-  const mod = loadBoardContext();
-  const decision = { seq: 4, kind: "decision", control: { options: [{ id: "x", label: "Original X" }] } };
-  for (const [control, expected, absent] of [
-    [{ decision_seq: 4, option_id: "x", option_label: "Saved X", custom_input: "Notes <draft>" },
-      ["Saved X", "Notes &lt;draft&gt;"], ["Original X"]],
-    [{ decision_seq: 4, option_id: "x" }, ["Original X"], []],
-    [{ custom_input: "My instructions" }, ["My instructions"], ["Original X"]],
-    [{}, ["Old answer from body"], ["Original X"]],
-    [
-      {
-        decision_seq: 4,
-        answers: [
-          { item_id: "q-1", item_title: "Issue 1", option_id: "opt-1", option_label: "Fix lock", custom_input: "" },
-          { item_id: "q-2", item_title: "Issue 2", option_id: null, option_label: null, custom_input: "Defer <later>" },
-        ],
-      },
-      ["Issue 1", "Fix lock", "Issue 2", "Defer &lt;later&gt;"],
-      ["Old answer from body"],
-    ],
-  ]) {
-    const detail = { board: { state: "archived" }, tasks: [{ task_id: "other", state: "blocked" }],
-      workflow: {}, events: [decision, replyFloor(5, control, "Old answer from body")] };
-    const html = mod.renderBoardDetailHtml(detail);
-    const panel = html.match(/<section class="board-decision-panel is-resolved"[^>]*>([\s\S]*?)<\/section>/)?.[1];
-    assert.ok(panel);
-    for (const value of [...expected, "#5", "owner/desktop", mod.formatBoardTimestamp(2000)]) {
-      assert.ok(panel.includes(value), value);
-    }
-    for (const value of absent) assert.ok(!panel.includes(value), value);
-    assert.doesNotMatch(panel, /<button\b|<textarea\b|<input\b|data-board-action|data-decision-input/);
-  }
-  assert.match(projectsCss, /\.board-decision-panel\.is-resolved\s*\{[^}]*box-shadow:\s*none/);
+  detail.events.push(replyFloor(9, { decision_seq: 6, option_label: "Use lock" }, "1. **Lock**：采用「Use lock」"));
+  assert.equal(mod.resolveBoardDecisionView(detail, false, null), null);
+  const html = mod.renderBoardDetailHtml(detail);
+  assert.doesNotMatch(html, /class="board-decision-panel/);
+  assert.doesNotMatch(html, /data-decision-resolved="1"/);
+  assert.match(html, /id="board-seq-9"[\s\S]*Use lock/);
 });
 
 test("focused decision switches on reply, keeps the next card editable and rejects stale submissions", async (t) => {
@@ -1307,7 +1276,11 @@ test("focused decision switches on reply, keeps the next card editable and rejec
     pending_decision: null,
     events: [
       ...detailB.events,
-      replyFloor(10, { decision_seq: 8, answers: [{ item_id: "q-b", item_title: "Issue B", option_id: "b", option_label: "Plan B" }] }),
+      replyFloor(
+        10,
+        { decision_seq: 8, answers: [{ item_id: "q-b", item_title: "Issue B", option_id: "b", option_label: "Plan B" }] },
+        "Plan B",
+      ),
     ],
   };
   let detail = detailA;
@@ -1373,7 +1346,8 @@ test("focused decision switches on reply, keeps the next card editable and rejec
   await submit(keyB);
   assert.equal(requests[2].decision_seq, 8);
   assert.equal(requests[2].answers[0].option_label, "Plan B");
-  assert.match(html, /data-decision-resolved="1"[\s\S]*Issue B[\s\S]*Plan B/);
+  assert.doesNotMatch(html, /class="board-decision-panel/);
+  assert.match(html, /id="board-seq-10"[\s\S]*Plan B/);
   assert.doesNotMatch(html, /data-board-action="decision-submit"|data-decision-input|data-option-id/);
   await submit(keyB);
   listeners.keydown({ target: { dataset: { decisionInput: "custom", decisionKey: keyB, itemId: "q-b" } },
@@ -1415,8 +1389,8 @@ test("a poll that started before submission cannot restore the answered card", a
   finishPoll(before);
   await poll;
   const card = mod.resolveBoardDecisionView(client.view().detail, false, null);
-  assert.equal(card.resolved, true);
-  assert.equal(card.notes, "Keep A");
+  assert.equal(card, null);
+  assert.equal(client.view().detail.board.head_seq, 8);
 });
 
 test("decision panel surfaces image previews from decision event, ref_seq, or latest prior image floor", () => {

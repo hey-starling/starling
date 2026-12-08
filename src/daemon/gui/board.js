@@ -856,46 +856,10 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
             recommended: Boolean(opt?.recommended),
           })),
         })),
-        resolved: false,
       };
     }
   }
-  const reply = [...events].reverse().find((ev) => ev?.kind === "decision_reply");
-  if (!reply) return null;
-  const saved = reply.control || {};
-  const decision = saved.decision_seq
-    ? events.find((ev) => ev?.seq === saved.decision_seq && ev.kind === "decision")
-    : null;
-  const rawAnswers = Array.isArray(saved.answers) ? saved.answers : [];
-  const answers = rawAnswers
-    .map((ans) => {
-      if (!ans) return null;
-      const item = decision?.control?.items?.find((it) => it?.id === ans.item_id);
-      const title = String(ans.item_title || item?.title || ans.item_id || "").trim();
-      let optLabel = String(ans.option_label || "").trim();
-      if (!optLabel && ans.option_id && item?.options) {
-        optLabel = String(item.options.find((o) => o?.id === ans.option_id)?.label || "").trim();
-      }
-      const customInput = String(ans.custom_input || "").trim();
-      if (!optLabel && !customInput) return null;
-      return { title, label: optLabel, customInput };
-    })
-    .filter(Boolean);
-  let label = saved.option_label;
-  if (!label && saved.decision_seq && saved.option_id && decision) {
-    const legacyOpt = decision.control?.options?.find((opt) => opt.id === saved.option_id);
-    const itemOpt = (decision.control?.items || [])
-      .flatMap((it) => (Array.isArray(it?.options) ? it.options : []))
-      .find((opt) => opt.id === saved.option_id);
-    label = (legacyOpt || itemOpt)?.label;
-  }
-  return {
-    resolved: true,
-    reply,
-    answers,
-    label: label || "",
-    notes: saved.custom_input || "",
-  };
+  return null;
 }
 
 function defaultDecisionAnswer(item) {
@@ -913,33 +877,6 @@ function isDecisionItemAnswered(item, answer) {
 
 function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
   if (!decisionView) return "";
-  if (decisionView.resolved) {
-    const { reply, answers = [], label, notes } = decisionView;
-    const record = [`#${reply.seq}`, reply.author_addr, formatBoardTimestamp(reply.created_at)].filter(Boolean);
-    const bodyHtml = answers.length
-      ? `<ol class="board-decision-resolved-list">${answers
-          .map((ans) => {
-            const choice = ans.label && ans.customInput
-              ? `${ans.label}（${ans.customInput}）`
-              : ans.label || ans.customInput;
-            return `<li>${ans.title ? `<strong>${esc(ans.title)}</strong>：` : ""}${esc(choice)}</li>`;
-          })
-          .join("")}</ol>`
-      : `<p class="board-decision-result">${esc(label || notes || reply.body)}</p>${
-          label && notes ? `<p class="board-decision-notes">${esc(notes)}</p>` : ""
-        }`;
-    return `
-      <section class="board-decision-panel is-resolved" data-decision-resolved="1">
-        <div class="board-decision-head">
-          <div class="board-decision-head-left">
-            <span class="board-decision-badge">${esc(boardT("已决策", "Decision recorded"))}</span>
-            <span class="board-event-time">${esc(record.join(" · "))}</span>
-          </div>
-        </div>
-        ${bodyHtml}
-      </section>
-    `;
-  }
   const busy = Boolean(draft?.busy);
   const refSeqHtml = decisionView.refSeq
     ? `<button type="button" class="board-seq-anchor board-decision-ref" data-board-seq="${decisionView.refSeq}">#${decisionView.refSeq}</button>`
