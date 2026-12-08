@@ -1067,9 +1067,23 @@ impl Daemon {
                 json!(self.board_start(project, workflow_id, title, goal, stages)?)
             }
             Request::BoardAdvance { board_id, action } => json!(self.board_advance(board_id, action)?),
-            Request::BoardDecide { board_id, decision_seq, ref_seq, option_id, option_label, custom_input } => {
-                json!(self.board_decide(board_id, decision_seq, ref_seq, option_id, option_label, custom_input)?)
-            }
+            Request::BoardDecide {
+                board_id,
+                decision_seq,
+                ref_seq,
+                answers,
+                option_id,
+                option_label,
+                custom_input,
+            } => json!(self.board_decide(
+                board_id,
+                decision_seq,
+                ref_seq,
+                answers,
+                option_id,
+                option_label,
+                custom_input,
+            )?),
             Request::BoardRecoverAuth { board_id } => json!(self.board_recover_auth(&board_id).await?),
         })
     }
