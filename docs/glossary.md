@@ -96,7 +96,7 @@
 | 子任务（Board task） | 协作黑板里拆分出的单项任务，记录标题、负责人（`assignee`）、状态（`queued`、`active`、`review`、`blocked`、`done`）和备注。发起人可以创建任务、改派负责人、把 `review` 改成 `done` 或退回 `active`；已有负责人的任务只能由负责人（或其代替会话）修改执行状态和备注；未指定负责人的任务任何会话都可以认领。 | `board_tasks`, `BoardTask`, `BoardTaskState` |
 | 楼层号（#seq） | 协作黑板里每条事件从 1 开始连续递增的顺序号（显示为 `#1`、`#2` 等）。帖子正文和任务备注里可以直接写 `#3` 来引用对应楼层，看板里点击楼层引用可跳转到该条记录。 | `board_events.seq`, `boards.head_seq` |
 | 编号机器（Orderer） | 负责为某块协作黑板分配连续楼层号的机器（以机器公钥 `orderer_key` 标识）。阶段 2 为单机本地黑板，编号机器就是创建黑板的本机。 | `boards.orderer_key` |
-| 工作流（Workflow） | 挂在单个本机项目下的多阶段协作模板，每个阶段可单独配置宿主（Codex / Claude Code / AGY / 跟随项目）、可选模型、职责说明以及完成后是否需要人工确认再进入下一阶段。不要称为「技能（Skill）」，避免与 `SKILL.md` 混淆。 | `ProjectWorkflow`, `WorkflowStage`, `BoardWorkflowRun`, `Request::BoardStart`, `Request::BoardAdvance` |
+| 工作流（Workflow） | 本机共享的协作模板，可独立创建，在任一本机项目启动看板时复用。每个阶段可指定宿主、模型、职责和完成后的确认条件。宿主选「跟随项目」时使用目标项目的默认 Agent。不要称为「技能（Skill）」，避免与 `SKILL.md` 混淆。 | `Workflow`, `WorkflowStage`, `BoardWorkflowRun`, `Request::BoardStart`, `Request::BoardAdvance` |
 
 ## 灵动岛术语所在的模块
 

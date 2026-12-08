@@ -416,7 +416,7 @@ impl Daemon {
             .collect()
     }
 
-    /// Takes the project called `what`, or at the folder `what`, off the network (`project remove`).
+    /// Takes the project off the network. Desktop, CLI and hosted callers hold `project_actions` for the edit.
     pub(super) fn remove_project(&self, what: &str) -> Result<Project> {
         let p = config::remove_project_at(&self.state.config(), what)?;
         self.reload_config();

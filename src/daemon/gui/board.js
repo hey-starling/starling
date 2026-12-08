@@ -426,7 +426,7 @@ function renderBoardDropdown({ id, label, value, options, openId, pickAction, es
         ${options
           .map((o) => {
             const selected = o.value === active.value;
-            return `<button type="button" class="board-dd-opt${selected ? " is-selected" : ""}" role="option" aria-selected="${selected ? "true" : "false"}" data-board-action="${pickAction}" data-val="${esc(o.value)}">
+            return `<button type="button" class="board-dd-opt${selected ? " is-selected" : ""}" role="option" aria-selected="${selected ? "true" : "false"}" data-board-action="${pickAction}" data-val="${esc(o.value)}"${o.disabled ? " disabled" : ""}>
               <span>${esc(o.label)}</span>
               ${selected ? `<span class="board-dd-check" aria-hidden="true">✓</span>` : ""}
             </button>`;
@@ -445,29 +445,38 @@ function renderBoardDropdown({ id, label, value, options, openId, pickAction, es
   `;
 }
 
+function syncBoardCreateProject(form, projects) {
+  const keys = (Array.isArray(projects) ? projects : [])
+    .map(p => p?.name || p?.path)
+    .filter(key => key && key !== "-no-project");
+  if (!keys.includes(form.project)) form.project = keys[0] || "";
+  return keys;
+}
+
 function renderBoardCreatePanelHtml(createForm, projects, esc) {
-  const list = Array.isArray(projects) ? projects.filter((p) => p && p.name !== "-no-project") : [];
-  if (!list.length) {
+  const projectKeys = syncBoardCreateProject(createForm, projects);
+  if (!projectKeys.length) {
     return `
       <div class="board-create-card" data-board-create="1">
         <div class="board-empty-sub">${esc(boardT("请先在左侧「本机项目」注册至少一个项目，再从工作流新建任务。", "Register at least one local project first to start a workflow task."))}</div>
       </div>
     `;
   }
-  const chosenProject =
-    list.find((p) => (p.name || p.path) === createForm.project) || list[0];
-  const projectKey = chosenProject.name || chosenProject.path;
-  const workflows = Array.isArray(chosenProject.workflows) ? chosenProject.workflows : [];
+  const workflows = createForm.workflows || [];
   const openDd = createForm.openDd || null;
 
-  const projectOpts = list.map((p) => {
-    const val = p.name || p.path;
-    return { value: val, label: val };
-  });
+  const projectOpts = projectKeys.map(key => ({ value: key, label: key }));
 
-  const wfOpts = workflows.length
-    ? workflows.map((w) => ({ value: w.id, label: w.name }))
-    : [{ value: "", label: boardT("默认单阶段（未配置工作流）", "Default single stage (no workflow configured)") }];
+  const wfOpts = [
+    { value: "", label: boardT("默认单阶段", "Default single stage") },
+    ...workflows.map(w => ({ value: w.id, label: w.name })),
+  ];
+  const invalid = createForm.workflowId && !workflows.some(w => w.id === createForm.workflowId);
+  if (invalid) wfOpts.push({ value: createForm.workflowId, label: createForm.workflowId, disabled: true });
+  const error = createForm.error || (invalid && boardT(
+    `工作流 ID ${createForm.workflowId} 已失效，请重新选择`,
+    `Workflow ID ${createForm.workflowId} no longer exists. Choose another workflow.`,
+  ));
 
   const prompt = boardT("描述你想交给 Agent 完成的任务…", "Describe the task for agents…");
 
@@ -480,7 +489,7 @@ ${esc(createForm.title || "")}</textarea>
           ${renderBoardDropdown({
             id: "create-project",
             label: boardT("项目", "Project"),
-            value: projectKey,
+            value: createForm.project,
             options: projectOpts,
             openId: openDd,
             pickAction: "create-pick-project",
@@ -496,8 +505,9 @@ ${esc(createForm.title || "")}</textarea>
             esc,
           })}
         </div>
-        <button type="button" class="primary" data-board-action="submit-create"${createForm.busy ? " disabled" : ""}>${esc(createForm.busy ? boardT("正在启动…", "Starting…") : boardT("开始运行", "Start"))}</button>
+        <button type="button" class="primary" data-board-action="submit-create"${createForm.busy || invalid ? " disabled" : ""}>${esc(createForm.busy ? boardT("正在启动…", "Starting…") : boardT("开始运行", "Start"))}</button>
       </div>
+      ${error ? `<p class="empty-error" role="alert">${esc(error)}</p>` : ""}
     </div>
   `;
 }
@@ -1800,6 +1810,7 @@ function mountBoard({
   nativeBridge,
   openUrl = defaultOpenExternalUrl,
   getProjects = () => [],
+  loadWorkflows,
   getHostAgentsReport = () => null,
   onHostAgentsUpdate,
   onEnter,
@@ -1947,18 +1958,15 @@ function mountBoard({
     button.focus();
   }
 
-  function buildCreateForm(projectKey = "", workflowId = "") {
-    const list = (getProjects?.() || []).filter((p) => p && p.name !== "-no-project");
-    const chosen = list.find((p) => (p.name || p.path) === projectKey) || list[0];
-    const workflows = Array.isArray(chosen?.workflows) ? chosen.workflows : [];
-    const wf = workflows.find((w) => w.id === workflowId) || workflows[0] || null;
-    return {
-      project: chosen?.name || chosen?.path || "",
-      workflowId: wf ? wf.id : "",
-      title: createForm?.title || "",
-      openDd: null,
-      busy: false,
-    };
+  async function refreshWorkflowChoices(form, error = "") {
+    try {
+      form.workflows = await loadWorkflows();
+      form.error = error;
+    } catch (err) {
+      form.workflows = [];
+      form.error = err.message || String(err);
+    }
+    if (creating && form === createForm) renderPane(current || client.view());
   }
 
   function renderSidebar(view) {
@@ -2185,21 +2193,34 @@ function mountBoard({
         renderPane(current || client.view());
       } else if (action === "create-pick-project") {
         if (!createForm) return;
-        createForm = buildCreateForm(actionBtn.dataset.val || "", "");
+        createForm.project = actionBtn.dataset.val;
+        createForm.openDd = null;
         renderPane(current || client.view());
       } else if (action === "create-pick-workflow") {
         if (!createForm) return;
-        createForm = buildCreateForm(createForm.project, actionBtn.dataset.val || "");
+        createForm.workflowId = actionBtn.dataset.val || "";
+        createForm.error = "";
+        createForm.openDd = null;
         renderPane(current || client.view());
       } else if (action === "toggle-create") {
         creating = !creating;
         if (creating) {
-          createForm = buildCreateForm();
+          createForm ??= { project: "", workflowId: "", title: "", workflows: [] };
+          createForm.openDd = null;
+          renderPane(current || client.view());
+          await refreshWorkflowChoices(createForm);
+          return;
         }
         renderPane(current || client.view());
       } else if (action === "submit-create") {
         if (!createForm || createForm.busy) return;
-        const title = createForm.title;
+        if (!syncBoardCreateProject(createForm, getProjects()).length) {
+          renderPane(current || client.view());
+          return;
+        }
+        if (createForm.workflowId && !createForm.workflows.some(w => w.id === createForm.workflowId)) return;
+        const form = createForm;
+        const title = form.title;
         if (!title.trim()) {
           toast?.(boardT("请填写任务内容", "Please describe the task"), true);
           return;
@@ -2218,9 +2239,10 @@ function mountBoard({
           createForm = null;
           toast?.(boardT("协作任务已启动", "Workflow board started"));
         } catch (err) {
-          createForm.busy = false;
-          renderPane(current || client.view());
-          toast?.(err?.message || String(err), true);
+          form.busy = false;
+          form.error = err?.message || String(err);
+          toast?.(form.error, true);
+          await refreshWorkflowChoices(form, form.error);
         }
       } else if (action === "advance-next" || action === "advance-bounce" || action === "advance-route") {
         const boardId = current?.selectedId;
@@ -2448,6 +2470,7 @@ function mountBoard({
     const view = current || client.view();
     renderSidebar(view);
     renderPane(view);
+    if (creating && createForm) void refreshWorkflowChoices(createForm);
     void client.refresh();
     clearInterval(pollTimer);
     pollTimer = setInterval(() => {

@@ -332,6 +332,7 @@ test("initial load failure and retry-load request native reconnect in Peerly win
     "#project-items": { innerHTML: "" },
     "#content": { innerHTML: "" },
     "#grok-connection-open": { disabled: true },
+    "#workflows-nav": { disabled: true },
   };
   const ctx = vm.createContext({
     $: (sel) => elements[sel],
@@ -690,6 +691,8 @@ test("sidebar footer consolidates into a single Settings entry with tabbed Gener
   const ctx = vm.createContext({
     $: (sel) => elements[sel] || null,
     projectPane,
+    workflowsPane: makeNode(true),
+    workflowsNav: makeNode(false),
     settingsPane,
     settingsNav,
     settingsGeneral,
@@ -712,7 +715,7 @@ test("sidebar footer consolidates into a single Settings entry with tabbed Gener
     },
   });
   vm.runInContext(
-    between("function hideLocalPanes()", "function openProject("),
+    between("function leaveWorkflows()", "function openProject("),
     ctx,
     { filename: sourcePath },
   );
@@ -876,4 +879,182 @@ test("project execution_mode segmented control uses 3 columns, moves indicator p
   assert.equal(form.elements.execution_mode.value, "review");
   assert.equal(statusEl.children.length, 1);
   assert.equal(statusEl.children[0].text, "已保存");
+});
+
+test("global workflows retry and edit a single ID without a registered project", async () => {
+  const requests = [];
+  const pane = { hidden: true, firstElementChild: {}, innerHTML: "" };
+  const existing = { id: "kept", name: "Before", stages: [{ name: "Review" }] };
+  const ctx = vm.createContext({
+    workflowsPane: pane,
+    workflows: [],
+    editingWorkflow: null,
+    busy: false,
+    t: (_, en) => en,
+    esc: String,
+    clone: structuredClone,
+    crypto: { randomUUID: () => ids.shift() },
+    readForm() {},
+    showPane(node) { node.hidden = false; },
+    mountWorkflowCanvas() {},
+    PeerlyWorkflowCanvas: {},
+    setBusy(v) { ctx.busy = v; },
+    toast() {},
+    async call(op, args) {
+      requests.push({ op, args });
+      if (requests.length === 1) throw Error("duplicate ID kept in project app");
+      if (op === "workflow_save") return { workflows: [args.workflow] };
+      if (op === "workflow_delete") return { workflows: [] };
+      return { workflows: [existing] };
+    },
+  });
+  const ids = ["kept", "fresh"];
+  const run = (code) => vm.runInContext(code, ctx);
+  run(between("function workflowStageSummary(", "const WF_HOSTS") +
+      between("async function loadWorkflows()", "function toggleReception(") +
+      "const actions = {" + between('  "open-workflows":', '  "add-folder":') + "};");
+  await run("openWorkflows()");
+  assert.match(pane.innerHTML, /role="alert"[^>]*>duplicate ID kept in project app/);
+  assert.match(pane.innerHTML, /data-action="open-workflows"/);
+  await run('actions["open-workflows"]()');
+  assert.match(pane.innerHTML, /data-wf-id="kept"/);
+  run('actions["wf-new"]()');
+  assert.equal(ctx.editingWorkflow.draft.id, "fresh");
+  run('actions["wf-cancel"]()');
+  run('actions["wf-edit"]({dataset:{wfId:"kept"}})');
+  run('editingWorkflow.draft.name = "After"');
+  await run('actions["wf-save"]()');
+  assert.deepEqual(Object.keys(requests.at(-1).args), ["workflow"]);
+  assert.equal(requests.at(-1).args.workflow.id, "kept");
+  assert.equal(requests.at(-1).args.workflow.name, "After");
+  await run('actions["wf-delete"]({dataset:{wfId:"kept"}})');
+  assert.deepEqual(requests.map(r => r.op), ["workflows", "workflows", "workflow_save", "workflow_delete"]);
+  assert.equal(requests.at(-1).args.id, "kept");
+});
+
+function mountTaskComposer(t, options) {
+  const mod = vm.createContext({ setTimeout, clearTimeout, setInterval, clearInterval, URL, peerlyI18n: { isEn: () => true } });
+  const boardSource = fs.readFileSync(path.join(path.dirname(sourcePath), "board.js"), "utf8");
+  vm.runInContext(boardSource, mod, { filename: "board.js" });
+  const listeners = {};
+  const pane = {
+    addEventListener(name, handler) { listeners[name] = handler; },
+    querySelectorAll() { return []; },
+  };
+  mod.document = {
+    querySelector(selector) { return selector === "#board-content" ? pane : null; },
+    addEventListener() {},
+  };
+  const board = mod.mountBoard(options);
+  function click(boardAction, val) {
+    const button = { dataset: { boardAction, val } };
+    return listeners.click({ target: {
+      closest(selector) { return selector === "[data-board-action]" ? button : null; },
+    } });
+  }
+  function type(value) {
+    listeners.input({ target: { dataset: { createField: "title" }, value } });
+  }
+  board.enter();
+  t.after(() => board.leave());
+  return { board, pane, click, type };
+}
+
+test("task composer preserves a cross-project selection and its draft when the template disappears", async (t) => {
+  const projects = [{ name: "first" }, { name: "second" }];
+  let workflows = [{ id: "release", name: "Release" }];
+  const requests = [];
+  const notices = [];
+  let rejectStart;
+  const { board, pane, click, type } = mountTaskComposer(t, {
+    getProjects: () => projects,
+    loadWorkflows: async () => workflows,
+    toast: (...args) => notices.push(args),
+    async call(op, args) {
+      if (op === "boards") return [];
+      assert.equal(op, "board_start");
+      requests.push(JSON.parse(JSON.stringify(args)));
+      if (requests.length <= 2) return new Promise((_, reject) => { rejectStart = reject; });
+      return { board: { board_id: "started", title: args.title }, tasks: [], events: [] };
+    },
+  });
+  await click("toggle-create");
+  type(" \n ");
+  await click("submit-create");
+  assert.equal(requests.length, 0);
+  assert.equal(notices.at(-1)[1], true);
+  const title = "  fix checkout\n<keep> & verify  ";
+  type(title);
+  await click("create-pick-workflow", "release");
+  await click("create-pick-project", "second");
+  assert.match(pane.innerHTML, /Release/);
+  assert.match(pane.innerHTML, /  fix checkout\n&lt;keep&gt; &amp; verify  <\/textarea>/);
+  const start = click("submit-create");
+  assert.match(pane.innerHTML, /data-board-action="submit-create" disabled/);
+  await click("submit-create");
+  assert.equal(requests.length, 1);
+  rejectStart(new Error("offline"));
+  await start;
+  assert.doesNotMatch(pane.innerHTML, /data-board-action="submit-create" disabled/);
+  const retry = click("submit-create");
+  workflows = [];
+  rejectStart(new Error("removed release"));
+  await retry;
+  assert.deepEqual(notices.at(-1), ["removed release", true]);
+  assert.match(pane.innerHTML, /role="alert"[^>]*>removed release/);
+  assert.match(pane.innerHTML, /data-board-action="submit-create" disabled/);
+  await click("submit-create");
+  assert.equal(requests.length, 2);
+  await click("create-pick-workflow", "");
+  assert.doesNotMatch(pane.innerHTML, /data-board-action="submit-create" disabled/);
+  await click("submit-create");
+  const expected = { project: "second", workflow_id: "release", title, goal: "", stages: null };
+  assert.deepEqual(requests, [expected, expected, { ...expected, workflow_id: null }]);
+  assert.equal(board.view().selectedId, "started");
+  assert.match(pane.innerHTML, /board-detail-head/);
+  assert.doesNotMatch(pane.innerHTML, /data-board-create/);
+});
+
+test("task composer submits the displayed project after registration or removal", async (t) => {
+  const projects = [{ name: "-no-project" }];
+  const requests = [];
+  const { pane, click, type } = mountTaskComposer(t, {
+    getProjects: () => projects,
+    loadWorkflows: async () => [{ id: "release", name: "Release" }],
+    async call(op, args) {
+      if (op === "boards") return [];
+      assert.equal(op, "board_start");
+      requests.push({ ...args });
+      throw Error("offline"); // Keep the same draft open for the next project change.
+    },
+  });
+  await click("toggle-create");
+  assert.doesNotMatch(pane.innerHTML, /data-board-action="submit-create"/);
+  await click("toggle-create");
+  projects.push({ name: "first" });
+  await click("toggle-create");
+  assert.match(pane.innerHTML, /aria-label="Project: first"/);
+  const title = "Keep this draft";
+  type(title);
+  await click("create-pick-workflow", "release");
+
+  // Registration selected the first project in the draft, even if the list is reordered before submit.
+  projects.unshift({ name: "next" });
+  await click("submit-create");
+  const expected = { project: "first", workflow_id: "release", title, goal: "", stages: null };
+  assert.deepEqual(requests, [expected]);
+  assert.match(pane.innerHTML, /aria-label="Project: first"/);
+
+  // Unregister the selection after rendering. Submit directly without picking another project.
+  projects.pop();
+  await click("submit-create");
+  assert.deepEqual(requests, [expected, { ...expected, project: "next" }]);
+  assert.match(pane.innerHTML, /aria-label="Project: next"/);
+  assert.match(pane.innerHTML, /aria-label="Workflow: Release"/);
+  assert.match(pane.innerHTML, /Keep this draft<\/textarea>/);
+
+  projects.shift(); // Only the built-in projectless workspace remains.
+  await click("submit-create");
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(pane.innerHTML, /data-board-action="submit-create"/);
 });

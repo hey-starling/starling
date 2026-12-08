@@ -943,8 +943,12 @@ impl Daemon {
         out
     }
 
-    /// Starts a new board from a local project's workflow Skill and launches a hidden Lead Agent to orchestrate it.
-    pub(super) fn board_start(
+    fn workflow_skill(skill: Option<String>, name: &str, stages: &[crate::config::WorkflowStage]) -> String {
+        skill.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Self::render_stages_as_skill(name, stages))
+    }
+
+    /// Starts a new board from a workflow Skill in the target project and launches a hidden Lead Agent to orchestrate it.
+    pub(super) async fn board_start(
         self: &Arc<Self>,
         project: String,
         workflow_id: Option<String>,
@@ -967,12 +971,21 @@ impl Daemon {
                 )
             )
         })?;
-        let chosen_wf = workflow_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .and_then(|id| p.workflows.iter().find(|w| w.id == id))
-            .or_else(|| p.workflows.first());
+        let workflow = match workflow_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => {
+                Some(self.load_validated_workflows().await?.into_iter().find(|w| w.id == id).ok_or_else(|| {
+                    anyhow!(
+                        "{}",
+                        lang.pick(
+                            format!("工作流 ID {id:?} 已失效，请重新选择"),
+                            format!("Workflow ID {id:?} no longer exists. Choose another workflow.")
+                        )
+                    )
+                })?)
+            }
+            None => None,
+        };
+        let chosen_wf = workflow.as_ref();
         let workflow_name =
             chosen_wf.map(|w| w.name.clone()).unwrap_or_else(|| lang.pick("默认流程", "Default workflow").to_string());
 
@@ -989,22 +1002,18 @@ impl Daemon {
                 }],
             },
         };
-        let normalized = super::project_ui::normalize_workflows(
-            &[crate::config::ProjectWorkflow {
+        let wf = super::project_ui::normalize_workflow(
+            crate::config::Workflow {
                 id: chosen_wf.map(|w| w.id.clone()).unwrap_or_else(|| "default".into()),
                 name: workflow_name.clone(),
                 stages: raw_stages,
                 skill: chosen_wf.and_then(|w| w.skill.clone()),
                 layout: None,
-            }],
+            },
             lang,
         )?;
-        let wf = normalized.into_iter().next().expect("one workflow");
         let stages = wf.stages;
-        let skill_md = wf
-            .skill
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| Self::render_stages_as_skill(&workflow_name, &stages));
+        let skill_md = Self::workflow_skill(wf.skill, &workflow_name, &stages);
 
         let now = util::now_ms();
         let board_id = Ulid::generate().to_string();
@@ -1608,18 +1617,7 @@ impl Daemon {
             super::log(&format!("board lazy lead launch skipped: project '{}' not found", run.project));
             return;
         };
-        let skill_md = run
-            .skill_md
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                run.workflow_id
-                    .as_deref()
-                    .and_then(|id| p.workflows.iter().find(|w| w.id == id))
-                    .and_then(|w| w.skill.clone())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .unwrap_or_else(|| Self::render_stages_as_skill(&run.workflow_name, &run.stages));
+        let skill_md = Self::workflow_skill(run.skill_md.clone(), &run.workflow_name, &run.stages);
         let mut g = self.lock_inner();
         if let Err(e) = self.launch_board_lead(
             &mut g,
@@ -2603,6 +2601,93 @@ mod tests {
     };
     use std::sync::Arc;
 
+    fn test_workflow_daemon(cfg: Config) -> (Daemon, std::path::PathBuf) {
+        let (mut d, dir) = test_daemon_on_disk(cfg);
+        d.state = crate::paths::State::new(dir.clone());
+        d.cfg().save_at(&d.state.config()).unwrap();
+        (d, dir)
+    }
+
+    #[tokio::test]
+    async fn workflow_lookup_uses_the_validated_disk_list_before_creating_a_board() {
+        use crate::config::{Project, WorkflowStage};
+        let dir = std::env::temp_dir().join(format!("board-lookup-{}", Ulid::generate()));
+        let repo = dir.join("target");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(std::process::Command::new("git").current_dir(&repo).arg("init").status().unwrap().success());
+        let project = Project { name: Some("target".into()), ..Project::at(repo.display().to_string()) };
+        let cfg = Config { projects: vec![project], ..Default::default() };
+        let (d, state_dir) = test_workflow_daemon(cfg);
+        let d = Arc::new(d);
+        let file = d.state.config();
+        let base = std::fs::read_to_string(&file).unwrap();
+        let valid = format!("{base}\n[[workflow]]\nid='shared'\nname='disk'\nstages=[{{name='disk stage'}}]\n");
+        let conflict = format!("{valid}\n[[project]]\npath='/source'\nworkflows=[{{id='shared',name='legacy'}}]\n");
+        std::fs::write(&file, &conflict).unwrap();
+        d.reload_config();
+        let projects = d.gui_projects(false).await.unwrap();
+        assert!(projects["projects"].as_array().unwrap().iter().all(|p| p.get("workflows").is_none()));
+        assert!(d.handle(0, crate::proto::Request::Workflows).await.unwrap_err().to_string().contains("shared"));
+
+        let explicit: WorkflowStage = serde_json::from_value(serde_json::json!({"name":"override"})).unwrap();
+        for (text, id) in [(&conflict, "shared"), (&valid, "missing")] {
+            std::fs::write(&file, text).unwrap();
+            let result = d
+                .board_start(
+                    "target".into(),
+                    Some(id.into()),
+                    "check".into(),
+                    String::new(),
+                    Some(vec![explicit.clone()]),
+                )
+                .await;
+            assert!(result.unwrap_err().to_string().contains(id));
+            assert!(d.boards(true).unwrap().is_empty());
+            assert!(std::fs::read_dir(&repo).unwrap().all(|p| p.unwrap().file_name() == ".git"));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), *text);
+        }
+
+        // Repair the disk without reloading the cache. Run in a non-repository target to avoid launching git.
+        let mut cached = (*d.cfg()).clone();
+        for name in ["alpha", "beta"] {
+            let folder = dir.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            cached.projects.push(Project { name: Some(name.into()), ..Project::at(folder.display().to_string()) });
+            cached.new_session.agents.insert(name.into(), format!("fixture-{name}"));
+        }
+        cached.workflows.clear();
+        d.set_config(cached);
+        let list = d.handle(0, crate::proto::Request::Workflows).await.unwrap();
+        assert_eq!(list["workflows"][0]["name"], "disk");
+        assert!(d.cfg().workflows.is_empty());
+        for (project, id, stages, expected) in [
+            ("alpha", Some("shared"), None, "disk stage"),
+            ("beta", Some("shared"), Some(vec![explicit.clone()]), "override"),
+            ("alpha", None, Some(vec![explicit]), "override"),
+            ("beta", Some(""), None, d.lang().pick("执行", "Execute")),
+        ] {
+            if id != Some("shared") {
+                std::fs::write(&file, &conflict).unwrap();
+            }
+            let detail = d
+                .board_start(project.into(), id.map(str::to_owned), "Run".into(), String::new(), stages)
+                .await
+                .unwrap();
+            assert!(detail.tasks[0].error.as_deref().unwrap().contains(&format!("fixture-{project}")));
+            let run = detail.workflow.unwrap();
+            assert_eq!(run.project, project);
+            assert_eq!(run.workflow_id.as_deref(), id.filter(|s| !s.is_empty()));
+            assert_eq!(run.stages.len(), 1);
+            assert_eq!(run.stages[0].agent, "inherit");
+            assert_eq!(run.stages[0].name, expected);
+            assert!(Daemon::workflow_skill(None, &run.workflow_name, &run.stages).contains(&run.stages[0].name));
+            assert_eq!(Daemon::workflow_skill(Some("snapshot".into()), &run.workflow_name, &run.stages), "snapshot");
+        }
+        drop(d);
+        std::fs::remove_dir_all(state_dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn reg(d: &Arc<Daemon>, key: &str, name: &str, cwd: &str, agent: &str) {
         let session = SessionReg {
             key: key.into(),
@@ -3126,7 +3211,7 @@ mod tests {
 
         let mut p = crate::config::Project::at(dir.display().to_string());
         p.name = Some("reason".into());
-        p.workflows = vec![crate::config::ProjectWorkflow {
+        let workflows = vec![crate::config::Workflow {
             id: "dev-review".into(),
             name: "方案 -> 开发 -> Review".into(),
             stages: vec![
@@ -3148,9 +3233,9 @@ mod tests {
             skill: Some("# 工作流：方案 -> 开发 -> Review\n1. 先派发方案\n2. 评审不通过打回重做".into()),
             layout: None,
         }];
-        let mut cfg = Config { projects: vec![p], ..Default::default() };
+        let mut cfg = Config { projects: vec![p], workflows, ..Default::default() };
         cfg.new_session.codex = Some(fake_codex.display().to_string());
-        let (d, state_dir) = test_daemon_on_disk(cfg);
+        let (d, state_dir) = test_workflow_daemon(cfg);
         let d = Arc::new(d);
 
         // Register a live Lead Agent and a live Worker Agent.
@@ -3165,6 +3250,7 @@ mod tests {
                 "验证隐藏主 Agent 派发与自动唤醒".into(),
                 None,
             )
+            .await
             .unwrap();
         let bid = started.board.board_id.clone();
         // Stage-1 is launched directly as active; future stages stay hidden until dispatched.
@@ -3359,7 +3445,7 @@ mod tests {
 
         let mut p = crate::config::Project::at(dir.display().to_string());
         p.name = Some("reason".into());
-        p.workflows = vec![crate::config::ProjectWorkflow {
+        let workflows = vec![crate::config::Workflow {
             id: "dev-review".into(),
             name: "开发 -> Review".into(),
             stages: vec![crate::config::WorkflowStage {
@@ -3372,9 +3458,9 @@ mod tests {
             skill: None,
             layout: None,
         }];
-        let mut cfg = Config { projects: vec![p], ..Default::default() };
+        let mut cfg = Config { projects: vec![p], workflows, ..Default::default() };
         cfg.new_session.codex = Some(fake_codex.display().to_string());
-        let (d, state_dir) = test_daemon_on_disk(cfg);
+        let (d, state_dir) = test_workflow_daemon(cfg);
         let d = Arc::new(d);
 
         reg(&d, "codex:lead", "lead", &dir.display().to_string(), "codex");
@@ -3382,6 +3468,7 @@ mod tests {
 
         let started = d
             .board_start("reason".into(), Some("dev-review".into()), "居中单输入框".into(), String::new(), None)
+            .await
             .unwrap();
         let bid = started.board.board_id.clone();
 
@@ -3479,7 +3566,7 @@ mod tests {
 
         let mut p = crate::config::Project::at(dir.display().to_string());
         p.name = Some("reason".into());
-        p.workflows = vec![crate::config::ProjectWorkflow {
+        let workflows = vec![crate::config::Workflow {
             id: "dev-review".into(),
             name: "开发 -> Review".into(),
             stages: vec![crate::config::WorkflowStage {
@@ -3492,16 +3579,18 @@ mod tests {
             skill: None,
             layout: None,
         }];
-        let mut cfg = Config { projects: vec![p], ..Default::default() };
+        let mut cfg = Config { projects: vec![p], workflows, ..Default::default() };
         cfg.new_session.codex = Some(fake_codex.display().to_string());
-        let (d, state_dir) = test_daemon_on_disk(cfg);
+        let (d, state_dir) = test_workflow_daemon(cfg);
         let d = Arc::new(d);
 
         reg(&d, "codex:lead", "lead", &dir.display().to_string(), "codex");
         reg(&d, "codex:worker", "worker", &dir.display().to_string(), "codex");
 
-        let started =
-            d.board_start("reason".into(), Some("dev-review".into()), "精简调度".into(), String::new(), None).unwrap();
+        let started = d
+            .board_start("reason".into(), Some("dev-review".into()), "精简调度".into(), String::new(), None)
+            .await
+            .unwrap();
         let bid = started.board.board_id.clone();
 
         // Stage-1 is launched directly; once stage-1 reports done, the headless Lead Agent lazily launches with sol.
@@ -3767,7 +3856,7 @@ mod tests {
         // 1. Synchronous launch failure (no CLI configured for codex): stage-1 is immediately marked blocked with error.
         let mut p_sync = crate::config::Project::at(dir.display().to_string());
         p_sync.name = Some("reason".into());
-        p_sync.workflows = vec![crate::config::ProjectWorkflow {
+        let workflows = vec![crate::config::Workflow {
             id: "dev".into(),
             name: "开发".into(),
             stages: vec![crate::config::WorkflowStage {
@@ -3780,10 +3869,12 @@ mod tests {
             skill: None,
             layout: None,
         }];
-        let (d_sync, state_sync) = test_daemon_on_disk(Config { projects: vec![p_sync], ..Default::default() });
+        let (d_sync, state_sync) =
+            test_workflow_daemon(Config { projects: vec![p_sync], workflows, ..Default::default() });
         let d_sync = Arc::new(d_sync);
         let sync_started = d_sync
             .board_start("reason".into(), Some("dev".into()), "同步报错测试".into(), String::new(), None)
+            .await
             .unwrap();
         assert_eq!(sync_started.tasks.len(), 1);
         assert_eq!(sync_started.tasks[0].task.task_id, "stage-1");
@@ -3800,7 +3891,7 @@ mod tests {
         crate::util::chmod(&fake_codex, 0o755).unwrap();
         let mut p_async = crate::config::Project::at(dir.display().to_string());
         p_async.name = Some("reason".into());
-        p_async.workflows = vec![crate::config::ProjectWorkflow {
+        let workflows = vec![crate::config::Workflow {
             id: "dev".into(),
             name: "开发".into(),
             stages: vec![crate::config::WorkflowStage {
@@ -3813,12 +3904,13 @@ mod tests {
             skill: None,
             layout: None,
         }];
-        let mut cfg_async = Config { projects: vec![p_async], ..Default::default() };
+        let mut cfg_async = Config { projects: vec![p_async], workflows, ..Default::default() };
         cfg_async.new_session.codex = Some(fake_codex.display().to_string());
-        let (d_async, state_async) = test_daemon_on_disk(cfg_async);
+        let (d_async, state_async) = test_workflow_daemon(cfg_async);
         let d_async = Arc::new(d_async);
         let async_started = d_async
             .board_start("reason".into(), Some("dev".into()), "异步报错测试".into(), String::new(), None)
+            .await
             .unwrap();
         let bid = async_started.board.board_id.clone();
         assert_eq!(async_started.tasks[0].task.state, BoardTaskState::Active);

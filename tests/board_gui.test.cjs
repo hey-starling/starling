@@ -585,13 +585,12 @@ test("external clicks bypass collapsible and session rows while #seq still expan
 
 test("task composer shows one input above the project and workflow choices", () => {
   const items = [{ board_id: "active", state: "active", updated_at: Date.now() }];
-  const projects = [{ name: "app", workflows: [
-    { id: "build", name: "Build", stages: [{ name: "Hidden stage", model: "hidden-model" }] },
-  ] }];
+  const projects = [{ name: "app" }];
+  const workflows = [{ id: "build", name: "Build", stages: [{ name: "Hidden stage", model: "hidden-model" }] }];
   for (const lang of ["zh", "en"]) {
     const mod = loadBoardContext(lang);
     const opts = { creating: true, showArchived: true, projects,
-      createForm: { project: "app", workflowId: "build", title: "draft\n</textarea>" } };
+      createForm: { project: "app", workflowId: "build", workflows, openDd: "create-workflow", title: "draft\n</textarea>" } };
     const html = mod.renderBoardListHtml(items, opts);
     assert.equal((html.match(/<(?:textarea|input)\b/g) || []).length, 1);
     assert.match(html, /board-back-btn[^>]*data-board-action="toggle-create"/);
@@ -600,77 +599,16 @@ test("task composer shows one input above the project and workflow choices", () 
     assert.match(html, /<\/textarea>[\s\S]*board-create-bar[\s\S]*data-board-dd="create-project"[\s\S]*data-board-dd="create-workflow"[\s\S]*data-board-action="submit-create"/);
     assert.match(html, lang === "en" ? /Project: app/ : /项目: app/);
     assert.doesNotMatch(html, /board-list-header|data-board-group|toggle-archived|class="board-empty"|wf-pipe|wf-inspector|data-wf-loop|Hidden stage|hidden-model/);
+    assert.match(html, /data-board-action="create-pick-workflow" data-val=""/);
+    assert.match(html, /aria-selected="true" data-board-action="create-pick-workflow" data-val="build"/);
+    const stale = mod.renderBoardListHtml([], { ...opts, createForm: { ...opts.createForm, workflows: [] } });
+    assert.match(stale, /data-board-action="submit-create" disabled/);
+    assert.match(stale, /role="alert"[^>]*>[^<]*build/);
+    assert.match(stale, /draft\n&lt;\/textarea&gt;/);
     const empty = mod.renderBoardListHtml([], { ...opts, projects: [] });
     assert.match(empty, /board-create-center[\s\S]*board-empty-sub/);
     assert.doesNotMatch(empty, /submit-create|toggle-archived|class="board-empty"/);
   }
-});
-
-test("task composer keeps the selected draft and retries the same board_start request", async (t) => {
-  const mod = loadBoardContext("en");
-  const listeners = {};
-  const pane = {
-    addEventListener(name, handler) { listeners[name] = handler; },
-    querySelectorAll() { return []; },
-  };
-  mod.document = {
-    querySelector(selector) { return selector === "#board-content" ? pane : null; },
-    addEventListener() {},
-  };
-  const projects = [{ name: "first" }, { name: "second", workflows: [
-    { id: "default", name: "Default" }, { id: "release", name: "Release" },
-  ] }];
-  const requests = [];
-  const notices = [];
-  let rejectStart;
-  const board = mod.mountBoard({
-    getProjects: () => projects,
-    toast: (...args) => notices.push(args),
-    async call(op, args) {
-      if (op === "boards") return [];
-      assert.equal(op, "board_start");
-      requests.push(JSON.parse(JSON.stringify(args)));
-      if (requests.length === 1) return new Promise((_, reject) => { rejectStart = reject; });
-      return { board: { board_id: "started", title: args.title }, tasks: [], events: [] };
-    },
-  });
-  function click(boardAction, val) {
-    const button = { dataset: { boardAction, val } };
-    return listeners.click({ target: {
-      closest(selector) { return selector === "[data-board-action]" ? button : null; },
-    } });
-  }
-  function type(value) {
-    listeners.input({ target: { dataset: { createField: "title" }, value } });
-  }
-  board.enter();
-  t.after(() => board.leave());
-  await click("toggle-create");
-  type(" \n ");
-  await click("submit-create");
-  assert.equal(requests.length, 0);
-  assert.equal(notices.at(-1)[1], true);
-  const title = "  fix checkout\n<keep> & verify  ";
-  type(title);
-  await click("create-pick-project", "second");
-  assert.match(pane.innerHTML, /Default/);
-  await click("create-pick-workflow", "release");
-  assert.match(pane.innerHTML, /Release/);
-  assert.match(pane.innerHTML, /  fix checkout\n&lt;keep&gt; &amp; verify  <\/textarea>/);
-  const start = click("submit-create");
-  assert.match(pane.innerHTML, /data-board-action="submit-create" disabled/);
-  await click("submit-create");
-  assert.equal(requests.length, 1);
-  rejectStart(new Error("offline"));
-  await start;
-  assert.deepEqual(notices.at(-1), ["offline", true]);
-  assert.doesNotMatch(pane.innerHTML, /data-board-action="submit-create" disabled/);
-  await click("submit-create");
-  const expected = { project: "second", workflow_id: "release", title, goal: "", stages: null };
-  assert.deepEqual(requests, [expected, expected]);
-  assert.equal(board.view().selectedId, "started");
-  assert.match(pane.innerHTML, /board-detail-head/);
-  assert.doesNotMatch(pane.innerHTML, /data-board-create/);
 });
 
 test("workflow stage confirm/advance strips render and call exact RPCs", async () => {

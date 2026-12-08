@@ -53,6 +53,8 @@ const projectFind = $("#project-find");
 const projectFilter = $("#project-filter");
 const projectQuery = $("#project-query");
 const projectPane = $("#content");
+const workflowsPane = $("#workflows-content");
+const workflowsNav = $("#workflows-nav");
 const settingsNav = $("#open-settings");
 const settingsNavDot = $("#settings-nav-dot");
 const settingsPane = $("#settings-pane");
@@ -747,7 +749,7 @@ function receptionFields(draft, open) {
   </section>`;
 }
 let editingWorkflow = null;
-let workflowsPanelOpen = false;
+let workflows = [];
 
 function workflowStageSummary(wf) {
   return (wf.stages || [])
@@ -899,88 +901,82 @@ function renderWorkflowEditorHtml(editing, tr) {
   `;
 }
 
-function workflowFields(project) {
-  const tr = (zh, en) => (globalThis.peerlyI18n?.isEn() ? en : zh);
-  const list = Array.isArray(project?.workflows) ? project.workflows : [];
-  const open = workflowsPanelOpen || Boolean(editingWorkflow);
-  const summary = list.length
-    ? tr(`${list.length} 个工作流`, `${list.length} workflow${list.length > 1 ? "s" : ""}`)
-    : tr("未配置", "None");
+async function loadWorkflows() {
+  const result = await call("workflows");
+  return result.workflows;
+}
 
-  const itemsHtml = list.length
-    ? list
+function newWorkflowId() {
+  let id;
+  do {
+    id = globalThis.crypto?.randomUUID?.() || `wf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  } while (workflows.some(w => w.id === id));
+  return id;
+}
+
+function renderWorkflows() {
+  if (workflowsPane.hidden) return;
+  const itemsHtml = workflows.length
+    ? workflows
         .map(
-          (wf, idx) => `
+          (wf) => `
           <div class="wf-item">
             <div class="wf-item-copy">
               <div class="wf-item-name">${esc(wf.name)}</div>
               <div class="wf-item-chain">${esc(workflowStageSummary(wf))}</div>
             </div>
             <div class="wf-item-actions">
-              <button type="button" class="wf-link-btn" data-action="wf-edit" data-wf-index="${idx}">${tr("编辑", "Edit")}</button>
-              <button type="button" class="wf-link-btn" data-action="wf-delete" data-wf-index="${idx}">${tr("删除", "Delete")}</button>
+              <button type="button" class="wf-link-btn" data-action="wf-edit" data-wf-id="${esc(wf.id)}">${t("编辑", "Edit")}</button>
+              <button type="button" class="wf-link-btn" data-action="wf-delete" data-wf-id="${esc(wf.id)}">${t("删除", "Delete")}</button>
             </div>
           </div>
         `,
         )
         .join("")
-    : `<div class="wf-empty">${tr("配置多阶段工作流后，可在「看板 → 新建任务」中一键按阶段切换不同宿主与模型运行。", "Configure stages with different agents/models, then launch directly from Boards → New task.")}</div>`;
+    : `<div class="wf-empty">${t("配置多阶段工作流后，可在「看板 → 新建任务」中一键按阶段切换不同宿主与模型运行。", "Configure stages with different agents/models, then launch directly from Boards → New task.")}</div>`;
 
   const editorHtml = editingWorkflow
     ? globalThis.PeerlyWorkflowCanvas
       ? `<div id="wf-canvas-host" class="wf-canvas-host"></div>`
-      : renderWorkflowEditorHtml(editingWorkflow, tr)
+      : renderWorkflowEditorHtml(editingWorkflow, t)
     : "";
 
-  return `<section class="reception wf-section" aria-label="${tr("工作流", "Workflows")}">
-    <button id="toggle-workflows" class="reception-trigger" type="button" data-action="toggle-workflows" aria-controls="workflows-panel" aria-expanded="${open}">
-      <span>${tr("工作流", "Workflows")}</span><span class="wf-summary">${esc(summary)}</span>${icon("chevron")}
-    </button>
-    <div id="workflows-panel" class="reception-panel"${open ? "" : " hidden"}>
-      ${
-        editingWorkflow
-          ? editorHtml
-          : `<div class="wf-list">${itemsHtml}</div>
-             <div class="wf-toolbar">
-               <button type="button" class="wf-add-btn" data-action="wf-new">${tr("+ 新建工作流", "+ New workflow")}</button>
-             </div>`
-      }
-    </div>
-  </section>`;
+  workflowsPane.innerHTML = `<header class="board-list-header">
+    <h1>${t("工作流", "Workflows")}</h1>
+    ${editingWorkflow ? "" : `<button type="button" class="secondary" data-action="wf-new">${t("新建工作流", "New workflow")}</button>`}
+  </header>${editingWorkflow ? editorHtml : `<div class="wf-list">${itemsHtml}</div>`}`;
+  mountWorkflowCanvas();
 }
 
-function toggleWorkflows(button) {
-  const panel = $("#workflows-panel");
-  if (!panel) return;
-  workflowsPanelOpen = panel.hidden;
-  setDisclosure(button, panel, workflowsPanelOpen);
+async function openWorkflows() {
+  if (!workflowsPane.hidden && editingWorkflow) return;
+  readForm();
+  showPane(workflowsPane);
+  workflowsPane.innerHTML = `<p role="status">${t("正在读取…", "Loading…")}</p>`;
+  const pending = workflowsPane.firstElementChild;
+  try {
+    const list = await loadWorkflows();
+    if (workflowsPane.hidden || workflowsPane.firstElementChild !== pending) return;
+    workflows = list;
+    renderWorkflows();
+  } catch (error) {
+    if (workflowsPane.hidden || workflowsPane.firstElementChild !== pending) return;
+    workflowsPane.innerHTML = `<p class="empty-error" role="alert">${esc(error.message || String(error))}</p>
+      <button type="button" class="secondary" data-action="open-workflows">${t("重试", "Retry")}</button>`;
+  }
 }
 
-async function persistProjectWorkflows(nextWorkflows) {
-  const project = projects.find((p) => p.path === selectedPath);
-  if (!project || busy) return;
+async function persistWorkflow(op, args) {
+  if (busy) return;
+  const editor = editingWorkflow;
   setBusy(true);
   try {
-    const result = await call("project_save", {
-      path: project.path,
-      senders: project.senders ?? null,
-      wake: project.wake !== false,
-      pick: project.pick !== false,
-      revision: project.revision || null,
-      workflows: nextWorkflows,
-    });
-    const saved = savedProject(result);
-    const idx = projects.findIndex((p) => p.path === saved.path);
-    if (idx >= 0) projects[idx] = saved;
-    const draft = draftFor(saved.path);
-    if (draft) draft.base = clone(saved);
-    editingWorkflow = null;
-    workflowsPanelOpen = true;
-    render(false);
-    toast(t("工作流已保存", "Workflow saved"));
-  } catch (err) {
-    toast(err?.message || String(err), true);
-    throw err;
+    const result = await call(op, args);
+    workflows = result.workflows;
+    if (editor === editingWorkflow) {
+      editingWorkflow = null;
+      renderWorkflows();
+    }
   } finally {
     setBusy(false);
   }
@@ -1095,7 +1091,6 @@ function render(enter = false) {
         ${inlineActions("folder", "folders", t("关联文件夹", "linked folders"), t("文件夹变更尚未保存", "Unsaved folder changes"))}
       </section>
       ${receptionFields(draft, draft.agent !== base.agent)}
-      ${workflowFields(draft.base)}
       <div class="form-message" id="form-message" role="status"></div>
       <label class="home-confirm" id="home-confirm" hidden><input type="checkbox" name="allow_home">${t("确认关联包含家目录的文件夹", "Confirm linking a folder that includes your home directory")}</label>
     </form>
@@ -1103,11 +1098,10 @@ function render(enter = false) {
   setDescriptionEditing(draft.description !== base.description);
   renderShell();
   renderStatus();
-  mountWorkflowCanvas(draft.base);
   if (enter && !content.hidden) $(".main").scrollTop = 0;
 }
 let mountedWorkflowCanvasHost = null;
-function mountWorkflowCanvas(project) {
+function mountWorkflowCanvas() {
   const api = globalThis.PeerlyWorkflowCanvas;
   if (!api) return;
   const host = $("#wf-canvas-host");
@@ -1122,46 +1116,30 @@ function mountWorkflowCanvas(project) {
     api.unmount(mountedWorkflowCanvasHost);
   }
   mountedWorkflowCanvasHost = host;
-  const currentProject = projects.find((p) => p.path === selectedPath) || project;
   api.mount(host, {
     workflow: editingWorkflow.draft,
-    allWorkflows: Array.isArray(currentProject?.workflows) ? currentProject.workflows : [],
+    allWorkflows: workflows,
     hostModels: hostAgentsReport?.models || {},
     lang: globalThis.peerlyI18n?.isEn() ? "en" : "zh",
     onCancel: () => {
       editingWorkflow = null;
-      render(false);
+      renderWorkflows();
     },
-    onSave: async (payload) => {
-      const p = projects.find((item) => item.path === selectedPath);
-      if (!p) return;
-      const name = (payload?.name || "").trim();
-      if (!name) {
-        toast(t("请填写工作流名称", "Please enter a workflow name"), true);
-        return;
-      }
-      const next = clone(p.workflows || []);
-      const cleaned = {
-        id: (payload.id || `wf-${Date.now().toString(36)}`).trim(),
-        name,
-        stages: Array.isArray(payload.stages) ? payload.stages : [],
-        skill: payload.skill || null,
-        layout: payload.layout
-          ? typeof payload.layout === "string"
-            ? payload.layout
-            : JSON.stringify(payload.layout)
-          : null,
-      };
-      if (editingWorkflow && editingWorkflow.index >= 0 && editingWorkflow.index < next.length) {
-        next[editingWorkflow.index] = cleaned;
-      } else {
-        next.push(cleaned);
-      }
-      return await persistProjectWorkflows(next);
-    },
+    onSave: (workflow) => persistWorkflow("workflow_save", { workflow }),
   });
 }
+
+function leaveWorkflows() {
+  if (workflowsPane.hidden) return;
+  workflowsPane.hidden = true;
+  workflowsNav.removeAttribute("aria-current");
+  workflowsPane.replaceChildren();
+  editingWorkflow = null;
+  mountWorkflowCanvas();
+}
+
 function hideLocalPanes() {
+  leaveWorkflows();
   projectPane.hidden = true;
   settingsPane.hidden = true;
   settingsNav?.removeAttribute("aria-current");
@@ -1200,6 +1178,12 @@ function showPane(pane) {
   if (grokProjects?.active()) grokProjects.leave();
   if (room?.active()) room.leave();
   if (typeof boards !== "undefined" && boards?.active()) boards.leave();
+  if (pane === workflowsPane) {
+    workflowsPane.hidden = false;
+    workflowsNav.setAttribute("aria-current", "page");
+  } else {
+    leaveWorkflows();
+  }
   projectPane.hidden = pane !== projectPane;
   settingsPane.hidden = pane !== settingsPane;
   if (pane === settingsPane) {
@@ -1867,34 +1851,29 @@ const actions = {
   "edit-description": editDescription,
   "read-description": readDescription,
   "toggle-reception": toggleReception,
-  "toggle-workflows": toggleWorkflows,
+  "open-workflows": openWorkflows,
   "wf-new": () => {
-    workflowsPanelOpen = true;
     editingWorkflow = {
-      index: -1,
       selectedStage: 0,
       draft: {
-        id: `wf-${Date.now().toString(36)}`,
+        id: newWorkflowId(),
         name: "",
         stages: [{ name: t("执行", "Execute"), agent: "inherit", model: "", instructions: "", confirm_before_next: false }],
       },
     };
-    render(false);
+    renderWorkflows();
   },
   "wf-edit": (btn) => {
-    const project = projects.find((p) => p.path === selectedPath);
-    const idx = Number(btn.dataset.wfIndex);
-    const wf = project?.workflows?.[idx];
+    const wf = workflows.find(w => w.id === btn.dataset.wfId);
     if (!wf) return;
-    workflowsPanelOpen = true;
-    editingWorkflow = { index: idx, selectedStage: 0, draft: clone(wf) };
-    render(false);
+    editingWorkflow = { selectedStage: 0, draft: clone(wf) };
+    renderWorkflows();
   },
   "wf-select-stage": (btn) => {
     if (!editingWorkflow) return;
     editingWorkflow.selectedStage = Number(btn.dataset.wfStageIdx || 0);
     editingWorkflow.customModel = false;
-    render(false);
+    renderWorkflows();
   },
   "wf-set-host": (btn) => {
     if (!editingWorkflow) return;
@@ -1903,28 +1882,24 @@ const actions = {
     stage.agent = btn.dataset.wfVal || "inherit";
     stage.model = "";
     editingWorkflow.customModel = false;
-    render(false);
+    renderWorkflows();
   },
   "wf-set-model": (btn) => {
     if (!editingWorkflow) return;
     const stage = editingWorkflow.draft.stages?.[editingWorkflow.selectedStage || 0];
     if (!stage) return;
     stage.model = btn.dataset.wfVal || "";
-    render(false);
+    renderWorkflows();
   },
   "wf-set-confirm": (btn) => {
     if (!editingWorkflow) return;
     const stage = editingWorkflow.draft.stages?.[editingWorkflow.selectedStage || 0];
     if (!stage) return;
     stage.confirm_before_next = btn.dataset.wfVal === "1";
-    render(false);
+    renderWorkflows();
   },
   "wf-delete": async (btn) => {
-    const project = projects.find((p) => p.path === selectedPath);
-    const idx = Number(btn.dataset.wfIndex);
-    if (!project?.workflows?.[idx]) return;
-    const next = project.workflows.filter((_, i) => i !== idx);
-    await persistProjectWorkflows(next);
+    await persistWorkflow("workflow_delete", { id: btn.dataset.wfId }).catch(e => toast(e.message || String(e), true));
   },
   "wf-add-stage": () => {
     if (!editingWorkflow) return;
@@ -1936,22 +1911,21 @@ const actions = {
       confirm_before_next: false,
     });
     editingWorkflow.selectedStage = editingWorkflow.draft.stages.length - 1;
-    render(false);
+    renderWorkflows();
   },
   "wf-remove-stage": (btn) => {
     if (!editingWorkflow || editingWorkflow.draft.stages.length <= 1) return;
     const idx = Number(btn.dataset.wfStageIdx);
     editingWorkflow.draft.stages.splice(idx, 1);
     editingWorkflow.selectedStage = Math.max(0, Math.min(editingWorkflow.selectedStage || 0, editingWorkflow.draft.stages.length - 1));
-    render(false);
+    renderWorkflows();
   },
   "wf-cancel": () => {
     editingWorkflow = null;
-    render(false);
+    renderWorkflows();
   },
   "wf-save": async () => {
-    const project = projects.find((p) => p.path === selectedPath);
-    if (!project || !editingWorkflow) return;
+    if (!editingWorkflow) return;
     const wf = clone(editingWorkflow.draft);
     wf.name = (wf.name || "").trim();
     if (!wf.name) {
@@ -1969,13 +1943,7 @@ const actions = {
       toast(t("每个阶段都需要填写名称", "Every stage needs a name"), true);
       return;
     }
-    const next = clone(project.workflows || []);
-    if (editingWorkflow.index >= 0 && editingWorkflow.index < next.length) {
-      next[editingWorkflow.index] = wf;
-    } else {
-      next.push(wf);
-    }
-    await persistProjectWorkflows(next);
+    await persistWorkflow("workflow_save", { workflow: wf }).catch(e => toast(e.message || String(e), true));
   },
   "add-folder": addFolder,
   "add-path": addPath,
@@ -2053,7 +2021,7 @@ function updateWorkflowEditorInput(event) {
       editingWorkflow.customModel = false;
       stage.model = val;
     }
-    render(false);
+    renderWorkflows();
     return true;
   }
   const wfField = event.target.dataset?.wfField;
@@ -2365,6 +2333,7 @@ async function initialize() {
       typeof boards !== "undefined" ? boards?.refresh?.().catch(() => {}) : Promise.resolve(),
     ]);
     $("#grok-connection-open").disabled = false;
+    $("#workflows-nav").disabled = false;
     void grokProjects.refresh();
     if (pendingPane === "room") {
       pendingPane = null;
@@ -2781,7 +2750,10 @@ async function refreshHostAgents() {
     hostAgentsReport = await call("host_agents");
     $("#agents-error").textContent = "";
     renderHostAgents();
-    if (editingWorkflow && !projectPane.hidden) render(false);
+    if (editingWorkflow) {
+      if (globalThis.PeerlyWorkflowCanvas) mountWorkflowCanvas();
+      else renderWorkflows();
+    }
   } catch (error) {
     if (!settingsPane.hidden && !agentsOverview.hidden) {
       $("#agents-error").textContent = error.message;
@@ -3275,6 +3247,7 @@ boards =
         toast,
         nativeBridge,
         getProjects: () => projects,
+        loadWorkflows,
         getHostModels: () => hostAgentsReport?.models || {},
         getHostAgentsReport: () => hostAgentsReport,
         onHostAgentsUpdate(report) {
@@ -3338,6 +3311,12 @@ function rerenderForLanguage() {
 }
 
 globalThis.peerlyI18n?.onChange?.(rerenderForLanguage);
+globalThis.peerlyI18n?.onChange?.(() => {
+  if (workflowsPane.hidden) return;
+  if (editingWorkflow && globalThis.PeerlyWorkflowCanvas) mountWorkflowCanvas();
+  else if (editingWorkflow) renderWorkflows();
+  else void openWorkflows();
+});
 syncLanguageControls();
 syncNotificationPlaceholder();
 

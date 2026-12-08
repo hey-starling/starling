@@ -134,6 +134,20 @@
                 <path d="m9 6 6 6-6 6" />
               </svg>
             </button>
+            <button class="sidebar-command room-nav" id="workflows-nav" data-action="open-workflows"
+                    type="button" aria-controls="workflows-content" disabled>
+              <span class="room-nav-main">
+                <svg class="icon board-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="5" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/>
+                  <path d="M7.5 12H10l4-6h1.5M10 12l4 6h1.5"/>
+                </svg>
+                <span class="room-nav-copy">
+                  <span class="room-nav-title" data-i18n-en="Workflows">工作流</span>
+                  <span class="room-nav-sub" id="workflows-nav-sub" data-i18n-en="Shared templates">跨项目模板</span>
+                </span>
+              </span>
+              <svg class="icon room-nav-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
           </div>
           <div class="project-groups" id="project-groups">
           <div id="local-project-navigation" class="project-navigation">
@@ -253,6 +267,7 @@
           <div class="content" id="content"></div>
           <section class="content room-content" id="room-content" aria-label="房间" data-i18n-aria-en="Room" hidden></section>
           <section class="content board-content" id="board-content" aria-label="看板" data-i18n-aria-en="Boards" hidden></section>
+          <section class="content" id="workflows-content" aria-label="工作流" data-i18n-aria-en="Workflows" hidden></section>
           <section class="content grok-content" id="grok-content" aria-label="Grok 云端项目配置" data-i18n-aria-en="Grok cloud project settings" hidden></section>
           <section
             class="content settings-pane"
