@@ -889,8 +889,9 @@ test("decision cards wrap within their columns and align controls with the first
   assert.match(card, /^\s*justify-content:\s*flex-start;/m);
   assert.match(card, /^\s*min-width:\s*0;/m);
   assert.match(card, /^\s*font-weight:\s*400;/m);
-  assert.match(rule(".board-decision-options"), /grid-template-columns:\s*repeat\(auto-fit, minmax\(min\(220px, 100%\), 1fr\)\);/);
-  assert.match(rule(".board-decision-question"), /overflow-wrap:\s*break-word;/);
+  assert.match(rule(".board-decision-options"), /^\s*flex-direction:\s*column;/m);
+  assert.match(rule(".board-decision-item-title"), /overflow-wrap:\s*break-word;/);
+  assert.match(rule(".board-decision-item-context"), /overflow-wrap:\s*break-word;/);
 
   const desc = rule(".board-decision-card-desc");
   assert.match(desc, /^\s*min-width:\s*0;/m);
@@ -912,7 +913,7 @@ test("decision cards wrap within their columns and align controls with the first
   assert.doesNotMatch(rule(".board-decision-rec-badge"), /(?:^|;)\s*(?:line-height|margin-top)\s*:/);
 });
 
-test("board decision card renders recommended options, fallback blocked options, and submits board_decide", async () => {
+test("board decision card renders step-by-step per-issue deck, collapsible custom option, needs_breakdown without bounce/continue fallback, and submits answers", async () => {
   const mod = loadBoardContext();
   const detailWithDecision = {
     board: {
@@ -930,7 +931,7 @@ test("board decision card renders recommended options, fallback blocked options,
         seq: 9,
         author_addr: "chunlin/codex",
         kind: "task_upsert",
-        body: "3 blocking items remain",
+        body: "2 blocking items remain",
         control: { task_id: "stage-2", state: "blocked" },
         created_at: 2000,
       },
@@ -938,14 +939,29 @@ test("board decision card renders recommended options, fallback blocked options,
         seq: 10,
         author_addr: "chunlin/lead",
         kind: "decision",
-        body: "Choose how to handle the 3 blockers",
+        body: "有 2 项评审问题需要决定",
         control: {
-          question: "Choose how to handle the 3 blockers",
           ref_seq: 9,
           task_id: "stage-2",
-          options: [
-            { id: "opt-1", label: "Fix all 3 items", description: "Bounce to stage-1", recommended: true },
-            { id: "opt-2", label: "Defer to follow-up", description: "Proceed to stage-3", recommended: false },
+          items: [
+            {
+              id: "q-1",
+              title: "Old board template fallback",
+              context: "Should deleted templates fall back to bare ID?",
+              options: [
+                { id: "opt-1", label: "Remove bare ID fallback", description: "Keep saved board stages", recommended: true },
+                { id: "opt-2", label: "Keep bare ID fallback", description: "Preserve legacy lookup", recommended: false },
+              ],
+            },
+            {
+              id: "q-2",
+              title: "Draft revision handling",
+              context: "Should refresh overwrite unsaved draft revision?",
+              options: [
+                { id: "opt-1", label: "Lock baseline revision", description: "Prevent silent overwrite", recommended: true },
+                { id: "opt-2", label: "Auto-sync revision", description: "Adopt latest", recommended: false },
+              ],
+            },
           ],
         },
         created_at: 3000,
@@ -955,12 +971,27 @@ test("board decision card renders recommended options, fallback blocked options,
       seq: 10,
       author_addr: "chunlin/lead",
       created_at: 3000,
-      question: "Choose how to handle the 3 blockers",
       ref_seq: 9,
       task_id: "stage-2",
-      options: [
-        { id: "opt-1", label: "Fix all 3 items", description: "Bounce to stage-1", recommended: true },
-        { id: "opt-2", label: "Defer to follow-up", description: "Proceed to stage-3", recommended: false },
+      items: [
+        {
+          id: "q-1",
+          title: "Old board template fallback",
+          context: "Should deleted templates fall back to bare ID?",
+          options: [
+            { id: "opt-1", label: "Remove bare ID fallback", description: "Keep saved board stages", recommended: true },
+            { id: "opt-2", label: "Keep bare ID fallback", description: "Preserve legacy lookup", recommended: false },
+          ],
+        },
+        {
+          id: "q-2",
+          title: "Draft revision handling",
+          context: "Should refresh overwrite unsaved draft revision?",
+          options: [
+            { id: "opt-1", label: "Lock baseline revision", description: "Prevent silent overwrite", recommended: true },
+            { id: "opt-2", label: "Auto-sync revision", description: "Adopt latest", recommended: false },
+          ],
+        },
       ],
     },
   };
@@ -968,15 +999,46 @@ test("board decision card renders recommended options, fallback blocked options,
   const listHtml = mod.renderBoardListHtml([detailWithDecision.board]);
   assert.match(listHtml, /board-row-flag is-decision/);
 
-  const detailHtml = mod.renderBoardDetailHtml(detailWithDecision);
-  assert.match(detailHtml, /data-board-decision="1"/);
-  assert.match(detailHtml, /data-option-id="opt-1"[^>]*aria-pressed="true"/);
-  assert.match(detailHtml, /data-option-id="opt-2"[^>]*aria-pressed="false"/);
-  assert.match(detailHtml, /data-decision-input="custom"/);
-  assert.match(detailHtml, /data-board-seq="9"/);
+  // Step 1 renders item 1, stepper 1 / 2, collapsed custom card (no textarea yet), and Next button
+  const step1Html = mod.renderBoardDetailHtml(detailWithDecision);
+  assert.match(step1Html, /data-board-decision="1"/);
+  assert.match(step1Html, /data-decision-mode="deck"/);
+  assert.match(step1Html, /data-decision-step="0"/);
+  assert.match(step1Html, /Old board template fallback/);
+  assert.match(step1Html, /1 \/ 2/);
+  assert.match(step1Html, /data-item-id="q-1"[^>]*data-option-id="opt-1"[^>]*aria-pressed="true"/);
+  assert.match(step1Html, /data-board-action="decision-select-custom"[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(step1Html, /data-decision-input="custom"/);
+  assert.match(step1Html, /data-board-action="decision-next"/);
+  assert.match(step1Html, /data-board-seq="9"/);
 
-  // Fallback decision card appears when a workflow task is blocked without an explicit pending_decision
-  const fallbackHtml = mod.renderBoardDetailHtml({
+  // Step 2 with custom option selected expands textarea and shows Submit button
+  const drafts = new Map([
+    [
+      "b-dec:10",
+      {
+        stepIndex: 1,
+        answers: {
+          "q-1": { mode: "option", optionId: "opt-1", customInput: "" },
+          "q-2": { mode: "custom", optionId: "", customInput: "Show conflict banner" },
+        },
+        busy: false,
+      },
+    ],
+  ]);
+  const step2Html = mod.renderBoardDetailHtml(detailWithDecision, { decisionDrafts: drafts });
+  assert.match(step2Html, /data-decision-step="1"/);
+  assert.match(step2Html, /Draft revision handling/);
+  assert.match(step2Html, /2 \/ 2/);
+  assert.match(step2Html, /data-board-action="decision-select-custom"[^>]*aria-expanded="true"/);
+  assert.match(step2Html, /data-decision-input="custom"[^>]*data-item-id="q-2"/);
+  assert.match(step2Html, /Show conflict banner<\/textarea>/);
+  assert.match(step2Html, /data-board-action="decision-prev"/);
+  assert.match(step2Html, /data-board-action="decision-submit"/);
+
+  // Blocked workflow task without structured pending_decision renders needs_breakdown with review excerpt,
+  // never the old generic bounce/continue fallback buttons
+  const breakdownHtml = mod.renderBoardDetailHtml({
     board: { board_id: "b-fb", title: "Blocked flow", state: "active" },
     workflow: { project: "starling", workflow_name: "default", stages: [] },
     tasks: [{ task_id: "stage-2", title: "Review", state: "blocked", assignee: "chunlin/codex" }],
@@ -985,17 +1047,19 @@ test("board decision card renders recommended options, fallback blocked options,
         seq: 7,
         author_addr: "chunlin/codex",
         kind: "task_upsert",
-        body: "Still blocked",
+        body: "1. Lock migration race\n---\nDetailed trace",
         control: { task_id: "stage-2", state: "blocked" },
         created_at: 2000,
       },
     ],
   });
-  assert.match(fallbackHtml, /data-board-decision="1"/);
-  assert.match(fallbackHtml, /data-option-id="fallback-bounce"/);
-  assert.match(fallbackHtml, /data-option-id="fallback-continue"/);
+  assert.match(breakdownHtml, /data-decision-mode="needs_breakdown"/);
+  assert.match(breakdownHtml, /Lock migration race/);
+  assert.doesNotMatch(breakdownHtml, /Detailed trace/);
+  assert.match(breakdownHtml, /data-board-action="decision-breakdown"/);
+  assert.doesNotMatch(breakdownHtml, /fallback-bounce|fallback-continue/);
 
-  // Client decideBoard sends board_decide RPC with selected option and custom note
+  // Client decideBoard sends board_decide RPC with per-issue answers
   const calls = [];
   const client = mod.createBoardClient({
     async call(op, args) {
@@ -1010,9 +1074,10 @@ test("board decision card renders recommended options, fallback blocked options,
   await client.decideBoard({
     boardId: "b-dec",
     decisionSeq: 10,
-    optionId: "opt-1",
-    optionLabel: "Fix all 3 items",
-    customInput: "Skip item 3 for now",
+    answers: [
+      { item_id: "q-1", item_title: "Old board template fallback", option_id: "opt-1", option_label: "Remove bare ID fallback", custom_input: "" },
+      { item_id: "q-2", item_title: "Draft revision handling", option_id: null, option_label: null, custom_input: "Show conflict banner" },
+    ],
   });
   const req = JSON.parse(JSON.stringify(calls.find((c) => c.op === "board_decide")));
   assert.deepEqual(req, {
@@ -1021,9 +1086,13 @@ test("board decision card renders recommended options, fallback blocked options,
       board_id: "b-dec",
       decision_seq: 10,
       ref_seq: null,
-      option_id: "opt-1",
-      option_label: "Fix all 3 items",
-      custom_input: "Skip item 3 for now",
+      answers: [
+        { item_id: "q-1", item_title: "Old board template fallback", option_id: "opt-1", option_label: "Remove bare ID fallback", custom_input: "" },
+        { item_id: "q-2", item_title: "Draft revision handling", option_id: null, option_label: null, custom_input: "Show conflict banner" },
+      ],
+      option_id: null,
+      option_label: null,
+      custom_input: "",
     },
   });
 });
@@ -1193,7 +1262,7 @@ test("a structured answer closes the block referenced or current when that decis
   assert.equal(card().refSeq, 9);
 });
 
-test("the in-place history panel displays the saved answer, notes and record without any decision controls", () => {
+test("the in-place history panel displays the saved answer, notes, multi-issue answers and record without any decision controls", () => {
   const mod = loadBoardContext();
   const decision = { seq: 4, kind: "decision", control: { options: [{ id: "x", label: "Original X" }] } };
   for (const [control, expected, absent] of [
@@ -1202,6 +1271,17 @@ test("the in-place history panel displays the saved answer, notes and record wit
     [{ decision_seq: 4, option_id: "x" }, ["Original X"], []],
     [{ custom_input: "My instructions" }, ["My instructions"], ["Original X"]],
     [{}, ["Old answer from body"], ["Original X"]],
+    [
+      {
+        decision_seq: 4,
+        answers: [
+          { item_id: "q-1", item_title: "Issue 1", option_id: "opt-1", option_label: "Fix lock", custom_input: "" },
+          { item_id: "q-2", item_title: "Issue 2", option_id: null, option_label: null, custom_input: "Defer <later>" },
+        ],
+      },
+      ["Issue 1", "Fix lock", "Issue 2", "Defer &lt;later&gt;"],
+      ["Old answer from body"],
+    ],
   ]) {
     const detail = { board: { state: "archived" }, tasks: [{ task_id: "other", state: "blocked" }],
       workflow: {}, events: [decision, replyFloor(5, control, "Old answer from body")] };
@@ -1234,13 +1314,40 @@ test("focused decision switches on reply, keeps the next card editable and rejec
     querySelector(selector) { return selector === "#board-content" ? pane : null; },
     addEventListener() {},
   };
-  const pendingB = { seq: 8, task_id: "B", question: "Choose B", options: [{ id: "b", label: "Plan B", recommended: true }] };
-  const detailA = { board: { board_id: "board" }, workflow: {}, tasks: [{ task_id: "A", state: "blocked" }],
-    events: [taskFloor(7, "A")] };
-  const detailB = { ...detailA, pending_decision: pendingB, events: [...detailA.events,
-    { seq: 8, kind: "decision", control: pendingB }, replyFloor(9, { ref_seq: 7, custom_input: "Saved A" }, "Saved A")] };
-  const done = { ...detailB, pending_decision: null, events: [...detailB.events,
-    replyFloor(10, { decision_seq: 8, option_label: "Plan B" })] };
+  const pendingA = {
+    seq: 7,
+    task_id: "A",
+    items: [{ id: "q-a", title: "Issue A", options: [{ id: "a", label: "Plan A", recommended: true }] }],
+  };
+  const pendingB = {
+    seq: 8,
+    task_id: "B",
+    items: [{ id: "q-b", title: "Issue B", options: [{ id: "b", label: "Plan B", recommended: true }] }],
+  };
+  const detailA = {
+    board: { board_id: "board" },
+    workflow: {},
+    tasks: [{ task_id: "A", state: "blocked" }],
+    pending_decision: pendingA,
+    events: [taskFloor(6, "A"), { seq: 7, kind: "decision", control: pendingA }],
+  };
+  const detailB = {
+    ...detailA,
+    pending_decision: pendingB,
+    events: [
+      ...detailA.events,
+      { seq: 8, kind: "decision", control: pendingB },
+      replyFloor(9, { decision_seq: 7, answers: [{ item_id: "q-a", item_title: "Issue A", custom_input: "Saved A" }] }, "Saved A"),
+    ],
+  };
+  const done = {
+    ...detailB,
+    pending_decision: null,
+    events: [
+      ...detailB.events,
+      replyFloor(10, { decision_seq: 8, answers: [{ item_id: "q-b", item_title: "Issue B", option_id: "b", option_label: "Plan B" }] }),
+    ],
+  };
   let detail = detailA;
   let finishList;
   let delayList = false;
@@ -1255,7 +1362,7 @@ test("focused decision switches on reply, keeps the next card editable and rejec
       assert.equal(op, "board_decide");
       requests.push(args);
       if (requests.length === 1) throw new Error("offline");
-      detail = args.ref_seq === 7 ? detailB : done;
+      detail = args.decision_seq === 7 ? detailB : done;
       return detail;
     },
   });
@@ -1271,10 +1378,11 @@ test("focused decision switches on reply, keeps the next card editable and rejec
   board.enter();
   t.after(() => board.leave());
   await click("[data-board-id]", { boardId: "board" });
-  const keyA = "board:fallback:A:7";
+  const keyA = "board:7";
   const keyB = "board:8";
+  await click("[data-board-action]", { boardAction: "decision-select-custom", decisionKey: keyA, itemId: "q-a" });
   focus(keyA);
-  listeners.input({ target: { dataset: { decisionInput: "custom", decisionKey: keyA }, value: "Saved A" } });
+  listeners.input({ target: { dataset: { decisionInput: "custom", decisionKey: keyA, itemId: "q-a" }, value: "Saved A" } });
   const beforePoll = renders;
   await board.refresh();
   assert.equal(renders, beforePoll);
@@ -1287,9 +1395,8 @@ test("focused decision switches on reply, keeps the next card editable and rejec
   delayList = true;
   const retry = submit(keyA);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(requests[1].ref_seq, 7);
-  assert.equal(requests[1].decision_seq, null);
-  assert.equal(requests[1].custom_input, "Saved A");
+  assert.equal(requests[1].decision_seq, 7);
+  assert.equal(requests[1].answers[0].custom_input, "Saved A");
   assert.match(html, /data-decision-key="board:8"/);
   assert.match(html, /id="board-seq-9"[\s\S]*Saved A/);
   focus(keyB);
@@ -1302,12 +1409,12 @@ test("focused decision switches on reply, keeps the next card editable and rejec
   await submit(keyA);
   assert.equal(requests.length, 2);
   await submit(keyB);
-  assert.equal(requests[2].ref_seq, null);
   assert.equal(requests[2].decision_seq, 8);
-  assert.match(html, /data-decision-resolved="1"[\s\S]*Plan B/);
+  assert.equal(requests[2].answers[0].option_label, "Plan B");
+  assert.match(html, /data-decision-resolved="1"[\s\S]*Issue B[\s\S]*Plan B/);
   assert.doesNotMatch(html, /data-board-action="decision-submit"|data-decision-input|data-option-id/);
   await submit(keyB);
-  listeners.keydown({ target: { dataset: { decisionInput: "custom", decisionKey: keyB } },
+  listeners.keydown({ target: { dataset: { decisionInput: "custom", decisionKey: keyB, itemId: "q-b" } },
     ctrlKey: true, key: "Enter", preventDefault() {} });
   assert.equal(requests.length, 3);
 });

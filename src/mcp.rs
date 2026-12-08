@@ -179,11 +179,31 @@ pub struct BoardDecisionOptionArg {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct BoardDecisionArg {
-    /// One-sentence summary of what the owner needs to decide.
-    pub question: String,
-    /// Selectable options rendered as cards on the desktop board (typically 2-3, with one recommended).
+pub struct BoardDecisionItemArg {
+    /// Optional stable item id (e.g. "q-1"); auto-assigned if omitted.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Concise title of the specific review issue / decision point (never a meta-question like "continue review?").
+    pub title: String,
+    /// Brief context explaining what is blocked or conflicting for this specific issue.
+    #[serde(default)]
+    pub context: Option<String>,
+    /// Selectable resolution options tailored to this specific issue (typically 2, with one recommended).
     pub options: Vec<BoardDecisionOptionArg>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardDecisionArg {
+    /// Optional overall summary; if omitted, derived from `items`.
+    #[serde(default)]
+    pub question: Option<String>,
+    /// Per-issue decision cards shown step-by-step on the desktop board (always break each concrete review issue into its own item).
+    #[serde(default)]
+    pub items: Option<Vec<BoardDecisionItemArg>>,
+    /// Shorthand options for a single-question decision when `items` is omitted.
+    #[serde(default)]
+    pub options: Option<Vec<BoardDecisionOptionArg>>,
     /// Optional `#seq` floor number this decision refers to.
     #[serde(default)]
     pub ref_seq: Option<i64>,
@@ -551,25 +571,45 @@ impl ReasonNetworkMcp {
                         a.board_id.ok_or_else(|| anyhow::anyhow!("board action 'post' requires 'board_id'"))?;
                     let task = a.task.map(convert_task).transpose()?;
                     let meta = a.meta.map(|m| BoardMetaUpdate { title: m.title, goal: m.goal });
-                    let decision = a.decision.map(|d| BoardDecision {
-                        question: d.question,
-                        options: d
-                            .options
+                    let decision = a.decision.map(|d| {
+                        let map_opts = |opts: Vec<BoardDecisionOptionArg>| -> Vec<BoardDecisionOption> {
+                            opts.into_iter()
+                                .enumerate()
+                                .map(|(idx, o)| BoardDecisionOption {
+                                    id: o
+                                        .id
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| format!("opt-{}", idx + 1)),
+                                    label: o.label,
+                                    description: o.description.unwrap_or_default(),
+                                    recommended: o.recommended,
+                                })
+                                .collect()
+                        };
+                        let items = d
+                            .items
+                            .unwrap_or_default()
                             .into_iter()
                             .enumerate()
-                            .map(|(idx, o)| BoardDecisionOption {
-                                id: o
+                            .map(|(idx, item)| BoardDecisionItem {
+                                id: item
                                     .id
                                     .map(|s| s.trim().to_string())
                                     .filter(|s| !s.is_empty())
-                                    .unwrap_or_else(|| format!("opt-{}", idx + 1)),
-                                label: o.label,
-                                description: o.description.unwrap_or_default(),
-                                recommended: o.recommended,
+                                    .unwrap_or_else(|| format!("q-{}", idx + 1)),
+                                title: item.title,
+                                context: item.context.unwrap_or_default(),
+                                options: map_opts(item.options),
                             })
-                            .collect(),
-                        ref_seq: d.ref_seq,
-                        task_id: d.task_id,
+                            .collect();
+                        Box::new(BoardDecision {
+                            question: d.question.unwrap_or_default(),
+                            items,
+                            options: map_opts(d.options.unwrap_or_default()),
+                            ref_seq: d.ref_seq,
+                            task_id: d.task_id,
+                        })
                     });
                     let raw_files = a.files.unwrap_or_default();
                     let files = if raw_files.is_empty() {

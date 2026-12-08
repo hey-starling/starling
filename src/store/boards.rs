@@ -485,33 +485,79 @@ impl Store {
                 let Some(raw) = input.decision else {
                     bail!("decision event requires decision payload");
                 };
-                let question = raw.question.trim();
-                if question.is_empty() {
-                    bail!("decision question cannot be empty");
-                }
-                if raw.options.is_empty() {
-                    bail!("decision must include at least one option");
-                }
-                let mut options = Vec::with_capacity(raw.options.len());
-                for (idx, opt) in raw.options.iter().enumerate() {
-                    let label = opt.label.trim();
-                    if label.is_empty() {
-                        bail!("decision option {} requires a non-empty label", idx + 1);
+                let normalize_opts = |opts: &[crate::proto::BoardDecisionOption],
+                                      prefix: &str|
+                 -> Result<Vec<crate::proto::BoardDecisionOption>> {
+                    if opts.is_empty() {
+                        bail!("{prefix} must include at least one option");
                     }
-                    let id = {
-                        let trimmed = opt.id.trim();
-                        if trimmed.is_empty() { format!("opt-{}", idx + 1) } else { trimmed.to_string() }
-                    };
-                    options.push(crate::proto::BoardDecisionOption {
-                        id,
-                        label: label.to_string(),
-                        description: opt.description.trim().to_string(),
-                        recommended: opt.recommended,
+                    let mut out = Vec::with_capacity(opts.len());
+                    for (idx, opt) in opts.iter().enumerate() {
+                        let label = opt.label.trim();
+                        if label.is_empty() {
+                            bail!("{prefix} option {} requires a non-empty label", idx + 1);
+                        }
+                        let id = {
+                            let trimmed = opt.id.trim();
+                            if trimmed.is_empty() { format!("opt-{}", idx + 1) } else { trimmed.to_string() }
+                        };
+                        out.push(crate::proto::BoardDecisionOption {
+                            id,
+                            label: label.to_string(),
+                            description: opt.description.trim().to_string(),
+                            recommended: opt.recommended,
+                        });
+                    }
+                    Ok(out)
+                };
+
+                let mut items = Vec::new();
+                if !raw.items.is_empty() {
+                    for (idx, item) in raw.items.iter().enumerate() {
+                        let title = item.title.trim();
+                        if title.is_empty() {
+                            bail!("decision item {} requires a non-empty title", idx + 1);
+                        }
+                        let id = {
+                            let trimmed = item.id.trim();
+                            if trimmed.is_empty() { format!("q-{}", idx + 1) } else { trimmed.to_string() }
+                        };
+                        let options = normalize_opts(&item.options, &format!("decision item {}", idx + 1))?;
+                        items.push(crate::proto::BoardDecisionItem {
+                            id,
+                            title: title.to_string(),
+                            context: item.context.trim().to_string(),
+                            options,
+                        });
+                    }
+                } else {
+                    let question = raw.question.trim();
+                    if question.is_empty() {
+                        bail!("decision requires non-empty items or question");
+                    }
+                    let options = normalize_opts(&raw.options, "decision")?;
+                    items.push(crate::proto::BoardDecisionItem {
+                        id: "q-1".to_string(),
+                        title: question.to_string(),
+                        context: String::new(),
+                        options,
                     });
                 }
+
+                let question = {
+                    let q = raw.question.trim();
+                    if !q.is_empty() {
+                        q.to_string()
+                    } else if items.len() == 1 {
+                        items[0].title.clone()
+                    } else {
+                        format!("有 {} 项评审问题需要决定", items.len())
+                    }
+                };
                 let normalized = BoardDecision {
-                    question: question.to_string(),
-                    options,
+                    question,
+                    items,
+                    options: Vec::new(),
                     ref_seq: raw.ref_seq.filter(|&s| s > 0),
                     task_id: raw.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
                 };
@@ -524,11 +570,32 @@ impl Store {
                 let Some(reply) = input.decision_reply else {
                     bail!("decision_reply event requires decision_reply payload");
                 };
-                let has_choice = reply.option_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+                let normalized_answers: Vec<crate::proto::BoardDecisionAnswer> = reply
+                    .answers
+                    .iter()
+                    .filter_map(|a| {
+                        let option_id =
+                            a.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                        let option_label =
+                            a.option_label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                        let custom_input = a.custom_input.trim().to_string();
+                        if option_id.is_none() && option_label.is_none() && custom_input.is_empty() {
+                            return None;
+                        }
+                        Some(crate::proto::BoardDecisionAnswer {
+                            item_id: a.item_id.trim().to_string(),
+                            item_title: a.item_title.trim().to_string(),
+                            option_id,
+                            option_label,
+                            custom_input,
+                        })
+                    })
+                    .collect();
+                let has_top_choice = reply.option_id.as_deref().is_some_and(|s| !s.trim().is_empty())
                     || reply.option_label.as_deref().is_some_and(|s| !s.trim().is_empty())
                     || !reply.custom_input.trim().is_empty();
-                if !has_choice {
-                    bail!("decision reply requires a selected option or custom input");
+                if normalized_answers.is_empty() && !has_top_choice {
+                    bail!("decision reply requires at least one answered item or custom input");
                 }
                 if let Some(target_seq) = reply.decision_seq {
                     let target_kind: Option<String> = tx
@@ -545,6 +612,7 @@ impl Store {
                 let normalized = BoardDecisionReply {
                     decision_seq: reply.decision_seq,
                     ref_seq: reply.ref_seq.filter(|&seq| seq > 0),
+                    answers: normalized_answers,
                     option_id: reply.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
                     option_label: reply
                         .option_label

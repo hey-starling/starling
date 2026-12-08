@@ -509,6 +509,8 @@ pub enum Request {
         decision_seq: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_seq: Option<i64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<BoardDecisionAnswer>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         option_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1558,16 +1560,45 @@ pub struct BoardDecisionOption {
     pub recommended: bool,
 }
 
-/// Structured decision card posted to a board so the owner can choose a recommended option or enter custom instructions.
+/// One individual review issue / decision item inside a board decision card deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardDecisionItem {
+    #[serde(default)]
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub context: String,
+    #[serde(default)]
+    pub options: Vec<BoardDecisionOption>,
+}
+
+/// Structured decision card deck posted to a board so the owner can resolve each review issue one by one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardDecision {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub question: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<BoardDecisionItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<BoardDecisionOption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_seq: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+}
+
+/// Owner's choice for a single decision item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardDecisionAnswer {
+    pub item_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_label: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_input: String,
 }
 
 /// Owner's submitted decision recorded on the board timeline.
@@ -1578,6 +1609,8 @@ pub struct BoardDecisionReply {
     /// Blocking task event answered by a fallback card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<BoardDecisionAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1652,7 +1685,7 @@ pub enum BoardRequestAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         meta: Option<BoardMetaUpdate>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        decision: Option<BoardDecision>,
+        decision: Option<Box<BoardDecision>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<Attachment>,
     },
