@@ -4899,9 +4899,8 @@ mod tests {
         assert!(!store.unread_wakes("lars/api-codex", None).unwrap());
 
         // Archiving or forgetting the target session must never move an already-ignored message back to inbox.
-        let archived = store
-            .unread_to_inbox("lars/api-codex", None, Some("api"), &Why::new("agy_archived", "archived"))
-            .unwrap();
+        let archived =
+            store.unread_to_inbox("lars/api-codex", None, Some("api"), &Why::new("agy_archived", "archived")).unwrap();
         assert!(archived.is_empty());
         let forgotten = store.forget_sessions(1_000, &HashSet::new(), "lars", None, |_, _| Some("api".into())).unwrap();
         assert!(forgotten.is_empty());
