@@ -1948,7 +1948,7 @@ impl Daemon {
                 m.board_id
                     .as_deref()
                     .filter(|id| !id.trim().is_empty())
-                    .and_then(|_| m.summary.as_deref())
+                    .and(m.summary.as_deref())
                     .and_then(render::board_title)
                     .unwrap_or_else(|| render::mail_title(&self.teammate_written(g, &m.from)))
             })
@@ -4902,7 +4902,7 @@ pub(in crate::daemon) mod tests {
         let board_msg = Message {
             summary: Some("stage-1 · cross-project workflow".into()),
             board_id: Some("01BOARD".into()),
-            ..Message::plain(&sender, &format!("{}/api", d.person), "draft plan")
+            ..Message::plain(&sender, format!("{}/api", d.person), "draft plan")
         };
 
         let g = d.lock_inner();
