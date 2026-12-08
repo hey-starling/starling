@@ -1335,3 +1335,118 @@ test("a poll that started before submission cannot restore the answered card", a
   assert.equal(card.resolved, true);
   assert.equal(card.notes, "Keep A");
 });
+
+test("decision panel surfaces image previews from decision event, ref_seq, or latest prior image floor", () => {
+  const mod = loadBoardContext("zh");
+  const hash1 = "a".repeat(64);
+  const hash2 = "b".repeat(64);
+  const hash3 = "c".repeat(64);
+
+  // 1. Decision event itself carries images + ref_seq carries overlapping & distinct images (deduplicated by hash)
+  const detailDirect = {
+    board: { board_id: "b-img-1", title: "UI 方案", state: "active" },
+    tasks: [{ task_id: "stage-1", title: "出方案", state: "blocked" }],
+    events: [
+      {
+        seq: 3,
+        author_addr: "chunlin/agy-1",
+        kind: "task_upsert",
+        body: "方案初稿",
+        files: [
+          { name: "ui-preview-1.png", hash: hash1 },
+          { name: "notes.md", hash: hash3 },
+        ],
+        created_at: 1000,
+      },
+      {
+        seq: 4,
+        author_addr: "chunlin/codex-lead",
+        kind: "decision",
+        body: "请选择界面方案",
+        files: [
+          { name: "ui-preview-1.png", hash: hash1 },
+          { name: "ui-preview-2.webp", hash: hash2 },
+        ],
+        control: {
+          question: "请确认两张界面图",
+          ref_seq: 3,
+          options: [{ id: "opt-1", label: "通过", recommended: true }],
+        },
+        created_at: 2000,
+      },
+    ],
+    pending_decision: {
+      seq: 4,
+      ref_seq: 3,
+      task_id: "stage-1",
+      question: "请确认两张界面图",
+      options: [{ id: "opt-1", label: "通过", recommended: true }],
+    },
+  };
+  const directHtml = mod.renderBoardDetailHtml(detailDirect);
+  const directPanel = directHtml.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
+  assert.match(directPanel, /data-decision-images="1"/);
+  assert.equal((directPanel.match(/data-board-action="preview-image"/g) || []).length, 2);
+  assert.match(directPanel, new RegExp(`/api/boards/b-img-1/files/${hash1}`));
+  assert.match(directPanel, new RegExp(`/api/boards/b-img-1/files/${hash2}`));
+  assert.doesNotMatch(directPanel, /notes\.md/);
+
+  // 2. Neither decision nor ref_seq carries images, falls back to the latest prior floor with images
+  const detailPrior = {
+    board: { board_id: "b-img-2", title: "UI 方案", state: "active" },
+    tasks: [{ task_id: "stage-1", title: "出方案", state: "blocked" }],
+    events: [
+      {
+        seq: 3,
+        author_addr: "chunlin/agy-1",
+        kind: "task_upsert",
+        body: "附界面图",
+        files: [
+          { name: "ui-preview-1.png", hash: hash1 },
+          { name: "ui-preview-2.png", hash: hash2 },
+        ],
+        created_at: 1000,
+      },
+      {
+        seq: 9,
+        author_addr: "chunlin/agy-1",
+        kind: "task_upsert",
+        body: "blocked",
+        created_at: 2000,
+      },
+      {
+        seq: 10,
+        author_addr: "chunlin/codex-lead",
+        kind: "decision",
+        body: "请决策",
+        control: {
+          question: "如何处理",
+          ref_seq: 9,
+          options: [{ id: "opt-1", label: "继续", recommended: true }],
+        },
+        created_at: 3000,
+      },
+    ],
+    pending_decision: {
+      seq: 10,
+      ref_seq: 9,
+      task_id: "stage-1",
+      question: "如何处理",
+      options: [{ id: "opt-1", label: "继续", recommended: true }],
+    },
+  };
+  const priorHtml = mod.renderBoardDetailHtml(detailPrior);
+  const priorPanel = priorHtml.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
+  assert.match(priorPanel, /data-decision-images="1"/);
+  assert.match(priorPanel, /data-board-seq="3"/);
+  assert.equal((priorPanel.match(/data-board-action="preview-image"/g) || []).length, 2);
+
+  // 3. No images on the board at all: decision panel omits the image container
+  const detailNoImg = {
+    ...detailPrior,
+    events: detailPrior.events.filter((ev) => ev.seq !== 3),
+  };
+  const noImgHtml = mod.renderBoardDetailHtml(detailNoImg);
+  const noImgPanel = noImgHtml.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
+  assert.doesNotMatch(noImgPanel, /data-decision-images="1"/);
+});
