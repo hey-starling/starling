@@ -1275,9 +1275,7 @@ mod tests {
             store.record(&mut m, false, true, &ctx).unwrap();
         }
         store.status("01INBOX", "inbox", 150, &crate::store::Why::new("no_session", "waiting")).unwrap();
-        store
-            .mark_read_with(&["01READ".into()], 160, &crate::store::Why::new("delivered_to_session", "taken"))
-            .unwrap();
+        store.mark_read_with(&["01READ".into()], 160, &crate::store::Why::new("handed_socket", "taken")).unwrap();
 
         store
             .append_board_event(&BoardEventInput {

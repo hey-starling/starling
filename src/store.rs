@@ -4906,7 +4906,7 @@ mod tests {
         assert!(forgotten.is_empty());
 
         // Neither `mark_read_with` nor `rename` should reactivate or re-associate an ignored message.
-        store.mark_read_with(&["01IGN".into()], 300, &Why::new("delivered_to_session", "late read")).unwrap();
+        store.mark_read_with(&["01IGN".into()], 300, &Why::new("handed_socket", "late read")).unwrap();
         store.rename(&session.key, "api-codex", "api-codex-2", "lars/api-codex", "lars/api-codex-2").unwrap();
 
         let record = store.record_by_id("01IGN").unwrap().unwrap();
