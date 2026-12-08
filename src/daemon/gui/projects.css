@@ -3983,41 +3983,6 @@ dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-.board-decision-panel.is-resolved {
-  background: var(--sidebar);
-  border-color: var(--line);
-  box-shadow: none;
-}
-
-.board-decision-result,
-.board-decision-notes {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.board-decision-result {
-  font-weight: 550;
-}
-
-.board-decision-notes {
-  margin-top: 6px;
-  color: var(--text-2);
-}
-
-.board-decision-resolved-list {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.board-decision-resolved-list li + li {
-  margin-top: 4px;
-}
-
 .board-decision-badge {
   display: inline-flex;
   align-items: center;
@@ -4050,19 +4015,6 @@ dialog::backdrop {
   font-size: 12.5px;
   line-height: 1.55;
   overflow-wrap: break-word;
-}
-
-.board-decision-excerpt {
-  margin: 10px 0 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--sidebar);
-  color: var(--text-2);
-  font-size: 12.5px;
-  line-height: 1.55;
-  max-height: 180px;
-  overflow-y: auto;
 }
 
 .board-decision-images {

@@ -769,60 +769,6 @@ function splitBoardSummaryBody(raw) {
   return { summary: text.trim(), detail: "" };
 }
 
-// Replay the ordered floors so a reply closes the round its card displayed.
-function nextUnansweredBlock(tasks, events) {
-  const isBlocked = (task) => String(task?.state || "").toLowerCase() === "blocked";
-  const blocked = new Map();
-  const blockBySeq = new Map();
-  const decisionBlock = new Map();
-  const answered = new Set();
-
-  // Older task snapshots can have no corresponding task event (and thus no floor).
-  for (const task of tasks) {
-    if (isBlocked(task)) blocked.set(task.task_id, { taskId: task.task_id, seq: null });
-  }
-  if (!blocked.size) return null;
-  for (const ev of events) {
-    if (ev?.kind === "task_upsert") blocked.delete(ev.control?.task_id);
-  }
-
-  for (const ev of events) {
-    if (!ev) continue;
-    const { task_id: taskId, decision_seq: decisionSeq, ref_seq: refSeq } = ev.control || {};
-    if (ev.kind === "task_upsert" && taskId) {
-      if (isBlocked(ev.control)) {
-        const block = { taskId, seq: ev.seq };
-        blocked.set(taskId, block);
-        blockBySeq.set(ev.seq, block);
-      } else {
-        blocked.delete(taskId);
-      }
-    } else if (ev.kind === "decision") {
-      const ref = blockBySeq.get(refSeq);
-      // A decision can cite discussion on another floor. Use the task as of publication.
-      decisionBlock.set(ev.seq, ref && (!taskId || ref.taskId === taskId) ? ref : blocked.get(taskId));
-    } else if (ev.kind === "decision_reply") {
-      let block;
-      if (decisionSeq > 0) {
-        block = decisionBlock.get(decisionSeq);
-      } else if (refSeq > 0) {
-        block = blockBySeq.get(refSeq);
-      } else {
-        // The old UI kept showing the first blocked task, even after repeated replies.
-        const first = tasks.find((task) => blocked.has(task?.task_id));
-        if (first) block = blocked.get(first.task_id);
-      }
-      if (block) answered.add(block);
-    }
-  }
-
-  for (const task of tasks) {
-    const block = blocked.get(task?.task_id);
-    if (isBlocked(task) && block && !answered.has(block)) return { task, refSeq: block.seq };
-  }
-  return null;
-}
-
 function isBoardImageFile(file) {
   return Boolean(file && /^[a-f0-9]{64}$/.test(file.hash) && /\.(png|jpe?g|gif|webp)$/i.test(file.name));
 }
@@ -910,67 +856,10 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
             recommended: Boolean(opt?.recommended),
           })),
         })),
-        resolved: false,
       };
     }
   }
-  const workflow = detail?.workflow;
-  const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
-  const block = canDecide && workflow && nextUnansweredBlock(tasks, events);
-  if (!block) {
-    const reply = [...events].reverse().find((ev) => ev?.kind === "decision_reply");
-    if (!reply) return null;
-    const saved = reply.control || {};
-    const decision = saved.decision_seq
-      ? events.find((ev) => ev?.seq === saved.decision_seq && ev.kind === "decision")
-      : null;
-    const rawAnswers = Array.isArray(saved.answers) ? saved.answers : [];
-    const answers = rawAnswers
-      .map((ans) => {
-        if (!ans) return null;
-        const item = decision?.control?.items?.find((it) => it?.id === ans.item_id);
-        const title = String(ans.item_title || item?.title || ans.item_id || "").trim();
-        let optLabel = String(ans.option_label || "").trim();
-        if (!optLabel && ans.option_id && item?.options) {
-          optLabel = String(item.options.find((o) => o?.id === ans.option_id)?.label || "").trim();
-        }
-        const customInput = String(ans.custom_input || "").trim();
-        if (!optLabel && !customInput) return null;
-        return { title, label: optLabel, customInput };
-      })
-      .filter(Boolean);
-    let label = saved.option_label;
-    if (!label && saved.decision_seq && saved.option_id && decision) {
-      const legacyOpt = decision.control?.options?.find((opt) => opt.id === saved.option_id);
-      const itemOpt = (decision.control?.items || [])
-        .flatMap((it) => (Array.isArray(it?.options) ? it.options : []))
-        .find((opt) => opt.id === saved.option_id);
-      label = (legacyOpt || itemOpt)?.label;
-    }
-    return {
-      resolved: true,
-      reply,
-      answers,
-      label: label || "",
-      notes: saved.custom_input || "",
-    };
-  }
-  const { task: blockedTask, refSeq } = block;
-  const blockedEv = refSeq ? events.find((ev) => Number(ev?.seq || 0) === Number(refSeq)) : null;
-  const rawBody = String(blockedEv?.body || blockedTask.note || "").trim();
-  const excerpt = rawBody.split(/\r?\n---\r?\n/)[0].trim();
-  return {
-    mode: "needs_breakdown",
-    key: `${boardId}:breakdown:${blockedTask.task_id}:${refSeq || 0}`,
-    boardId,
-    decisionSeq: null,
-    refSeq,
-    taskId: blockedTask.task_id,
-    stageTitle: blockedTask.title || blockedTask.task_id,
-    excerpt,
-    images: collectDecisionImages(events, null, refSeq),
-    resolved: false,
-  };
+  return null;
 }
 
 function defaultDecisionAnswer(item) {
@@ -988,33 +877,6 @@ function isDecisionItemAnswered(item, answer) {
 
 function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
   if (!decisionView) return "";
-  if (decisionView.resolved) {
-    const { reply, answers = [], label, notes } = decisionView;
-    const record = [`#${reply.seq}`, reply.author_addr, formatBoardTimestamp(reply.created_at)].filter(Boolean);
-    const bodyHtml = answers.length
-      ? `<ol class="board-decision-resolved-list">${answers
-          .map((ans) => {
-            const choice = ans.label && ans.customInput
-              ? `${ans.label}（${ans.customInput}）`
-              : ans.label || ans.customInput;
-            return `<li>${ans.title ? `<strong>${esc(ans.title)}</strong>：` : ""}${esc(choice)}</li>`;
-          })
-          .join("")}</ol>`
-      : `<p class="board-decision-result">${esc(label || notes || reply.body)}</p>${
-          label && notes ? `<p class="board-decision-notes">${esc(notes)}</p>` : ""
-        }`;
-    return `
-      <section class="board-decision-panel is-resolved" data-decision-resolved="1">
-        <div class="board-decision-head">
-          <div class="board-decision-head-left">
-            <span class="board-decision-badge">${esc(boardT("已决策", "Decision recorded"))}</span>
-            <span class="board-event-time">${esc(record.join(" · "))}</span>
-          </div>
-        </div>
-        ${bodyHtml}
-      </section>
-    `;
-  }
   const busy = Boolean(draft?.busy);
   const refSeqHtml = decisionView.refSeq
     ? `<button type="button" class="board-seq-anchor board-decision-ref" data-board-seq="${decisionView.refSeq}">#${decisionView.refSeq}</button>`
@@ -1036,48 +898,6 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
         <div class="board-event-images">${decisionImageThumbs}</div>
       </div>`
     : "";
-
-  if (decisionView.mode === "needs_breakdown") {
-    return `
-      <section
-        class="board-decision-panel"
-        data-board-decision="1"
-        data-decision-mode="needs_breakdown"
-        data-decision-key="${esc(decisionView.key)}"
-        aria-label="${esc(boardT("待你决策", "Decision required"))}"
-      >
-        <div class="board-decision-head">
-          <div class="board-decision-head-left">
-            <span class="board-decision-badge">${esc(boardT("待你决策", "Needs your decision"))}</span>
-            ${refSeqHtml}
-          </div>
-        </div>
-        <h3 class="board-decision-item-title">${esc(
-          boardT(
-            `阶段「${decisionView.stageTitle}」存在阻塞项，尚未拆解为逐题决策卡片`,
-            `Stage "${decisionView.stageTitle}" is blocked and awaiting issue breakdown`,
-          ),
-        )}</h3>
-        ${decisionView.excerpt ? `<div class="board-decision-excerpt">${renderBoardMarkdown(decisionView.excerpt, esc)}</div>` : ""}
-        ${decisionImagesHtml}
-        <div class="board-decision-footer">
-          <span class="board-decision-hint">${esc(
-            boardT(
-              "由调度者将评审阻塞项拆成逐题卡片（每题含推荐方案与自定义输入）",
-              "Ask the Lead Agent to break blockers into per-issue decision cards",
-            ),
-          )}</span>
-          <button
-            type="button"
-            class="primary board-decision-submit"
-            data-board-action="decision-breakdown"
-            data-decision-key="${esc(decisionView.key)}"
-            ${busy ? "disabled" : ""}
-          >${esc(busy ? boardT("正在拆解问题卡片…", "Breaking down…") : boardT("让调度者拆解问题卡片", "Break down into issue cards"))}</button>
-        </div>
-      </section>
-    `;
-  }
 
   const items = decisionView.items || [];
   if (!items.length) return "";
@@ -2331,26 +2151,6 @@ function mountBoard({
               if (Number.isFinite(target)) draft.stepIndex = Math.max(0, Math.min(target, maxIdx));
             }
             renderPane(current || client.view());
-          }
-        }
-      } else if (action === "decision-breakdown") {
-        const view = current || client.view();
-        const boardId = view?.selectedId;
-        const decisionView = currentPendingDecision(view);
-        if (boardId && decisionView && decisionView.mode === "needs_breakdown") {
-          const draft = ensureDecisionDraft(decisionView);
-          if (!draft.busy) {
-            draft.busy = true;
-            renderPane(view);
-            try {
-              await client.advanceBoard(boardId, "breakdown");
-              toast?.(boardT("已唤醒调度者拆解问题卡片，请稍候…", "Waking Lead Agent to break down issue cards…"));
-            } catch (err) {
-              toast?.(err?.message || String(err), true);
-            } finally {
-              draft.busy = false;
-              renderPane(current || client.view());
-            }
           }
         }
       } else if (action === "decision-submit") {

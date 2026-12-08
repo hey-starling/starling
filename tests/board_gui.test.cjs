@@ -926,7 +926,7 @@ test("decision cards wrap within their columns and align controls with the first
   assert.doesNotMatch(rule(".board-decision-rec-badge"), /(?:^|;)\s*(?:line-height|margin-top)\s*:/);
 });
 
-test("board decision card renders step-by-step per-issue deck, collapsible custom option, needs_breakdown without bounce/continue fallback, and submits answers", async () => {
+test("board decision card renders step-by-step per-issue deck, collapsible custom option, omits synthetic card on blocked without pending_decision, and submits answers", async () => {
   const mod = loadBoardContext();
   const detailWithDecision = {
     board: {
@@ -1049,9 +1049,9 @@ test("board decision card renders step-by-step per-issue deck, collapsible custo
   assert.match(step2Html, /data-board-action="decision-prev"/);
   assert.match(step2Html, /data-board-action="decision-submit"/);
 
-  // Blocked workflow task without structured pending_decision renders needs_breakdown with review excerpt,
-  // never the old generic bounce/continue fallback buttons
-  const breakdownHtml = mod.renderBoardDetailHtml({
+  // Blocked workflow task without pending_decision renders no synthetic decision card or manual breakdown button
+  // (the background Lead Agent automatically handles auto-bounce or posts structured per-issue decision cards).
+  const blockedWithoutDecisionHtml = mod.renderBoardDetailHtml({
     board: { board_id: "b-fb", title: "Blocked flow", state: "active" },
     workflow: { project: "starling", workflow_name: "default", stages: [] },
     tasks: [{ task_id: "stage-2", title: "Review", state: "blocked", assignee: "chunlin/codex" }],
@@ -1066,11 +1066,8 @@ test("board decision card renders step-by-step per-issue deck, collapsible custo
       },
     ],
   });
-  assert.match(breakdownHtml, /data-decision-mode="needs_breakdown"/);
-  assert.match(breakdownHtml, /Lock migration race/);
-  assert.doesNotMatch(breakdownHtml, /Detailed trace/);
-  assert.match(breakdownHtml, /data-board-action="decision-breakdown"/);
-  assert.doesNotMatch(breakdownHtml, /fallback-bounce|fallback-continue/);
+  assert.doesNotMatch(blockedWithoutDecisionHtml, /data-board-decision="1"/);
+  assert.doesNotMatch(blockedWithoutDecisionHtml, /needs_breakdown|decision-breakdown|fallback-bounce|fallback-continue/);
 
   // Client decideBoard sends board_decide RPC with per-issue answers
   const calls = [];
@@ -1226,88 +1223,22 @@ function replyFloor(seq, control, body = "") {
   return { seq, kind: "decision_reply", control, body, author_addr: "owner/desktop", created_at: 2000 };
 }
 
-test("legacy repeated replies close the first blocked round and numbered replies close their own rounds", () => {
+test("blocked tasks and answered decisions collapse the top decision panel so replies stay in the #seq timeline", () => {
   const mod = loadBoardContext();
   const detail = {
-    workflow: {}, tasks: ["A", "B"].map(task_id => ({ task_id, state: "blocked" })),
+    board: { board_id: "b-collapse", title: "Decision history", state: "active" },
+    workflow: {},
+    tasks: ["A", "B"].map((task_id) => ({ task_id, state: "blocked" })),
     events: [taskFloor(7, "A"), taskFloor(8, "B")],
   };
-  const card = () => mod.resolveBoardDecisionView(detail, false, null);
-  detail.events.push(replyFloor(9, {}), replyFloor(10, {}));
-  assert.equal(card().refSeq, 8);
-  detail.events.splice(2);
-  assert.equal(card().refSeq, 7);
-  detail.events.push(replyFloor(9, { ref_seq: 7 }));
-  assert.equal(card().refSeq, 8);
-  detail.events.push(replyFloor(10, { ref_seq: 8 }));
-  assert.equal(card().resolved, true);
+  assert.equal(mod.resolveBoardDecisionView(detail, false, null), null);
 
-  // No event for A at the time of the old reply. B was the first blocked task then.
-  detail.events = [taskFloor(1, "B"), replyFloor(2, {}), taskFloor(3, "A")];
-  assert.equal(card().refSeq, 3);
-  detail.events.push(replyFloor(4, { ref_seq: 3 }));
-  assert.equal(card().resolved, true);
-
-  // Old snapshots can have blocked tasks with no floor at all.
-  detail.events = [replyFloor(1, {}), replyFloor(2, {})];
-  assert.equal(card().taskId, "B");
-  assert.equal(card().refSeq, null);
-});
-
-test("a structured answer closes the block referenced or current when that decision was posted", () => {
-  const mod = loadBoardContext();
-  const tasks = ["A", "B"].map(task_id => ({ task_id, state: "blocked" }));
-  const decision = { seq: 10, kind: "decision", control: { task_id: "A" } };
-  const events = [taskFloor(7, "A"), taskFloor(8, "B"), { seq: 9, kind: "post" }, decision];
-  const detail = { workflow: {}, tasks, events };
-  const card = () => mod.resolveBoardDecisionView(detail, false, null);
-  events.push(replyFloor(11, { decision_seq: 10 }));
-  for (const ref of [7, 8, 9, undefined]) {
-    decision.control.ref_seq = ref;
-    assert.equal(card().refSeq, 8);
-  }
-  decision.control.ref_seq = 9;
-  events.splice(4, 1, taskFloor(11, "A"), replyFloor(12, { decision_seq: 10 }));
-  assert.equal(card().refSeq, 11);
-  // An older explicit blocking floor wins, even when a later round exists at publication.
-  decision.control.ref_seq = 7;
-  detail.events = [taskFloor(7, "A"), taskFloor(9, "A"), decision, replyFloor(12, { decision_seq: 10 })];
-  assert.equal(card().refSeq, 9);
-});
-
-test("the in-place history panel displays the saved answer, notes, multi-issue answers and record without any decision controls", () => {
-  const mod = loadBoardContext();
-  const decision = { seq: 4, kind: "decision", control: { options: [{ id: "x", label: "Original X" }] } };
-  for (const [control, expected, absent] of [
-    [{ decision_seq: 4, option_id: "x", option_label: "Saved X", custom_input: "Notes <draft>" },
-      ["Saved X", "Notes &lt;draft&gt;"], ["Original X"]],
-    [{ decision_seq: 4, option_id: "x" }, ["Original X"], []],
-    [{ custom_input: "My instructions" }, ["My instructions"], ["Original X"]],
-    [{}, ["Old answer from body"], ["Original X"]],
-    [
-      {
-        decision_seq: 4,
-        answers: [
-          { item_id: "q-1", item_title: "Issue 1", option_id: "opt-1", option_label: "Fix lock", custom_input: "" },
-          { item_id: "q-2", item_title: "Issue 2", option_id: null, option_label: null, custom_input: "Defer <later>" },
-        ],
-      },
-      ["Issue 1", "Fix lock", "Issue 2", "Defer &lt;later&gt;"],
-      ["Old answer from body"],
-    ],
-  ]) {
-    const detail = { board: { state: "archived" }, tasks: [{ task_id: "other", state: "blocked" }],
-      workflow: {}, events: [decision, replyFloor(5, control, "Old answer from body")] };
-    const html = mod.renderBoardDetailHtml(detail);
-    const panel = html.match(/<section class="board-decision-panel is-resolved"[^>]*>([\s\S]*?)<\/section>/)?.[1];
-    assert.ok(panel);
-    for (const value of [...expected, "#5", "owner/desktop", mod.formatBoardTimestamp(2000)]) {
-      assert.ok(panel.includes(value), value);
-    }
-    for (const value of absent) assert.ok(!panel.includes(value), value);
-    assert.doesNotMatch(panel, /<button\b|<textarea\b|<input\b|data-board-action|data-decision-input/);
-  }
-  assert.match(projectsCss, /\.board-decision-panel\.is-resolved\s*\{[^}]*box-shadow:\s*none/);
+  detail.events.push(replyFloor(9, { decision_seq: 6, option_label: "Use lock" }, "1. **Lock**：采用「Use lock」"));
+  assert.equal(mod.resolveBoardDecisionView(detail, false, null), null);
+  const html = mod.renderBoardDetailHtml(detail);
+  assert.doesNotMatch(html, /class="board-decision-panel/);
+  assert.doesNotMatch(html, /data-decision-resolved="1"/);
+  assert.match(html, /id="board-seq-9"[\s\S]*Use lock/);
 });
 
 test("focused decision switches on reply, keeps the next card editable and rejects stale submissions", async (t) => {
@@ -1358,7 +1289,11 @@ test("focused decision switches on reply, keeps the next card editable and rejec
     pending_decision: null,
     events: [
       ...detailB.events,
-      replyFloor(10, { decision_seq: 8, answers: [{ item_id: "q-b", item_title: "Issue B", option_id: "b", option_label: "Plan B" }] }),
+      replyFloor(
+        10,
+        { decision_seq: 8, answers: [{ item_id: "q-b", item_title: "Issue B", option_id: "b", option_label: "Plan B" }] },
+        "Plan B",
+      ),
     ],
   };
   let detail = detailA;
@@ -1424,7 +1359,8 @@ test("focused decision switches on reply, keeps the next card editable and rejec
   await submit(keyB);
   assert.equal(requests[2].decision_seq, 8);
   assert.equal(requests[2].answers[0].option_label, "Plan B");
-  assert.match(html, /data-decision-resolved="1"[\s\S]*Issue B[\s\S]*Plan B/);
+  assert.doesNotMatch(html, /class="board-decision-panel/);
+  assert.match(html, /id="board-seq-10"[\s\S]*Plan B/);
   assert.doesNotMatch(html, /data-board-action="decision-submit"|data-decision-input|data-option-id/);
   await submit(keyB);
   listeners.keydown({ target: { dataset: { decisionInput: "custom", decisionKey: keyB, itemId: "q-b" } },
@@ -1434,10 +1370,24 @@ test("focused decision switches on reply, keeps the next card editable and rejec
 
 test("a poll that started before submission cannot restore the answered card", async () => {
   const mod = loadBoardContext();
-  const before = { board: { board_id: "b", head_seq: 7 }, workflow: {}, tasks: [{ task_id: "A", state: "blocked" }],
-    events: [taskFloor(7, "A")] };
-  const saved = { ...before, board: { board_id: "b", head_seq: 8 },
-    events: [...before.events, replyFloor(8, { ref_seq: 7, custom_input: "Keep A" })] };
+  const pending = {
+    seq: 7,
+    task_id: "A",
+    items: [{ id: "q-1", title: "Issue A", options: [{ id: "opt-1", label: "Keep A", recommended: true }] }],
+  };
+  const before = {
+    board: { board_id: "b", head_seq: 7 },
+    workflow: {},
+    tasks: [{ task_id: "A", state: "blocked" }],
+    pending_decision: pending,
+    events: [{ seq: 7, kind: "decision", control: pending }],
+  };
+  const saved = {
+    ...before,
+    board: { board_id: "b", head_seq: 8 },
+    pending_decision: null,
+    events: [...before.events, replyFloor(8, { decision_seq: 7, custom_input: "Keep A" })],
+  };
   let fetchDetail = () => before;
   const client = mod.createBoardClient({ call(op) {
     if (op === "board_detail") return fetchDetail();
@@ -1448,12 +1398,12 @@ test("a poll that started before submission cannot restore the answered card", a
   let finishPoll;
   fetchDetail = () => new Promise(resolve => { finishPoll = resolve; });
   const poll = client.refreshDetail();
-  await client.decideBoard({ boardId: "b", refSeq: 7, customInput: "Keep A" });
+  await client.decideBoard({ boardId: "b", decisionSeq: 7, customInput: "Keep A" });
   finishPoll(before);
   await poll;
   const card = mod.resolveBoardDecisionView(client.view().detail, false, null);
-  assert.equal(card.resolved, true);
-  assert.equal(card.notes, "Keep A");
+  assert.equal(card, null);
+  assert.equal(client.view().detail.board.head_seq, 8);
 });
 
 test("decision panel surfaces image previews from decision event, ref_seq, or latest prior image floor", () => {
