@@ -319,6 +319,9 @@ impl Gui {
             frame.body,
             Request::Projects { .. }
                 | Request::ProjectSave(_)
+                | Request::Workflows
+                | Request::WorkflowSave { .. }
+                | Request::WorkflowDelete { .. }
                 | Request::HostAgents
                 | Request::SetupAgents { .. }
                 | Request::CodexSandboxNetwork { .. }

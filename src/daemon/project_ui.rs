@@ -10,6 +10,30 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 
 impl Daemon {
+    pub(super) async fn load_validated_workflows(&self) -> Result<Vec<config::Workflow>> {
+        let _edit = self.project_actions.lock().await;
+        let (workflows, migrated) = config::migrate_workflows_at(&self.state.config())?;
+        if migrated {
+            self.reload_config();
+        }
+        Ok(workflows)
+    }
+
+    pub(super) async fn gui_save_workflow(&self, workflow: config::Workflow) -> Result<Vec<config::Workflow>> {
+        let workflow = normalize_workflow(workflow, self.lang())?;
+        let _edit = self.project_actions.lock().await;
+        let workflows = config::upsert_workflow_at(&self.state.config(), workflow)?;
+        self.reload_config();
+        Ok(workflows)
+    }
+
+    pub(super) async fn gui_delete_workflow(&self, id: &str) -> Result<Vec<config::Workflow>> {
+        let _edit = self.project_actions.lock().await;
+        let workflows = config::delete_workflow_at(&self.state.config(), id)?;
+        self.reload_config();
+        Ok(workflows)
+    }
+
     pub(super) async fn gui_projects(&self, refresh_candidates: bool) -> Result<Value> {
         // What desktop apps keep as projects, read only when asked, as a registration does: offered to import.
         let mut imports = Vec::new();
@@ -193,6 +217,9 @@ fn session_default(cfg: &Config) -> &'static str {
 }
 
 fn plan(cfg: &Config, edit: &ProjectEdit) -> Result<(Project, bool)> {
+    if edit.workflows.is_some() {
+        bail!("{}", crate::i18n::resolve(cfg.language).pick("请在「工作流」中保存模板", "Save templates in Workflows"));
+    }
     // A new project's identity is a folder of its no other project has as its own (its folders may be others' too).
     let path = match (edit.create_only, &edit.folders) {
         (true, Some(folders)) => folders
@@ -258,79 +285,76 @@ fn plan(cfg: &Config, edit: &ProjectEdit) -> Result<(Project, bool)> {
             );
         }
     }
-    if let Some(workflows) = &edit.workflows {
-        p.workflows = normalize_workflows(workflows, lang)?;
-    }
     Ok((p, new))
 }
 
-pub(crate) fn normalize_workflows(
-    workflows: &[config::ProjectWorkflow],
-    lang: crate::i18n::Lang,
-) -> Result<Vec<config::ProjectWorkflow>> {
-    let mut out = Vec::with_capacity(workflows.len());
-    let mut seen_ids = std::collections::HashSet::new();
-    for (idx, wf) in workflows.iter().enumerate() {
-        let name = wf.name.trim().to_string();
-        if name.is_empty() {
-            bail!("{}", lang.pick("工作流名称不能为空", "Workflow name cannot be empty"));
+pub(super) fn normalize_workflow(wf: config::Workflow, lang: crate::i18n::Lang) -> Result<config::Workflow> {
+    if wf.id.trim().is_empty() {
+        bail!("{}", lang.pick("工作流 ID 不能为空", "Workflow ID cannot be blank"));
+    }
+    let name = wf.name.trim().to_string();
+    if name.is_empty() {
+        bail!("{}", lang.pick("工作流名称不能为空", "Workflow name cannot be empty"));
+    }
+    let skill = wf.skill.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    if wf.stages.is_empty() && skill.is_none() {
+        bail!(
+            "{}",
+            lang.pick(
+                format!("工作流「{name}」至少需要 1 个阶段"),
+                format!("Workflow '{name}' must have at least 1 stage"),
+            )
+        );
+    }
+    let mut stages = Vec::with_capacity(wf.stages.len());
+    for s in &wf.stages {
+        let sname = s.name.trim().to_string();
+        if sname.is_empty() {
+            bail!("{}", lang.pick("流程阶段名称不能为空", "Workflow stage name cannot be empty"));
         }
-        let mut id = wf.id.trim().to_string();
-        if id.is_empty() {
-            id = format!("wf-{}", idx + 1);
-        }
-        if !seen_ids.insert(id.clone()) {
-            id = format!("{id}-{}", idx + 1);
-            seen_ids.insert(id.clone());
-        }
-        let skill = wf.skill.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-        if wf.stages.is_empty() && skill.is_none() {
-            bail!(
+        let agent = match s.agent.trim().to_ascii_lowercase().as_str() {
+            "" | "inherit" => "inherit",
+            "auto" => "auto",
+            "codex" => "codex",
+            "claude" | "claude-code" => "claude",
+            "agy" => "agy",
+            other => bail!(
                 "{}",
                 lang.pick(
-                    format!("工作流「{name}」至少需要 1 个阶段"),
-                    format!("Workflow '{name}' must have at least 1 stage"),
+                    format!("阶段「{sname}」不支持宿主 {other}（可选：跟随项目、自动、Codex、Claude、AGY）"),
+                    format!("Stage '{sname}' has unsupported agent '{other}'"),
                 )
-            );
+            ),
         }
-        let mut stages = Vec::with_capacity(wf.stages.len());
-        for s in &wf.stages {
-            let sname = s.name.trim().to_string();
-            if sname.is_empty() {
-                bail!("{}", lang.pick("流程阶段名称不能为空", "Workflow stage name cannot be empty"));
-            }
-            let agent = match s.agent.trim().to_ascii_lowercase().as_str() {
-                "" | "inherit" => "inherit",
-                "auto" => "auto",
-                "codex" => "codex",
-                "claude" | "claude-code" => "claude",
-                "agy" => "agy",
-                other => bail!(
-                    "{}",
-                    lang.pick(
-                        format!("阶段「{sname}」不支持宿主 {other}（可选：跟随项目、自动、Codex、Claude、AGY）"),
-                        format!("Stage '{sname}' has unsupported agent '{other}'"),
-                    )
-                ),
-            }
-            .to_string();
-            let model = s.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(String::from);
-            stages.push(config::WorkflowStage {
-                name: sname,
-                agent,
-                model,
-                instructions: s.instructions.trim().to_string(),
-                confirm_before_next: s.confirm_before_next,
-            });
-        }
-        out.push(config::ProjectWorkflow { id, name, stages, skill, layout: wf.layout.clone() });
+        .to_string();
+        let model = s.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(String::from);
+        stages.push(config::WorkflowStage {
+            name: sname,
+            agent,
+            model,
+            instructions: s.instructions.trim().to_string(),
+            confirm_before_next: s.confirm_before_next,
+        });
     }
-    Ok(out)
+    Ok(config::Workflow { name, stages, skill, ..wf })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_edits_must_omit_legacy_workflows() {
+        let base = json!({"path":"/work/source","wake":true});
+        for legacy in [Value::Null, json!([]), json!([{"id":"old","name":"Retired"}])] {
+            let mut body = base.clone();
+            body["workflows"] = legacy;
+            let edit: ProjectEdit = serde_json::from_value(body).unwrap();
+            assert!(plan(&Config::default(), &edit).is_err());
+        }
+        let edit: ProjectEdit = serde_json::from_value(base).unwrap();
+        assert!(edit.workflows.is_none());
+    }
 
     #[tokio::test]
     async fn project_imports_show_the_cached_repository_without_changing_configuration() {

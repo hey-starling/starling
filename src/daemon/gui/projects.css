@@ -1946,7 +1946,7 @@ dialog::backdrop {
 .board-nav-icon {
   color: var(--text-3);
 }
-.board-nav[aria-current="page"] .board-nav-icon {
+.room-nav[aria-current="page"] .board-nav-icon {
   color: #3a86f0;
 }
 .room-nav {
@@ -3482,13 +3482,7 @@ dialog::backdrop {
   cursor: pointer;
 }
 
-/* Project Workflows: hairline list + borderless vertical stepper editor */
-.wf-summary {
-  margin-left: auto;
-  margin-right: 6px;
-  font-size: 12px;
-  color: var(--text-4);
-}
+/* Shared workflow templates and editor */
 .wf-list {
   display: flex;
   flex-direction: column;
@@ -3526,8 +3520,7 @@ dialog::backdrop {
   gap: 10px;
   flex: none;
 }
-.wf-link-btn,
-.wf-add-btn {
+.wf-link-btn {
   padding: 0;
   min-height: 24px;
   border: 0;
@@ -3535,20 +3528,9 @@ dialog::backdrop {
   font-size: 12px;
   color: var(--text-3);
 }
-.wf-add-btn {
-  font-weight: 500;
-  color: var(--text-2);
-}
-.wf-link-btn:hover:not(:disabled),
-.wf-add-btn:hover:not(:disabled) {
+.wf-link-btn:hover:not(:disabled) {
   background: transparent;
   color: var(--text);
-}
-.wf-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-top: 10px;
 }
 .wf-editor {
   display: flex;
@@ -3570,7 +3552,7 @@ dialog::backdrop {
 .wf-name-input:focus {
   border-bottom-color: var(--text);
 }
-/* Circular Agent pipeline + single-agent inspector (shared by Project Workflows & Board New Task) */
+/* Workflow stages and agent inspector */
 .wf-pipe {
   display: flex;
   align-items: flex-start;

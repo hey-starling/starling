@@ -60,6 +60,8 @@ pub struct Config {
     /// teammates don't see them, and nothing reaches them.
     #[serde(rename = "project", skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
+    #[serde(default, rename = "workflow", skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<Workflow>,
 }
 
 /// The app created by this person's scan. Readiness requires a delivered test and their confirmation.
@@ -138,7 +140,7 @@ pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
 /// Reserved internal name for the built-in projectless workspace (starts with `-`, so never a valid project slug).
 pub const NO_PROJECT_NAME: &str = "-no-project";
 
-/// One stage in a project's collaboration workflow template (e.g. Plan -> Implement -> Codex Review).
+/// One stage in a collaboration workflow template (e.g. Plan -> Implement -> Codex Review).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowStage {
     pub name: String,
@@ -156,9 +158,9 @@ pub struct WorkflowStage {
     pub confirm_before_next: bool,
 }
 
-/// A reusable multi-stage collaboration workflow attached to a project.
+/// A collaboration workflow that can run in any local project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectWorkflow {
+pub struct Workflow {
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -171,6 +173,8 @@ pub struct ProjectWorkflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
 }
+
+pub type ProjectWorkflow = Workflow;
 
 fn inherit_agent() -> String {
     "inherit".to_string()
@@ -210,8 +214,8 @@ pub struct Project {
     /// Per-project execution permission override (`auto` or `review`). Unset follows the global `execution_mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_mode: Option<ExecutionMode>,
-    /// Multi-stage collaboration workflow templates configured for this project.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Read legacy entries for migration. Project edits never own workflow templates.
+    #[serde(default, skip_serializing)]
     pub workflows: Vec<ProjectWorkflow>,
 }
 
@@ -541,6 +545,7 @@ impl Default for Config {
             lead: Lead::default(),
             device: Device::default(),
             projects: Vec::new(),
+            workflows: Vec::new(),
         }
     }
 }
@@ -604,9 +609,45 @@ impl Config {
         self.save_at(&paths::config())
     }
 
+    /// Persists whole-config changes while leaving `[[workflow]]` owned by dedicated workflow operations.
     pub(crate) fn save_at(&self, path: &Path) -> Result<()> {
-        write_private(path, &toml::to_string_pretty(self)?)?;
-        Ok(())
+        edit_text_at(path, |text| {
+            let serialized = toml::to_string_pretty(self)?;
+            if text.is_empty() {
+                return Ok(serialized);
+            }
+            let mut old = parse(text)?;
+            let mut projects = table_array(old.remove("project").unwrap_or_default())?;
+            let mut next = parse(&serialized)?;
+            let home = home();
+            let has_path = |table: &toml_edit::Table, target: &str| {
+                table.get("path").and_then(|v| v.as_str()).is_some_and(|k| same(k, target, &home))
+            };
+            // Whole-config writers (setup and the wizard) must retain legacy templates until migration.
+            // If the wizard unregisters a source project, move all templates before dropping its table.
+            if projects.iter().any(|p| !self.projects.iter().any(|new| has_path(p, &new.path))) {
+                old["project"] = toml_edit::Item::ArrayOfTables(projects);
+                migrate_workflows_in_doc(&mut old, toml::from_str(text)?)?;
+            } else if projects.iter().any(|p| p.contains_key("workflows")) {
+                let saved = projects_in(&mut next)?;
+                for p in projects.iter_mut() {
+                    if let Some(legacy) = p.remove("workflows") {
+                        let old_path = p.get("path").and_then(|v| v.as_str()).unwrap_or_default();
+                        let target = saved.iter_mut().find(|t| has_path(t, old_path)).expect("retained project");
+                        let mut tables = table_array(legacy)?;
+                        if !tables.is_empty() {
+                            for t in tables.iter_mut() {
+                                clear_table_positions(t);
+                            }
+                            target["workflows"] = toml_edit::Item::ArrayOfTables(tables);
+                        }
+                    }
+                }
+            }
+            // A settings save can predate a template edit. Only workflow operations replace templates.
+            put_workflows(&mut next, table_array(old.remove("workflow").unwrap_or_default())?);
+            Ok(next.to_string())
+        })
     }
 
     pub fn person(&self) -> String {
@@ -987,7 +1028,144 @@ pub(crate) fn save_project_with_at(
     answers: Option<bool>,
     create_only: bool,
 ) -> Result<()> {
-    edit_file_at(file, |text| project_and_session(text, p, enabled, agent, answers, create_only))
+    edit_text_at(file, |text| project_and_session(text, p, enabled, agent, answers, create_only))
+}
+
+/// Both the saved list and every project's legacy entries belong to one ID namespace.
+fn validate_unique_workflow_ids(top: &[Workflow], projects: &[Project]) -> Result<()> {
+    let mut sources = BTreeMap::new();
+    let mut record = |id: &str, source: String| -> Result<()> {
+        if let Some(first) = sources.insert(id.to_owned(), source.clone()) {
+            bail!("duplicate workflow ID {id:?}: {first} and {source}");
+        }
+        Ok(())
+    };
+    for (index, workflow) in top.iter().enumerate() {
+        record(&workflow.id, format!("[[workflow]] #{}", index + 1))?;
+    }
+    for project in projects {
+        for (index, workflow) in project.workflows.iter().enumerate() {
+            record(&workflow.id, format!("project {} ({}) workflows #{}", project.name(), project.path, index + 1))?;
+        }
+    }
+    Ok(())
+}
+
+fn table_array(item: toml_edit::Item) -> Result<toml_edit::ArrayOfTables> {
+    match item {
+        toml_edit::Item::None => Ok(Default::default()),
+        toml_edit::Item::ArrayOfTables(tables) => Ok(tables),
+        toml_edit::Item::Value(toml_edit::Value::Array(array)) => {
+            let mut tables = toml_edit::ArrayOfTables::new();
+            for value in array {
+                let toml_edit::Value::InlineTable(inline) = value else {
+                    bail!("expected an array of tables");
+                };
+                tables.push(inline.into_table());
+            }
+            Ok(tables)
+        }
+        _ => bail!("expected an array of tables"),
+    }
+}
+
+// toml_edit uses document positions when printing nested tables. Moved stages must follow their new parent.
+fn clear_table_positions(table: &mut toml_edit::Table) {
+    table.set_position(None);
+    for (_, item) in table.iter_mut() {
+        if let Some(child) = item.as_table_mut() {
+            clear_table_positions(child);
+        } else if let Some(children) = item.as_array_of_tables_mut() {
+            for child in children.iter_mut() {
+                clear_table_positions(child);
+            }
+        }
+    }
+}
+
+fn put_workflows(doc: &mut toml_edit::DocumentMut, mut tables: toml_edit::ArrayOfTables) {
+    if tables.is_empty() {
+        doc.remove("workflow");
+    } else {
+        for table in tables.iter_mut() {
+            clear_table_positions(table);
+        }
+        doc["workflow"] = toml_edit::Item::ArrayOfTables(tables);
+    }
+}
+
+fn migrate_workflows_in_doc(doc: &mut toml_edit::DocumentMut, cfg: Config) -> Result<(Vec<Workflow>, bool)> {
+    validate_unique_workflow_ids(&cfg.workflows, &cfg.projects)?;
+    let mut workflows = cfg.workflows;
+    let Some(projects) = doc.get_mut("project") else { return Ok((workflows, false)) };
+    if projects
+        .as_array()
+        .is_some_and(|arr| arr.iter().all(|v| v.as_inline_table().is_none_or(|t| !t.contains_key("workflows"))))
+    {
+        return Ok((workflows, false));
+    }
+    let projects = projects_in(doc)?;
+    let mut moved = toml_edit::ArrayOfTables::new();
+    let mut migrated = false;
+    for project in projects.iter_mut() {
+        if let Some(legacy) = project.remove("workflows") {
+            moved.extend(table_array(legacy)?);
+            migrated = true;
+        }
+    }
+    if migrated {
+        let mut top = table_array(doc.remove("workflow").unwrap_or_default())?;
+        top.extend(moved);
+        put_workflows(doc, top);
+        workflows.extend(cfg.projects.into_iter().flat_map(|p| p.workflows));
+    }
+    Ok((workflows, migrated))
+}
+
+pub(crate) fn migrate_workflows_at(file: &Path) -> Result<(Vec<Workflow>, bool)> {
+    edit_file_at(file, |text| {
+        let mut doc = parse(text)?;
+        let (workflows, migrated) = migrate_workflows_in_doc(&mut doc, toml::from_str(text)?)?;
+        Ok((if migrated { doc.to_string() } else { text.to_owned() }, (workflows, migrated)))
+    })
+}
+
+pub(crate) fn upsert_workflow_at(file: &Path, workflow: Workflow) -> Result<Vec<Workflow>> {
+    let id = workflow.id.clone();
+    edit_workflow_at(file, &id, Some(workflow))
+}
+
+pub(crate) fn delete_workflow_at(file: &Path, id: &str) -> Result<Vec<Workflow>> {
+    edit_workflow_at(file, id, None)
+}
+
+fn edit_workflow_at(file: &Path, id: &str, workflow: Option<Workflow>) -> Result<Vec<Workflow>> {
+    if id.trim().is_empty() {
+        bail!("workflow ID cannot be blank");
+    }
+    edit_file_at(file, |text| {
+        let mut doc = parse(text)?;
+        let (mut workflows, _) = migrate_workflows_in_doc(&mut doc, toml::from_str(text)?)?;
+        let mut tables = table_array(doc.remove("workflow").unwrap_or_default())?;
+        let index = workflows.iter().position(|w| w.id == id);
+        if let Some(wf) = workflow {
+            let table = parse(&toml::to_string(&wf)?)?.into_table();
+            if let Some(i) = index {
+                *tables.get_mut(i).expect("validated table") = table;
+                workflows[i] = wf;
+            } else {
+                tables.push(table);
+                workflows.push(wf);
+            }
+        } else if let Some(i) = index {
+            tables.remove(i);
+            workflows.remove(i);
+        } else {
+            bail!("workflow ID {id:?} does not exist");
+        }
+        put_workflows(&mut doc, tables);
+        Ok((doc.to_string(), workflows))
+    })
 }
 
 /// `text` with `p` saved and its `[new_session]` and `[lead] answer_off` entries moved and set (see
@@ -1027,7 +1205,7 @@ fn project_and_session(
 /// Whether the receptions of the project called `name` answer teammates' questions about it by themselves: in or out
 /// of `[lead] answer_off` or `answer_on`, whichever `answer_default` goes by. Nothing else in `[lead]` changes.
 pub(crate) fn set_project_answer_at(file: &Path, name: &str, answers: bool) -> Result<()> {
-    edit_file_at(file, |text| with_lead_answer(text, name, None, Some(answers)))
+    edit_text_at(file, |text| with_lead_answer(text, name, None, Some(answers)))
 }
 
 /// `text` with the project called `name` answering by itself or not (`answers`; none: as it is), in the list
@@ -1091,13 +1269,7 @@ fn with_lead_answer(text: &str, name: &str, previous: Option<&str>, answers: Opt
 
 /// Takes the project called `what`, or at the folder `what`, out of the config file. Returns it.
 pub(crate) fn remove_project_at(file: &Path, what: &str) -> Result<Project> {
-    let mut gone = None;
-    edit_file_at(file, |text| {
-        let (t, p) = without_project(text, what)?;
-        gone = Some(p);
-        Ok(t)
-    })?;
-    Ok(gone.expect("set when the edit worked"))
+    edit_file_at(file, |text| without_project(text, what))
 }
 
 /// `written` as the nickname of the person who goes by `person` (`reason-network name`, the message window): as it is
@@ -1123,7 +1295,7 @@ pub fn set_person_name(name: Option<&str>) -> Result<()> {
 
 /// Sets the desktop UI language override (`language = "zh" | "en"`), or with `None` clears it to follow the OS locale.
 pub fn set_language_at(file: &Path, lang: Option<crate::i18n::Lang>) -> Result<()> {
-    edit_file_at(file, |text| with_language(text, lang))
+    edit_text_at(file, |text| with_language(text, lang))
 }
 
 fn with_language(text: &str, lang: Option<crate::i18n::Lang>) -> Result<String> {
@@ -1139,7 +1311,7 @@ fn with_language(text: &str, lang: Option<crate::i18n::Lang>) -> Result<String> 
 
 /// Sets the global execution mode (`execution_mode = "review"`), or clears it when set back to default (`auto`).
 pub fn set_execution_mode_at(file: &Path, mode: ExecutionMode) -> Result<()> {
-    edit_file_at(file, |text| with_execution_mode(text, mode))
+    edit_text_at(file, |text| with_execution_mode(text, mode))
 }
 
 fn with_execution_mode(text: &str, mode: ExecutionMode) -> Result<String> {
@@ -1181,7 +1353,7 @@ pub(crate) fn set_project_new_session_at(
     enabled: Option<bool>,
     agent: Option<&str>,
 ) -> Result<()> {
-    edit_file_at(file, |text| with_new_session(text, name, previous, enabled, agent))
+    edit_text_at(file, |text| with_new_session(text, name, previous, enabled, agent))
 }
 
 /// `text` with `[new_session]` `off` and `agents` set for the project called `name` (see [`set_project_new_session_at`]).
@@ -1337,10 +1509,14 @@ fn set_agents(ns: &mut toml_edit::Table, agents: &BTreeMap<String, String>) -> R
 }
 
 fn edit_file(f: impl FnOnce(&str) -> Result<String>) -> Result<()> {
-    edit_file_at(&paths::config(), f)
+    edit_text_at(&paths::config(), f)
 }
 
-fn edit_file_at(file: &Path, f: impl FnOnce(&str) -> Result<String>) -> Result<()> {
+fn edit_text_at(file: &Path, f: impl FnOnce(&str) -> Result<String>) -> Result<()> {
+    edit_file_at(file, |text| Ok((f(text)?, ())))
+}
+
+fn edit_file_at<T>(file: &Path, f: impl FnOnce(&str) -> Result<(String, T)>) -> Result<T> {
     // Tests run without REASON_NETWORK_HOME: none may write the person's own config.
     #[cfg(test)]
     if file == paths::config() {
@@ -1351,21 +1527,24 @@ fn edit_file_at(file: &Path, f: impl FnOnce(&str) -> Result<String>) -> Result<(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let new = f(&text).map_err(|e| anyhow!("{e} ({})", file.display()))?;
+    let (new, result) = f(&text).map_err(|e| anyhow!("{e} ({})", file.display()))?;
     if new != text {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }
         write_private(file, &new)?;
     }
-    Ok(())
+    Ok(result)
 }
 
 fn projects_in(doc: &mut toml_edit::DocumentMut) -> Result<&mut toml_edit::ArrayOfTables> {
-    doc.entry("project")
-        .or_insert(toml_edit::Item::ArrayOfTables(Default::default()))
-        .as_array_of_tables_mut()
-        .ok_or_else(|| anyhow!("fix it first: `project` is a list of [[project]] tables"))
+    let item = doc.entry("project").or_insert(toml_edit::Item::ArrayOfTables(Default::default()));
+    if !item.is_array_of_tables() {
+        let tables = table_array(std::mem::take(item))
+            .map_err(|_| anyhow!("fix it first: `project` is a list of [[project]] tables"))?;
+        *item = toml_edit::Item::ArrayOfTables(tables);
+    }
+    Ok(item.as_array_of_tables_mut().expect("converted above"))
 }
 
 fn parse(text: &str) -> Result<toml_edit::DocumentMut> {
@@ -1411,43 +1590,6 @@ fn with_project(text: &str, p: &Project) -> Result<String> {
     set("wake", Some(p.wake.into()));
     set("pick", (!p.pick).then(|| false.into()));
     set("execution_mode", p.execution_mode.map(|m| m.as_str().into()));
-    if p.workflows.is_empty() {
-        t.remove("workflows");
-    } else {
-        let mut wf_arr = toml_edit::ArrayOfTables::new();
-        for wf in &p.workflows {
-            let mut wt = toml_edit::Table::new();
-            wt["id"] = toml_edit::value(wf.id.as_str());
-            wt["name"] = toml_edit::value(wf.name.as_str());
-            if let Some(skill) = &wf.skill {
-                wt["skill"] = toml_edit::value(skill.as_str());
-            }
-            if let Some(layout) = &wf.layout {
-                wt["layout"] = toml_edit::value(layout.as_str());
-            }
-            if !wf.stages.is_empty() {
-                let mut stages_arr = toml_edit::ArrayOfTables::new();
-                for s in &wf.stages {
-                    let mut st = toml_edit::Table::new();
-                    st["name"] = toml_edit::value(s.name.as_str());
-                    st["agent"] = toml_edit::value(s.agent.as_str());
-                    if let Some(model) = &s.model {
-                        st["model"] = toml_edit::value(model.as_str());
-                    }
-                    if !s.instructions.is_empty() {
-                        st["instructions"] = toml_edit::value(s.instructions.as_str());
-                    }
-                    if s.confirm_before_next {
-                        st["confirm_before_next"] = toml_edit::value(true);
-                    }
-                    stages_arr.push(st);
-                }
-                wt["stages"] = toml_edit::Item::ArrayOfTables(stages_arr);
-            }
-            wf_arr.push(wt);
-        }
-        t["workflows"] = toml_edit::Item::ArrayOfTables(wf_arr);
-    }
     Ok(doc.to_string())
 }
 
@@ -1475,6 +1617,7 @@ fn without_project(text: &str, what: &str) -> Result<(String, Project)> {
             }
         })?;
     let mut doc = parse(text)?;
+    migrate_workflows_in_doc(&mut doc, cfg)?;
     let list = projects_in(&mut doc)?;
     list.retain(|t| !t.get("path").and_then(|v| v.as_str()).is_some_and(|k| same(k, &p.path, &home)));
     if list.is_empty() {
@@ -2197,41 +2340,137 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    const LEGACY_WORKFLOWS: &str = r#"
+[[project]]
+path = "/work/source"
+[[project.workflows]]
+id = "plan"
+name = "Plan"
+skill = "  # custom skill  "
+layout = '{"blocks":[{"type":"branch","targetWorkflowId":"ship"}]}'
+future_field = 7
+[[project.workflows.stages]]
+name = "Review"
+agent = "inherit"
+model = "custom"
+instructions = "  review  "
+confirm_before_next = true
+
+[[workflow]]
+id = "ship"
+name = "Ship"
+[[workflow.stages]]
+name = "Release"
+"#;
+
     #[test]
-    fn with_project_persists_and_reloads_workflows() {
-        let dir = std::env::temp_dir().join(format!("rn-wf-persist-{}", ulid::Ulid::generate()));
+    fn workflows_migrate_losslessly_and_single_id_edits_preserve_neighbors() {
+        let dir = std::env::temp_dir().join(format!("workflow-edit-{}", ulid::Ulid::generate()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
+        std::fs::write(&path, LEGACY_WORKFLOWS).unwrap();
+        let legacy: Config = toml::from_str(LEGACY_WORKFLOWS).unwrap();
+        let expected = vec![legacy.workflows[0].clone(), legacy.projects[0].workflows[0].clone()];
+        let (list, migrated) = migrate_workflows_at(&path).unwrap();
+        assert!(migrated);
+        assert_eq!(list, expected);
+        let migrated_text = std::fs::read_to_string(&path).unwrap();
+        assert!(!migrated_text.contains("[[project.workflows"));
+        assert_eq!(migrate_workflows_at(&path).unwrap(), (expected.clone(), false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated_text);
+        let mut edit = list[0].clone();
+        edit.name = "New name".into();
+        assert_eq!(upsert_workflow_at(&path, edit.clone()).unwrap(), [edit.clone(), expected[1].clone()]);
+        let mut added = edit.clone();
+        added.id = "new".into();
+        assert_eq!(upsert_workflow_at(&path, added.clone()).unwrap().len(), 3);
+        edit.name = "Latest".into();
+        upsert_workflow_at(&path, edit.clone()).unwrap();
+        assert_eq!(delete_workflow_at(&path, "new").unwrap(), [edit.clone(), expected[1].clone()]);
+        assert_eq!(Config::load_at(&path).unwrap().workflows, [edit, expected[1].clone()]);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("future_field = 7"));
+        added.id = "  ".into();
+        assert!(upsert_workflow_at(&path, added).is_err());
+        assert!(delete_workflow_at(&path, " ").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
-        let mut p = Project::at("/work/reason");
-        p.name = Some("reason".into());
-        p.workflows = vec![ProjectWorkflow {
-            id: "wf-main".into(),
-            name: "常规开发流程".into(),
-            stages: vec![
-                WorkflowStage {
-                    name: "出方案".into(),
-                    agent: "agy".into(),
-                    model: Some("gemini-4-neon-high".into()),
-                    instructions: "写方案".into(),
-                    confirm_before_next: true,
-                },
-                WorkflowStage {
-                    name: "方案 Review".into(),
-                    agent: "codex".into(),
-                    model: Some("gpt-6.2-astra".into()),
-                    instructions: String::new(),
-                    confirm_before_next: false,
-                },
-            ],
-            skill: Some("# 工作流：常规开发流程\n1. 出方案\n2. 方案 Review".into()),
-            layout: Some(r#"{"blocks":[{"id":"stage-1","type":"agent"}]}"#.into()),
-        }];
-        save_project_at(&path, &p).unwrap();
+    #[test]
+    fn unregistering_a_legacy_project_keeps_its_templates() {
+        let dir = std::env::temp_dir().join(format!("workflow-remove-{}", ulid::Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        for wizard in [false, true] {
+            std::fs::write(&path, LEGACY_WORKFLOWS).unwrap();
+            let mut cfg = Config::load_at(&path).unwrap();
+            let legacy = cfg.projects[0].workflows[0].clone();
+            if wizard {
+                cfg.save_at(&path).unwrap();
+                assert_eq!(
+                    Config::load_at(&path).unwrap().projects[0].workflows.as_slice(),
+                    std::slice::from_ref(&legacy)
+                );
+                cfg.projects.clear();
+                cfg.save_at(&path).unwrap();
+            } else {
+                remove_project_at(&path, "source").unwrap();
+            }
+            let after = Config::load_at(&path).unwrap();
+            assert!(after.projects.is_empty());
+            assert_eq!(after.workflows, [cfg.workflows[0].clone(), legacy]);
+            assert!(std::fs::read_to_string(&path).unwrap().contains("future_field = 7"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
-        let loaded = Config::load_at(&path).unwrap();
-        assert_eq!(loaded.projects.len(), 1);
-        assert_eq!(loaded.projects[0].workflows, p.workflows);
+    #[test]
+    fn conflicting_workflow_operations_leave_the_original_file_intact() {
+        let dir = std::env::temp_dir().join(format!("workflow-conflict-{}", ulid::Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let conflict = LEGACY_WORKFLOWS.replace("id = \"ship\"", "id = \"plan\"");
+        std::fs::write(&path, &conflict).unwrap();
+        let edit = Config::load_at(&path).unwrap().workflows.remove(0);
+        for error in [
+            migrate_workflows_at(&path).unwrap_err(),
+            upsert_workflow_at(&path, edit).unwrap_err(),
+            delete_workflow_at(&path, "plan").unwrap_err(),
+            remove_project_at(&path, "source").unwrap_err(),
+        ] {
+            let message = error.to_string();
+            assert!(["plan", "[[workflow]]", "/work/source"].iter().all(|s| message.contains(s)), "{message}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), conflict);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn inline_table_arrays_migrate_and_save_matches_tilde_project_paths() {
+        let dir = std::env::temp_dir().join(format!("workflow-inline-{}", ulid::Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let inline = r#"
+workflow = [{ id = "top-inline", name = "Top", stages = [{ name = "Ship" }] }]
+
+[[project]]
+path = "~/work/source"
+workflows = [{ id = "inline-wf", name = "Inline", future_field = 9, stages = [{ name = "Build", agent = "inherit" }] }]
+"#;
+        std::fs::write(&path, inline).unwrap();
+        let mut cfg = Config::load_at(&path).unwrap();
+        let expanded = expand(&cfg.projects[0].path, &home());
+        cfg.projects[0].path = expanded;
+        cfg.save_at(&path).unwrap();
+        let saved = Config::load_at(&path).unwrap();
+        assert_eq!(saved.projects[0].workflows.len(), 1);
+        assert_eq!(saved.projects[0].workflows[0].id, "inline-wf");
+
+        let (list, migrated) = migrate_workflows_at(&path).unwrap();
+        assert!(migrated);
+        assert_eq!(list.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["top-inline", "inline-wf"]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("future_field = 9"));
+        assert_eq!(Config::load_at(&path).unwrap().workflows, list);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -414,7 +414,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
               id: uid("br"),
               condition: tr("如果是 bugfix 或线上缺陷", "If bugfix"),
               targetWorkflowId: firstOther ? firstOther.id : "",
-              targetWorkflowName: firstOther ? firstOther.name : tr("请先在项目里新建目标工作流", "Select target workflow"),
+              targetWorkflowName: firstOther ? firstOther.name : tr("请先在「工作流」中新建目标工作流", "Create the target workflow in Workflows first"),
             },
           ],
         };
