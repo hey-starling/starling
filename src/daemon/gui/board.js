@@ -486,7 +486,7 @@ function renderBoardCreatePanelHtml(createForm, projects, esc) {
 
   return `
     <div class="board-create-card" data-board-create="1">
-      <textarea class="board-create-input" data-create-field="title" rows="3" aria-label="${esc(boardT("任务", "Task"))}" placeholder="${esc(prompt)}">
+      <textarea class="board-create-input" data-create-field="title" rows="5" aria-label="${esc(boardT("任务", "Task"))}" placeholder="${esc(prompt)}">
 ${esc(createForm.title || "")}</textarea>
       <div class="board-create-bar">
         <div class="board-create-pickers">
@@ -1830,6 +1830,14 @@ function mountBoard({
     }
   }
 
+  function syncCreateInputHeight() {
+    if (!creating) return;
+    const input = pane?.querySelector?.(".board-create-input");
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+  }
+
   function renderPane(view) {
     if (!pane || !visible) return;
     if (view.selectedId && view.detail) {
@@ -1877,6 +1885,7 @@ function mountBoard({
         },
         esc,
       );
+      syncCreateInputHeight();
     }
   }
 
@@ -1946,6 +1955,7 @@ function mountBoard({
     }
     if (creating && createForm && event.target.dataset?.createField === "title") {
       createForm.title = event.target.value;
+      syncCreateInputHeight();
     }
   });
 
@@ -2288,6 +2298,7 @@ function mountBoard({
     onEnter?.();
     visible = true;
     if (pane) pane.hidden = false;
+    globalThis.window?.addEventListener("resize", syncCreateInputHeight);
     const view = current || client.view();
     renderSidebar(view);
     if (creating && createForm) {
@@ -2312,6 +2323,7 @@ function mountBoard({
   function leave() {
     if (!visible) return;
     visible = false;
+    globalThis.window?.removeEventListener("resize", syncCreateInputHeight);
     if (pane) {
       closeImagePreview();
       pane.hidden = true;

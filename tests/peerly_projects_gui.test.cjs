@@ -601,17 +601,21 @@ test("dragging inside non-interactive panel areas requests native window drag wh
   assert.equal(posted.length, 1);
 });
 
-test("projects.css suppresses default blue focus rings and avoids blue focus borders across all panels", () => {
+test("projects.css suppresses default blue focus rings and keeps blue focus scoped to the board task composer", () => {
   const css = fs.readFileSync(
     path.join(__dirname, "../src/daemon/gui/projects.css"),
     "utf8",
   );
   // Global reset prevents WebKit focus rings on programmatic focus targets (e.g. h1[tabindex=-1], dialog, summary).
   assert.match(css, /:focus,\s*:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
-  // No custom blue/accent outline or focus border anywhere in the stylesheet.
+  // No custom blue/accent outline anywhere, and blue focus borders/halos stay scoped to .board-create-card:focus-within.
+  const otherPanelsCss = css.replace(
+    /(^|\n)\.board-create-card:focus-within\s*\{[^}]*\}/g,
+    "",
+  );
   assert.doesNotMatch(css, /outline:\s*[^;]*var\(--accent\)/);
-  assert.doesNotMatch(css, /:focus[^{]*\{[^}]*border-color:\s*var\(--accent\)/);
-  assert.doesNotMatch(css, /:focus[^{]*\{[^}]*rgba\(53,\s*103,\s*176/);
+  assert.doesNotMatch(otherPanelsCss, /:focus[^{]*\{[^}]*border-color:\s*var\(--accent\)/);
+  assert.doesNotMatch(otherPanelsCss, /:focus[^{]*\{[^}]*rgba\(53,\s*103,\s*176/);
   // Grok url/password inputs share the unified neutral focus rule with text/search/textarea/select.
   assert.match(css, /input\[type="url"\]:focus/);
   assert.match(css, /input\[type="password"\]:focus/);
