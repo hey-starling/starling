@@ -145,14 +145,19 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// Discovers the default CLI binary path when no explicit path is configured.
+    fn default_bin(&self) -> Option<PathBuf> {
+        let name = self.cli_name();
+        if name.is_empty() { None } else { crate::hosts::agent::find_bin(name) }
+    }
+
     /// Resolves the CLI binary path, preferring `configured` when non-empty.
     fn find_bin(&self, configured: Option<&str>) -> Option<PathBuf> {
         if let Some(c) = configured.map(str::trim).filter(|c| !c.is_empty()) {
             let p = PathBuf::from(c);
             return p.is_file().then_some(p).or_else(|| crate::hosts::agent::find_bin(c));
         }
-        let name = self.cli_name();
-        if name.is_empty() { None } else { crate::hosts::agent::find_bin(name) }
+        self.default_bin()
     }
 
     /// Whether Reason Network is wired into this host (MCP + hooks/config).
