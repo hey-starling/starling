@@ -955,6 +955,9 @@ impl Daemon {
                 json!(thread)
             }
             Request::Projects { refresh_candidates } => self.gui_projects(refresh_candidates).await?,
+            Request::Workflows => json!({ "workflows": self.load_validated_workflows().await? }),
+            Request::WorkflowSave { workflow } => json!({ "workflows": self.gui_save_workflow(workflow).await? }),
+            Request::WorkflowDelete { id } => json!({ "workflows": self.gui_delete_workflow(&id).await? }),
             Request::ProjectSave(edit) => json!(self.gui_save_project(edit).await?),
             Request::HostAgents => json!(self.host_agents().await?),
             Request::SetupAgents { agent, install_cli } => {
@@ -1044,7 +1047,10 @@ impl Daemon {
             Request::AddProject { path, name, description, confirm, agent } => json!(
                 self.add_project(&path, name.as_deref(), description.as_deref(), confirm, agent.as_deref()).await?
             ),
-            Request::RemoveProject { project } => json!(self.remove_project(&project)?),
+            Request::RemoveProject { project } => {
+                let _edit = self.project_actions.lock().await;
+                json!(self.remove_project(&project)?)
+            }
             Request::DisplayName { name } => json!(self.display_name(name)?),
             Request::Language { language } => json!(self.language(language)?),
             Request::ExecutionMode { mode } => json!(self.execution_mode(mode)?),
@@ -1064,7 +1070,7 @@ impl Daemon {
             Request::Boards { include_archived } => json!(self.boards(include_archived)?),
             Request::BoardDetail { board_id } => json!(self.board_detail(&board_id)?),
             Request::BoardStart { project, workflow_id, title, goal, stages } => {
-                json!(self.board_start(project, workflow_id, title, goal, stages)?)
+                json!(self.board_start(project, workflow_id, title, goal, stages).await?)
             }
             Request::BoardAdvance { board_id, action } => json!(self.board_advance(board_id, action)?),
             Request::BoardDecide {

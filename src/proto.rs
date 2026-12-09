@@ -220,6 +220,13 @@ pub enum Request {
         refresh_candidates: bool,
     },
     ProjectSave(ProjectEdit),
+    Workflows,
+    WorkflowSave {
+        workflow: crate::config::Workflow,
+    },
+    WorkflowDelete {
+        id: String,
+    },
     /// Local host agent integration statuses (for Peerly desktop window).
     HostAgents,
     /// Wires one local host agent (or all installed hosts when `agent` is None), optionally installing `agy` CLI.
@@ -484,7 +491,7 @@ pub enum Request {
     BoardDetail {
         board_id: String,
     },
-    /// Start a new collaboration board from a project's workflow template (for Peerly desktop window).
+    /// Start a new collaboration board from a shared workflow template (for Peerly desktop window).
     BoardStart {
         project: String,
         #[serde(default)]
@@ -1265,8 +1272,8 @@ pub struct ProjectEdit {
     /// project is (`inherit` for a new one).
     #[serde(default)]
     pub execution_mode: Option<String>,
-    /// Multi-stage collaboration workflows for this project. Omitted keeps existing workflows unchanged.
-    #[serde(default)]
+    /// Legacy input. Project saves must omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "legacy_workflows")]
     pub workflows: Option<Vec<crate::config::ProjectWorkflow>>,
     #[serde(default)]
     pub allow_home: bool,
@@ -1274,6 +1281,14 @@ pub struct ProjectEdit {
     /// project changed elsewhere since (the command line, another page). Without it, nothing is checked.
     #[serde(default)]
     pub revision: Option<String>,
+}
+
+// Even a legacy client sending null has explicitly supplied the retired field.
+fn legacy_workflows<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<crate::config::ProjectWorkflow>>, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer)?;
+    Ok(Some(Vec::new()))
 }
 
 /// How long the daemon holds an `Inbox` or `Ask` call open for a message or the person's answer, at most (seconds).
@@ -1832,7 +1847,7 @@ pub struct BoardWaitingEdge {
     pub stalled: bool,
 }
 
-/// Runtime snapshot of a project workflow attached to a board.
+/// Workflow snapshot for a board in its target project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardWorkflowRun {
     pub project: String,
