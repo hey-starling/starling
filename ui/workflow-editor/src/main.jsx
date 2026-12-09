@@ -258,84 +258,89 @@ function StageInspectorFields({ stage, hostModels, lang, onChange }) {
 
   return (
     <>
-      <div className="pwf-field">
-        <label>{tr("阶段名称", "Stage name")}</label>
-        <input
-          className="pwf-input"
-          value={stage.name}
-          onChange={(e) => onChange({ name: e.target.value })}
-        />
-      </div>
-      <div className="pwf-field">
-        <label>{tr("Agent 宿主", "Host")}</label>
-        <div className="pwf-seg full">
-          {[
-            ["inherit", tr("跟随", "Default")],
-            ["agy", "AGY"],
-            ["claude", "Claude"],
-            ["codex", "Codex"],
-            ["cursor", "Cursor"],
-          ].map(([val, text]) => (
-            <button
-              key={val}
-              type="button"
-              className={(stage.agent || "inherit") === val ? "is-active" : ""}
-              onClick={() => onChange({ agent: val, model: "" })}
-            >
-              {text}
-            </button>
-          ))}
+      <div className="pwf-meta-group">
+        <div className="pwf-meta-row">
+          <div className="pwf-field">
+            <label>{tr("阶段名称", "Stage name")}</label>
+            <input
+              className="pwf-input"
+              value={stage.name}
+              onChange={(e) => onChange({ name: e.target.value })}
+            />
+          </div>
+          <div className="pwf-field">
+            <label>{tr("完成后", "After stage")}</label>
+            <div className="pwf-seg full">
+              <button
+                type="button"
+                className={!stage.confirm ? "is-active" : ""}
+                onClick={() => onChange({ confirm: false })}
+              >
+                {tr("自动继续", "Auto")}
+              </button>
+              <button
+                type="button"
+                className={stage.confirm ? "is-active" : ""}
+                onClick={() => onChange({ confirm: true })}
+              >
+                {tr("等我确认", "Confirm")}
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
-      <div className="pwf-field">
-        <label>{tr("模型", "Model")}</label>
-        <CustomSelect
-          value={customOpen || !isKnown ? "__custom__" : curVal}
-          options={modelOptions}
-          onChange={(val) => {
-            if (val === "__custom__") {
-              setCustomOpen(true);
-            } else {
-              setCustomOpen(false);
-              onChange({ model: val });
-            }
-          }}
-        />
-      </div>
-      {(customOpen || !isKnown) && (
         <div className="pwf-field">
-          <label>{tr("自定义模型名", "Custom model")}</label>
-          <input
-            className="pwf-input"
-            value={curVal}
-            placeholder="model-id"
-            onChange={(e) => onChange({ model: e.target.value })}
+          <label>{tr("Agent 宿主", "Host")}</label>
+          <div className="pwf-seg full">
+            {[
+              ["inherit", tr("跟随", "Default")],
+              ["agy", "AGY"],
+              ["claude", "Claude"],
+              ["codex", "Codex"],
+              ["cursor", "Cursor"],
+            ].map(([val, text]) => (
+              <button
+                key={val}
+                type="button"
+                className={(stage.agent || "inherit") === val ? "is-active" : ""}
+                onClick={() => onChange({ agent: val, model: "" })}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="pwf-field">
+          <label>{tr("模型", "Model")}</label>
+          <CustomSelect
+            value={customOpen || !isKnown ? "__custom__" : curVal}
+            options={modelOptions}
+            onChange={(val) => {
+              if (val === "__custom__") {
+                setCustomOpen(true);
+              } else {
+                setCustomOpen(false);
+                onChange({ model: val });
+              }
+            }}
           />
         </div>
-      )}
-      <div className="pwf-field">
-        <label>{tr("完成后", "After stage")}</label>
-        <div className="pwf-seg full">
-          <button
-            type="button"
-            className={!stage.confirm ? "is-active" : ""}
-            onClick={() => onChange({ confirm: false })}
-          >
-            {tr("自动继续", "Auto")}
-          </button>
-          <button
-            type="button"
-            className={stage.confirm ? "is-active" : ""}
-            onClick={() => onChange({ confirm: true })}
-          >
-            {tr("等我确认", "Confirm")}
-          </button>
-        </div>
+        {(customOpen || !isKnown) && (
+          <div className="pwf-field">
+            <label>{tr("自定义模型名", "Custom model")}</label>
+            <input
+              className="pwf-input"
+              value={curVal}
+              placeholder="model-id"
+              onChange={(e) => onChange({ model: e.target.value })}
+            />
+          </div>
+        )}
       </div>
-      <div className="pwf-field">
-        <label>{tr("阶段职责说明", "Instructions")}</label>
+      <div className="pwf-field pwf-instructions-field">
+        <label className="pwf-instructions-label" htmlFor="pwf-instructions">{tr("阶段职责说明", "Instructions")}</label>
         <textarea
-          className="pwf-textarea"
+          id="pwf-instructions"
+          className="pwf-textarea pwf-instructions-textarea"
           value={stage.instructions || ""}
           placeholder={tr("写清楚这个 Agent 负责什么、产出什么…", "What this agent should produce and verify…")}
           onChange={(e) => onChange({ instructions: e.target.value })}
@@ -727,7 +732,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
 
         {saveErr && <div className="pwf-err-banner">{saveErr}</div>}
 
-        <div className="pwf-body">
+        <div className={`pwf-body${tab === "canvas" ? " is-canvas-wide" : ""}`}>
           {/* Left Column: Sleek Component Palette */}
           <aside className="pwf-palette">
             <div className="pwf-col-title">{tr("组件", "Elements")}</div>
@@ -994,7 +999,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
           </section>
 
           {/* Right Column: Current Node Inspector */}
-          <aside className="pwf-inspector">
+          <aside className={`pwf-inspector${selectedBlock?.type === "branch" ? " is-branch" : ""}`}>
             <div className="pwf-col-title">{tr("当前节点配置", "Selected node")}</div>
 
             {selectedBlock?.type === "agent" && (
