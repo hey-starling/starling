@@ -1075,6 +1075,31 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
   `;
 }
 
+function renderDecisionOptionLiHtml(o, esc) {
+  return `<li><strong>${esc(o.label || "")}</strong>${o.recommended ? ` <span class="board-decision-rec-badge">${esc(boardT("推荐", "Recommended"))}</span>` : ""}${o.description ? `<span class="board-event-decision-opt-desc"> — ${esc(o.description)}</span>` : ""}</li>`;
+}
+
+function renderDecisionTimelineOptionsHtml(ev, esc) {
+  if (ev.kind !== "decision") return "";
+  if (Array.isArray(ev.control?.items) && ev.control.items.length) {
+    return `<ol class="board-event-decision-opts">${ev.control.items
+      .map((it) => {
+        const opts = Array.isArray(it?.options) ? it.options : [];
+        const sub = opts.length
+          ? `<ul>${opts.map((o) => renderDecisionOptionLiHtml(o, esc)).join("")}</ul>`
+          : "";
+        return `<li><strong>${esc(it.title || "")}</strong>${it.context ? `<span class="board-event-decision-opt-desc"> — ${esc(it.context)}</span>` : ""}${sub}</li>`;
+      })
+      .join("")}</ol>`;
+  }
+  if (Array.isArray(ev.control?.options) && ev.control.options.length) {
+    return `<ol class="board-event-decision-opts">${ev.control.options
+      .map((o) => renderDecisionOptionLiHtml(o, esc))
+      .join("")}</ol>`;
+  }
+  return "";
+}
+
 function renderBoardDetailHtml(
   detail,
   {
@@ -1274,30 +1299,7 @@ function renderBoardDetailHtml(
             .filter((file) => !(board.board_id && isBoardImageFile(file)))
             .map((file) => `<code class="board-inline-code">${esc(file.name || file.hash || "")}</code>`);
           const filesHtml = fileLabels.length ? `<div class="board-event-files">${fileLabels.join("")}</div>` : "";
-          const decisionOptionsHtml =
-            ev.kind === "decision" && Array.isArray(ev.control?.items) && ev.control.items.length
-              ? `<ol class="board-event-decision-opts">${ev.control.items
-                  .map((it) => {
-                    const opts = Array.isArray(it?.options) ? it.options : [];
-                    const sub = opts.length
-                      ? `<ul>${opts
-                          .map(
-                            (o) =>
-                              `<li><strong>${esc(o.label || "")}</strong>${o.recommended ? ` <span class="board-decision-rec-badge">${esc(boardT("推荐", "Recommended"))}</span>` : ""}${o.description ? `<span class="board-event-decision-opt-desc"> — ${esc(o.description)}</span>` : ""}</li>`,
-                          )
-                          .join("")}</ul>`
-                      : "";
-                    return `<li><strong>${esc(it.title || "")}</strong>${it.context ? `<span class="board-event-decision-opt-desc"> — ${esc(it.context)}</span>` : ""}${sub}</li>`;
-                  })
-                  .join("")}</ol>`
-              : ev.kind === "decision" && Array.isArray(ev.control?.options) && ev.control.options.length
-                ? `<ol class="board-event-decision-opts">${ev.control.options
-                    .map(
-                      (o) =>
-                        `<li><strong>${esc(o.label || "")}</strong>${o.recommended ? ` <span class="board-decision-rec-badge">${esc(boardT("推荐", "Recommended"))}</span>` : ""}${o.description ? `<span class="board-event-decision-opt-desc"> — ${esc(o.description)}</span>` : ""}</li>`,
-                    )
-                    .join("")}</ol>`
-                : "";
+          const decisionOptionsHtml = renderDecisionTimelineOptionsHtml(ev, esc);
           const avatarChar = boardAuthorInitial(ev.author_addr);
           const authorLabel = formatBoardAuthor(ev.author_addr, rawTasks);
           const kindLabel = formatEventStageOrKindLabel(ev, rawTasks);
