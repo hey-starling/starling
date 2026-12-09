@@ -885,6 +885,41 @@ test("project execution_mode segmented control uses 3 columns, moves indicator p
   assert.equal(statusEl.children[0].text, "已保存");
 });
 
+test("workflow canvas widens the inspector only on the canvas tab", () => {
+  const dir = path.join(__dirname, "../ui/workflow-editor/src");
+  const jsx = fs.readFileSync(path.join(dir, "main.jsx"), "utf8");
+  const css = fs.readFileSync(path.join(dir, "styles.css"), "utf8");
+  assert.match(jsx, /pwf-body\$\{tab === "canvas" \? " is-canvas-wide" : ""\}/);
+  assert.match(css, /\.pwf-body\s*\{[^}]*grid-template-columns:\s*168px minmax\(0, 1fr\) 280px/);
+  assert.match(css, /\.pwf-body\.is-canvas-wide\s*\{[^}]*clamp\(280px, 34vw, 400px\)/);
+  assert.match(css, /@media \(max-width: 820px\)\s*\{\s*\.pwf-body\.is-canvas-wide\s*\{[^}]*136px minmax\(0, 1fr\) clamp\(280px, 34vw, 300px\)/);
+  // At 280px the host row has 247px available for all five options.
+  assert.match(css, /\.pwf-meta-group \.pwf-seg button\s*\{[^}]*padding-inline:\s*6px/);
+});
+
+test("agent, loop stage and branch share the native multiline instructions field", () => {
+  const dir = path.join(__dirname, "../ui/workflow-editor/src");
+  const jsx = fs.readFileSync(path.join(dir, "main.jsx"), "utf8");
+  const css = fs.readFileSync(path.join(dir, "styles.css"), "utf8");
+  const uses = [...jsx.matchAll(/<StageInspectorFields\s+stage=\{([^}]+)\}/g)];
+  assert.deepEqual(uses.map(match => match[1]), ["selectedBlock.stage", "selectedLoopStage", "selectedBlock.stage"]);
+  const field = jsx.match(/<textarea\s+[^>]*className="pwf-textarea pwf-instructions-textarea"[\s\S]*?\/>/)?.[0];
+  assert.ok(field);
+  assert.match(field, /value=\{stage\.instructions/);
+  assert.doesNotMatch(field, /onKey(?:Down|Press|Up)|tabIndex/);
+  assert.match(jsx, /pwf-inspector\$\{selectedBlock\?\.type === "branch" \? " is-branch" : ""\}/);
+
+  const normal = css.match(/\.pwf-modal textarea\.pwf-instructions-textarea\s*\{([^}]+)\}/)[1];
+  assert.match(normal, /flex:\s*1 1 auto/);
+  assert.match(normal, /min-height:\s*220px/);
+  assert.match(normal, /overflow-y:\s*auto/);
+  assert.match(normal, /resize:\s*vertical/);
+  assert.match(css, /\.is-branch textarea\.pwf-instructions-textarea\s*\{[^}]*min-height:\s*180px;[^}]*height:\s*200px;[^}]*max-height:\s*360px/);
+  const short = css.slice(css.indexOf("@media (max-height: 560px)"));
+  assert.match(short, /\.pwf-modal textarea\.pwf-instructions-textarea\s*\{[^}]*min-height:\s*150px/);
+  assert.match(short, /\.is-branch textarea\.pwf-instructions-textarea\s*\{[^}]*min-height:\s*140px;[^}]*height:\s*150px/);
+});
+
 test("global workflows retry and edit a single ID without a registered project", async () => {
   const requests = [];
   const notices = [];

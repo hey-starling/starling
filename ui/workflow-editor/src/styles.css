@@ -144,6 +144,9 @@
   display: grid;
   grid-template-columns: 168px minmax(0, 1fr) 280px;
 }
+.pwf-body.is-canvas-wide {
+  grid-template-columns: 168px minmax(0, 1fr) clamp(280px, 34vw, 400px);
+}
 
 .pwf-palette,
 .pwf-palette-item,
@@ -655,6 +658,31 @@
   color: #6b7280;
   font-weight: 500;
 }
+.pwf-meta-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e5e7eb;
+}
+.pwf-meta-group .pwf-seg button {
+  padding-inline: 6px;
+}
+.pwf-meta-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.pwf-instructions-field {
+  flex: 1 0 auto;
+  min-height: 0;
+  gap: 6px;
+}
+.pwf-field .pwf-instructions-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+}
 .pwf-input,
 .pwf-textarea {
   padding: 6px 10px;
@@ -678,6 +706,56 @@
 .pwf-input:focus,
 .pwf-textarea:focus {
   border-color: #111827;
+}
+.pwf-modal textarea.pwf-instructions-textarea {
+  flex: 1 1 auto;
+  min-height: 220px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  background: #fcfcfd;
+  overflow-y: auto;
+  resize: vertical;
+  scrollbar-width: thin;
+}
+.pwf-modal textarea.pwf-instructions-textarea:hover {
+  border-color: #9ca3af;
+}
+.pwf-modal textarea.pwf-instructions-textarea:focus {
+  background: #fff;
+  border-color: #111827;
+  box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.08);
+}
+.pwf-inspector.is-branch .pwf-instructions-field,
+.pwf-inspector.is-branch textarea.pwf-instructions-textarea {
+  flex: 0 0 auto;
+}
+.pwf-inspector.is-branch textarea.pwf-instructions-textarea {
+  min-height: 180px;
+  height: 200px;
+  max-height: 360px;
+}
+@media (max-width: 820px) {
+  .pwf-body.is-canvas-wide {
+    grid-template-columns: 136px minmax(0, 1fr) clamp(280px, 34vw, 300px);
+  }
+  .pwf-canvas {
+    padding: 20px 16px;
+  }
+  .pwf-meta-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-height: 560px) {
+  .pwf-modal textarea.pwf-instructions-textarea {
+    min-height: 150px;
+  }
+  .pwf-inspector.is-branch textarea.pwf-instructions-textarea {
+    min-height: 140px;
+    height: 150px;
+  }
 }
 .pwf-seg.full {
   display: grid;
