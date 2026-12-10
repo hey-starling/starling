@@ -239,7 +239,9 @@ pub struct BoardArgs {
     /// Board metadata update payload for "post" (creator only).
     #[serde(default)]
     pub meta: Option<BoardMetaArg>,
-    /// Structured decision card payload for "post" (renders selectable option cards + custom input on the desktop board).
+    /// Structured decision card payload for "post" (renders selectable option cards + custom input on the desktop
+    /// board; may be combined with `task: {"task_id": "...", "state": "blocked"}` to block a stage and ask the owner
+    /// directly without an extra Lead round-trip).
     #[serde(default)]
     pub decision: Option<BoardDecisionArg>,
     /// For "archive": true to archive (default), false to reopen.

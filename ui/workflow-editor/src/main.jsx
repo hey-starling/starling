@@ -111,7 +111,7 @@ function blocksToSkillMarkdown(name, blocks, lang) {
     }
     if (s.confirm) {
       lines.push(
-        `   - ${tr("人工确认：本阶段完成后，先调用 `ask_user` 请主人确认，再继续下一步。", "Confirm: call `ask_user` for owner approval before continuing.")}`
+        `   - ${tr("人工确认：本阶段完成后，调用 `board(action: \"post\", ..., decision: {\"items\": [...]})` 在看板请主人确认，再继续下一步。", "Confirm: call `board(action: \"post\", ..., decision: {\"items\": [...]})` for owner approval on the board before continuing.")}`
       );
     }
   };
@@ -127,14 +127,14 @@ function blocksToSkillMarkdown(name, blocks, lang) {
       const onLimitText =
         block.onLimit === "abort"
           ? tr("直接记录原因并终止本次工作流", "log the reason and stop this workflow")
-          : tr("调用 `ask_user` 停下等主人人工决定", "call `ask_user` and pause for owner decision");
+          : tr("在看板发布 `decision` 决策卡停下等主人决定", "post a board `decision` card and pause for owner decision");
       lines.push(
         `### ${stepNo}. ${tr("循环", "Loop")}：${(block.name || tr("循环打磨", "Loop")).trim()}（${tr(`最多 ${maxR} 轮`, `max ${maxR} rounds`)}）`
       );
       lines.push(
         tr(
-          `- 退出条件：仅当完全满足「${exitCond}」且无需修改时才标 \`done\` 跳出循环；只要评审/检查发现任何需修改、收窄或补充的问题，必须标 \`blocked\` 并列出修改清单，由调度者再次 \`board(dispatch)\` 循环第一步把意见发回**原会话**修改后再审。`,
-          `- Exit condition: mark \`done\` and leave loop only when "${exitCond}" holds with no further changes needed; otherwise mark \`blocked\` with a revision list so the orchestrator re-dispatches the first stage in its **existing session** before re-reviewing.`
+          `- 退出条件：满足「${exitCond}」（核心需求已覆盖且无明显新 bug）时即标 \`done\` 跳出循环，细枝末节或非阻塞建议仅记录不打回；仅当存在必须修改的核心问题或需主人拍板的分叉时才标 \`blocked\`（无分叉硬伤给出源码级修改路径由调度者发回**原会话**修改，需主人拍板的分叉直接在同次 \`board(post)\` 附带 \`decision\` 交主人决定）。`,
+          `- Exit condition: mark \`done\` and leave loop once "${exitCond}" is met (core requirements satisfied with no clear new bugs; note minor suggestions without blocking); mark \`blocked\` only for must-fix core issues or forks needing owner decision (give codebase-verified fix paths for clear bugs so the orchestrator re-dispatches the **existing session**, or attach \`decision\` in the same \`board(post)\` when owner input is needed).`
         )
       );
       lines.push(
@@ -400,8 +400,8 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
           id: uid("loop"),
           type: "loop",
           name: tr("方案打磨", "Plan Review Loop"),
-          exitCondition: tr("方案 Review 通过，无遗漏风险", "Plan approved with no gaps"),
-          maxRounds: 3,
+          exitCondition: tr("核心方案满足原始需求，无明显新 bug", "Core plan satisfies original request with no clear new bugs"),
+          maxRounds: 2,
           onLimit: "pause",
           stages: [s1, s2],
         };
@@ -1056,7 +1056,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
                   <textarea
                     className="pwf-textarea"
                     value={selectedBlock.exitCondition || ""}
-                    placeholder={tr("例如：方案 Review 通过，无遗漏风险", "e.g. Review approved")}
+                    placeholder={tr("例如：核心方案满足原始需求，无明显新 bug", "e.g. Core plan approved with no clear bugs")}
                     onChange={(e) => updateBlock(selectedBlock.id, (b) => ({ ...b, exitCondition: e.target.value }))}
                   />
                 </div>
@@ -1285,6 +1285,8 @@ export function unmount(container) {
   }
 }
 
+export { blocksToSkillMarkdown };
+
 if (typeof window !== "undefined") {
-  window.PeerlyWorkflowCanvas = { mount, unmount };
+  window.PeerlyWorkflowCanvas = { mount, unmount, blocksToSkillMarkdown };
 }
