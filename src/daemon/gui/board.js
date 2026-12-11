@@ -25,6 +25,14 @@ function formatBoardRelativeTime(ms, now = Date.now()) {
   return boardT(`${days} 天前`, `${days}d ago`);
 }
 
+function formatBoardStallDetail(stallSince, now) {
+  if (stallSince > 0) {
+    const age = formatBoardRelativeTime(stallSince, now);
+    return boardT(`自 ${age} 起无推进`, `No progress since ${age}`);
+  }
+  return boardT("有等待较久未推进", "Waiting edges quiet for a while");
+}
+
 function formatBoardTimestamp(ms, now = Date.now()) {
   if (!ms || ms <= 0) return "";
   try {
@@ -369,10 +377,7 @@ function renderBoardMarkdown(text, esc = boardDefaultEsc) {
 
 function renderBoardSummaryRow(board, esc, now) {
   const { done, total } = computeBoardProgress(board);
-  const updatedText = formatBoardRelativeTime(
-    Number(board.updated_at || board.created_at || 0),
-    now,
-  );
+  const updatedAt = Number(board.updated_at || board.created_at || 0);
   const progressText =
     total > 0 ? `${done}/${total}` : boardT("无任务", "No tasks");
   const pendingCount = Number(board.pending_count || 0);
@@ -412,7 +417,7 @@ function renderBoardSummaryRow(board, esc, now) {
       </span>
       <span class="board-row-meta">
         <span class="board-row-progress">${esc(progressText)}</span>
-        <span>${esc(updatedText)}</span>
+        <span data-board-rel-time="${updatedAt}">${esc(formatBoardRelativeTime(updatedAt, now))}</span>
       </span>
     </button>
   `;
@@ -1203,23 +1208,14 @@ function renderBoardDetailHtml(
   }
   if (stalled && !authError) {
     const stallTitle = boardT("协作可能已停滞", "Board may be stalled");
-    const stallDetail =
-      stallSince > 0
-        ? boardT(
-            `自 ${formatBoardRelativeTime(stallSince, now)} 起无推进`,
-            `No progress since ${formatBoardRelativeTime(stallSince, now)}`,
-          )
-        : boardT(
-            "有等待较久未推进",
-            "Waiting edges quiet for a while",
-          );
+    const sinceAttr = stallSince > 0 ? ` data-board-stall-since="${stallSince}"` : "";
     bannersHtml += `
       <div class="board-banner board-banner-stall" data-board-banner="stall" role="status">
         <span class="board-status-dot is-warn" aria-hidden="true"></span>
         <span class="board-banner-copy">
           <span class="board-banner-title">${esc(stallTitle)}</span>
           <span class="board-dot-sep">·</span>
-          <span class="board-banner-detail">${esc(stallDetail)}</span>
+          <span class="board-banner-detail"${sinceAttr}>${esc(formatBoardStallDetail(stallSince, now))}</span>
         </span>
       </div>
     `;
@@ -1425,9 +1421,10 @@ function createBoardClient({ call, onUpdate }) {
   }
 
   async function refreshList() {
-    state.loading = true;
-    state.error = "";
-    emit();
+    if (!state.loaded && !state.error) {
+      state.loading = true;
+      emit();
+    }
     try {
       const res = await call("boards", { include_archived: state.showArchived });
       state.boards = Array.isArray(res)
@@ -1630,6 +1627,14 @@ function defaultOpenExternalUrl(url) {
   window.location.href = url;
 }
 
+function boardRenderFingerprint(html) {
+  // Compare the source timestamps and all other markup. Only their displayed ages tick.
+  return html.replace(
+    /(<span (?:class="board-banner-detail" )?data-board-(?:rel-time|stall-since)="[^"]+">)[^<]*<\/span>/g,
+    "$1</span>",
+  );
+}
+
 function mountBoard({
   call,
   esc = boardDefaultEsc,
@@ -1659,6 +1664,7 @@ function mountBoard({
   let visible = false;
   let pollTimer = null;
   let current = null;
+  let lastRenderedKey = null;
   let creating = false;
   let createForm = null;
   let sandboxNetModal = null;
@@ -1840,8 +1846,25 @@ function mountBoard({
     input.style.height = `${input.scrollHeight}px`;
   }
 
+  function syncLayout() {
+    if (current?.selectedId && current.detail) syncCollapsibleEvents();
+    else syncCreateInputHeight();
+  }
+
+  function syncRelativeTimes(now) {
+    for (const el of pane.querySelectorAll("[data-board-rel-time], [data-board-stall-since]")) {
+      const { boardRelTime, boardStallSince } = el.dataset;
+      const text = boardStallSince === undefined
+        ? formatBoardRelativeTime(Number(boardRelTime), now)
+        : formatBoardStallDetail(Number(boardStallSince), now);
+      if (el.textContent !== text) el.textContent = text;
+    }
+  }
+
   function renderPane(view) {
     if (!pane || !visible) return;
+    const now = Date.now();
+    let html;
     if (view.selectedId && view.detail) {
       const hostReport = getHostAgentsReport?.() || null;
       const detected = detectCodexSandboxNetworkBlock(view.detail, hostReport);
@@ -1858,7 +1881,7 @@ function mountBoard({
       } else if (sandboxNetModal && !sandboxNetModal.busy) {
         sandboxNetModal = null;
       }
-      pane.innerHTML = renderBoardDetailHtml(
+      html = renderBoardDetailHtml(
         view.detail,
         {
           highlightSeq: view.highlightSeq,
@@ -1870,12 +1893,12 @@ function mountBoard({
           decisionDrafts,
         },
         esc,
+        now,
       );
-      syncCollapsibleEvents();
     } else if (view.selectedId) {
-      pane.innerHTML = `<div class="board-empty">${esc(boardT("正在读取看板详情…", "Loading board detail…"))}</div>`;
+      html = `<div class="board-empty">${esc(boardT("正在读取看板详情…", "Loading board detail…"))}</div>`;
     } else {
-      pane.innerHTML = renderBoardListHtml(
+      html = renderBoardListHtml(
         view.boards,
         {
           showArchived: view.showArchived,
@@ -1886,9 +1909,17 @@ function mountBoard({
           projects: getProjects?.() || [],
         },
         esc,
+        now,
       );
-      syncCreateInputHeight();
     }
+    const key = boardRenderFingerprint(html);
+    if (key !== lastRenderedKey) {
+      pane.innerHTML = html;
+      lastRenderedKey = key;
+    } else {
+      syncRelativeTimes(now);
+    }
+    syncLayout();
   }
 
   const client = createBoardClient({
@@ -2300,7 +2331,7 @@ function mountBoard({
     onEnter?.();
     visible = true;
     if (pane) pane.hidden = false;
-    globalThis.window?.addEventListener("resize", syncCreateInputHeight);
+    globalThis.window?.addEventListener("resize", syncLayout);
     const view = current || client.view();
     renderSidebar(view);
     if (creating && createForm) {
@@ -2325,7 +2356,7 @@ function mountBoard({
   function leave() {
     if (!visible) return;
     visible = false;
-    globalThis.window?.removeEventListener("resize", syncCreateInputHeight);
+    globalThis.window?.removeEventListener("resize", syncLayout);
     if (pane) {
       closeImagePreview();
       pane.hidden = true;
