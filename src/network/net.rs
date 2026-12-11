@@ -1847,28 +1847,32 @@ mod tests {
     /// A relay that answers its ping, turns the first connection to it away (404), and leaves those after it waiting:
     /// one that failed, and is being tried again.
     async fn turns_away_then_hangs() -> RelayUrl {
+        use std::sync::atomic::AtomicBool;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap()).parse().unwrap();
+        let turned_away = Arc::new(AtomicBool::new(false));
         tokio::spawn(async move {
-            let mut turned_away = false;
             while let Ok((mut s, _)) = l.accept().await {
-                let mut buf = [0; 4096];
-                let n = s.read(&mut buf).await.unwrap_or(0);
-                let status = if buf[..n].starts_with(b"GET /ping ") {
-                    "200 OK"
-                } else if !turned_away {
-                    turned_away = true;
-                    "404 Not Found"
-                } else {
-                    tokio::spawn(async move {
+                let turned_away = turned_away.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let status = if buf[..n].starts_with(b"GET /ping ") {
+                        "200 OK"
+                    } else if !turned_away.swap(true, Ordering::SeqCst) {
+                        "404 Not Found"
+                    } else {
                         let _held = s;
-                        std::future::pending::<()>().await
-                    });
-                    continue;
-                };
-                let head = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                let _ = s.write_all(head.as_bytes()).await;
+                        std::future::pending::<()>().await;
+                        return;
+                    };
+                    let head = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = s.write_all(head.as_bytes()).await;
+                });
             }
         });
         url
@@ -1880,7 +1884,8 @@ mod tests {
     async fn a_relay_not_reached_says_why_while_it_is_tried_again() {
         let relays = [turns_away_then_hangs().await];
         let probe = endpoint(&SecretKey::generate(), &relays, false, None, None).await.unwrap().endpoint;
-        let why = on_relay(&probe, Duration::from_secs(5)).await.unwrap_err();
+        // iroh's initial net_report probes can exceed 5s under parallel CI load before dialing the relay.
+        let why = on_relay(&probe, Duration::from_secs(15)).await.unwrap_err();
         // By now it is being tried again, and iroh reports no error.
         assert!(failure(&probe.home_relay_status().get()).is_none(), "tried again by now");
         probe.close().await;
