@@ -142,6 +142,176 @@ test("groupBoards separates active, 24h+ inactive (UI-only), and archived boards
   assert.match(expandedHtml, /aria-expanded="true"/);
 });
 
+const pollStart = 1_750_000_000_000;
+const settlePoll = () => new Promise(setImmediate);
+
+function mountPollingBoard(t, call, eventRows = []) {
+  const mod = loadBoardContext("en");
+  let now = pollStart;
+  let timer;
+  mod.Date = class extends Date { static now() { return now; } };
+  mod.window = new EventTarget();
+  mod.setInterval = (fn, ms) => { assert.equal(ms, 5000); timer = fn; };
+  const writes = [];
+  const listeners = {};
+  const pane = {
+    timeNodes: [],
+    addEventListener(name, fn) { listeners[name] = fn; },
+    set innerHTML(html) {
+      writes.push(html);
+      this.timeNodes = Array.from(html.matchAll(/data-board-(rel-time|stall-since)="([^"]+)">([^<]*)<\/span>/g),
+        ([, attr, timestamp, initial]) => ({
+          dataset: attr === "rel-time" ? { boardRelTime: timestamp } : { boardStallSince: timestamp },
+          updates: 0,
+          get textContent() { return initial; },
+          set textContent(value) { initial = value; this.updates++; },
+        }));
+    },
+    querySelectorAll(selector) {
+      if (selector === ".board-event-row") return eventRows;
+      return this.timeNodes.filter(el => selector.includes(
+        el.dataset.boardRelTime === undefined ? "[data-board-stall-since]" : "[data-board-rel-time]",
+      ));
+    },
+  };
+  mod.document = {
+    querySelector(selector) { return selector === "#board-content" ? pane : null; },
+    addEventListener() {},
+  };
+  const board = mod.mountBoard({ call });
+  board.enter();
+  t.after(() => board.leave());
+  const click = closest => listeners.click({ target: { closest } });
+  return {
+    board, pane, writes, click,
+    resize() { mod.window.dispatchEvent(new Event("resize")); },
+    async openBoard() {
+      await click(s => s === "[data-board-id]" ? { dataset: { boardId: "one" } } : null);
+      await settlePoll();
+    },
+    async poll() {
+      now += 5000;
+      timer();
+      await settlePoll();
+    },
+  };
+}
+
+test("list polling updates staggered minute labels in place and renders changed board data", async (t) => {
+  const items = Array.from({ length: 12 }, (_, i) => ({ board_id: String(i), updated_at: pollStart - i * 5000 }));
+  const { pane, poll, writes } = mountPollingBoard(t, () => items);
+  await settlePoll();
+  const before = writes.length;
+  const nodes = pane.timeNodes;
+  assert.equal(nodes.length, items.length);
+  for (let tick = 1; tick <= 12; tick++) {
+    await poll();
+    assert.equal(writes.length, before);
+    nodes.forEach((node, i) => {
+      const crossedMinute = tick + i >= 12;
+      assert.equal(node.textContent, crossedMinute ? "1m ago" : "Just now");
+      assert.equal(node.updates, crossedMinute ? 1 : 0);
+    });
+  }
+  // The timestamp changes while its displayed age and its position stay the same.
+  items[0].updated_at -= 1000;
+  await poll();
+  assert.equal(writes.length, before + 1);
+  assert.equal(pane.timeNodes[0].dataset.boardRelTime, String(items[0].updated_at));
+  items.push({ board_id: "new", updated_at: pollStart });
+  await poll();
+  assert.equal(writes.length, before + 2);
+  assert.match(writes.at(-1), /data-board-id="new"/);
+});
+
+test("list polling moves a board to the inactive group at 24 hours", async (t) => {
+  const items = [{ board_id: "quiet", updated_at: pollStart - 24 * 60 * 60 * 1000 + 5000 }];
+  const { poll, writes } = mountPollingBoard(t, () => items);
+  await settlePoll();
+  assert.match(writes.at(-1), /data-board-group="active"[\s\S]*data-board-id="quiet"/);
+  await poll();
+  assert.match(writes.at(-1), /data-board-group="inactive"[\s\S]*data-board-id="quiet"/);
+  assert.doesNotMatch(writes.at(-1), /data-board-group="active"/);
+});
+
+test("list polling preserves initial errors and loaded empty lists until a response changes them", async (t) => {
+  let result = new Error("offline");
+  const { board, poll, writes } = mountPollingBoard(t, () => {
+    if (result instanceof Error) return Promise.reject(result);
+    return result;
+  });
+  assert.equal(board.view().loading, true);
+  assert.match(writes.at(-1), /Loading boards/);
+  await settlePoll();
+  assert.match(writes.at(-1), /offline/);
+  const failed = writes.length;
+  await poll();
+  assert.equal(writes.length, failed);
+  result = [];
+  await poll();
+  assert.equal(writes.length, failed + 1);
+  assert.equal(board.view().loaded, true);
+  assert.match(writes.at(-1), /No boards yet/);
+  assert.doesNotMatch(writes.at(-1), /offline|Loading boards/);
+  await poll();
+  assert.equal(writes.length, failed + 1);
+  result = new Error("disconnected");
+  await poll();
+  assert.match(writes.at(-1), /disconnected/);
+  const retrying = writes.length;
+  await poll();
+  assert.equal(writes.length, retrying);
+  result = [{ board_id: "back" }];
+  await poll();
+  assert.equal(writes.length, retrying + 1);
+  assert.match(writes.at(-1), /data-board-id="back"/);
+  assert.doesNotMatch(writes.at(-1), /disconnected|Loading boards/);
+});
+
+test("detail polling updates stall duration in place and renders a new floor", async (t) => {
+  const detail = { board: { board_id: "one" }, stalled: true, stall_since: pollStart, events: [] };
+  const { openBoard, pane, poll, writes } = mountPollingBoard(t, op => op === "boards" ? [detail.board] : detail);
+  await openBoard();
+  const before = writes.length;
+  const node = pane.timeNodes[0];
+  assert.equal(node.textContent, "No progress since Just now");
+  for (let i = 0; i < 12; i++) await poll();
+  assert.equal(writes.length, before);
+  assert.equal(node.textContent, "No progress since 1m ago");
+  assert.equal(node.updates, 1);
+  detail.events.push({ seq: 1, body: "New floor" });
+  await poll();
+  assert.equal(writes.length, before + 1);
+  assert.match(writes.at(-1), /id="board-seq-1"[\s\S]*New floor/);
+});
+
+for (const trigger of ["resize", "poll"]) {
+  test(`a narrowed post becomes expandable on ${trigger} without replacing the row`, async (t) => {
+    const content = { scrollHeight: 180, clientHeight: 220 };
+    const classes = new Set();
+    const row = {
+      dataset: { seqRow: "1" },
+      classList: {
+        contains: name => classes.has(name),
+        toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+      },
+      querySelector(selector) { return selector === ".board-event-content" ? content : null; },
+    };
+    const detail = { board: { board_id: "one" }, events: [{ seq: 1, body: "Regular post" }] };
+    const ui = mountPollingBoard(t, op => op === "boards" ? [detail.board] : detail, [row]);
+    await ui.openBoard();
+    const before = ui.writes.length;
+    assert.match(ui.writes.at(-1), /data-seq-row="1" data-expanded="false"/);
+    assert.equal(classes.has("is-collapsible"), false);
+    content.scrollHeight = 320;
+    await ui[trigger]();
+    assert.equal(ui.writes.length, before);
+    assert.ok(classes.has("is-collapsible"));
+    await ui.click(s => s === ".board-event-row.is-collapsible" && classes.has("is-collapsible") ? row : null);
+    assert.match(ui.writes.at(-1), /data-seq-row="1" data-expanded="true"/);
+  });
+}
+
 test("board list rows align with group headings and retain their full-width hit area and divider", () => {
   const row = projectsCss.match(/^\.board-row\s*\{([^}]*)\}/m)?.[1] ?? "";
   assert.match(row, /(?:^|;)\s*padding:\s*12px 8px;[^}]*?padding-inline-start:\s*0;/);
@@ -664,6 +834,7 @@ test("task composer grows, remeasures a redrawn draft and shrinks after resize o
       } : null;
     },
     querySelector(selector) { return selector === ".board-create-input" ? input : null; },
+    querySelectorAll() { return []; },
   };
   mod.document = {
     querySelector(selector) { return selector === "#board-content" ? pane : null; },
