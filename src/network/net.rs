@@ -1844,17 +1844,20 @@ mod tests {
         assert!(joined.unreachable);
     }
 
-    /// A relay that answers its ping, turns the first connection to it away (404), and leaves those after it waiting:
-    /// one that failed, and is being tried again.
-    async fn turns_away_then_hangs() -> RelayUrl {
+    /// A relay that answers its ping, turns the first connection to it away (404) once `allow_404` is notified, and
+    /// leaves those after it waiting: one that failed, and is being tried again.
+    async fn turns_away_then_hangs() -> (RelayUrl, Arc<Notify>) {
         use std::sync::atomic::AtomicBool;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap()).parse().unwrap();
         let turned_away = Arc::new(AtomicBool::new(false));
+        let allow_404 = Arc::new(Notify::new());
+        let gate = allow_404.clone();
         tokio::spawn(async move {
             while let Ok((mut s, _)) = l.accept().await {
                 let turned_away = turned_away.clone();
+                let gate = gate.clone();
                 tokio::spawn(async move {
                     let mut buf = [0; 4096];
                     let n = s.read(&mut buf).await.unwrap_or(0);
@@ -1864,6 +1867,7 @@ mod tests {
                     let status = if buf[..n].starts_with(b"GET /ping ") {
                         "200 OK"
                     } else if !turned_away.swap(true, Ordering::SeqCst) {
+                        gate.notified().await;
                         "404 Not Found"
                     } else {
                         let _held = s;
@@ -1875,17 +1879,31 @@ mod tests {
                 });
             }
         });
-        url
+        (url, allow_404)
     }
 
     /// Why a machine isn't on its relay says what went wrong under "Failed to connect to relay server" (here, the
     /// relay's 404), and keeps saying it while the relay is tried again, which clears what iroh reports.
     #[tokio::test]
     async fn a_relay_not_reached_says_why_while_it_is_tried_again() {
-        let relays = [turns_away_then_hangs().await];
+        let (relay, allow_404) = turns_away_then_hangs().await;
+        let relays = [relay];
         let probe = endpoint(&SecretKey::generate(), &relays, false, None, None).await.unwrap().endpoint;
-        // iroh's initial net_report probes can exceed 5s under parallel CI load before dialing the relay.
-        let why = on_relay(&probe, Duration::from_secs(15)).await.unwrap_err();
+        // Wait for net_report to pick the relay before starting on_relay's 5s window (must stay below iroh's 10s dial
+        // timeout on the hung retry).
+        let mut status = probe.home_relay_status();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while status.get().is_empty() {
+                status.updated().await.unwrap();
+            }
+        })
+        .await
+        .expect("relay answered its ping");
+        let (why, ()) = tokio::join!(on_relay(&probe, Duration::from_secs(5)), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            allow_404.notify_one();
+        });
+        let why = why.unwrap_err();
         // By now it is being tried again, and iroh reports no error.
         assert!(failure(&probe.home_relay_status().get()).is_none(), "tried again by now");
         probe.close().await;
