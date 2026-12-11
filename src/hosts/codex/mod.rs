@@ -17,8 +17,34 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+thread_local! {
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_home<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
+    struct HomeGuard(Option<PathBuf>);
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            TEST_HOME.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    TEST_HOME.with(|slot| {
+        let prev = slot.replace(Some(dir.to_path_buf()));
+        let _guard = HomeGuard(prev);
+        f()
+    })
+}
+
 /// The Codex state folder, including an explicit CODEX_HOME override.
 pub fn home() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_HOME.with(|slot| slot.borrow().clone()) {
+        return dir;
+    }
     std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| crate::paths::user_home().join(".codex"))
 }
 
@@ -215,6 +241,31 @@ impl Record {
         self.session.exec = self.run.is_exec();
         self.offset == len
     }
+}
+
+/// Whether `pid` is Codex's background `app-server --managed-daemon` (used by `codex queue --resume`),
+/// which caches headless threads briefly after a turn with no interactive UI subscribed to drain `queue`.
+pub fn is_managed_daemon(pid: Option<u32>) -> bool {
+    is_managed_daemon_in(&home(), pid)
+}
+
+pub fn is_managed_daemon_in(codex_home: &Path, pid: Option<u32>) -> bool {
+    let Some(pid) = pid else { return false };
+    if crate::util::process_args(pid).is_some_and(|args| args.iter().any(|a| a == "--managed-daemon")) {
+        return true;
+    }
+    crate::hosts::agent::running_codex_of(Some(pid)).is_some()
+        && std::fs::read_to_string(codex_home.join("app-server-daemon").join("daemon.pid"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v["pid"].as_u64())
+            == Some(u64::from(pid))
+}
+
+/// Whether an interactive Codex client (TUI or desktop app, excluding the headless `--managed-daemon`)
+/// currently holds `id` live and drains its message queue without `--resume`.
+pub fn interactive_live(pid: Option<u32>, id: &str) -> bool {
+    !is_managed_daemon(pid) && still_live(pid, id)
 }
 
 /// A 0.162 thread's writer lock disappears on unload, before the next directory scan. Don't let a cached online row
@@ -597,6 +648,52 @@ mod tests {
 
         std::fs::write(f.0.join("auth.json"), json!({"tokens": {"account_id": "acct-new"}}).to_string()).unwrap();
         assert!(account_mismatch_in(&f.0, &path), "switched account must be detected as a mismatch");
+    }
+
+    #[test]
+    fn managed_daemon_pid_is_not_treated_as_an_interactive_live_writer() {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let f = Fixture::new();
+        let locks = f.0.join("thread-writer-locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        std::fs::write(locks.join(format!("{ID}.lock")), "").unwrap();
+
+        let bin_dir = f.0.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let codex_exe = bin_dir.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(std::env::current_exe().unwrap(), &codex_exe).unwrap();
+        let child = ChildGuard(
+            std::process::Command::new(&codex_exe)
+                .args(["--ignored", "--exact", "util::tests::runs_until_killed"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+
+        with_home(&f.0, || {
+            // Without `daemon.pid` (or `--managed-daemon`), a live `codex` process holding `{ID}.lock` is interactive.
+            assert!(still_live(Some(pid), ID));
+            assert!(interactive_live(Some(pid), ID));
+
+            // Once recorded as Codex's background `app-server-daemon`, `still_live` stays true for process/lock
+            // liveness, while `interactive_live` returns false so queue delivery passes `--resume`.
+            let daemon_dir = f.0.join("app-server-daemon");
+            std::fs::create_dir_all(&daemon_dir).unwrap();
+            std::fs::write(daemon_dir.join("daemon.pid"), json!({ "pid": pid }).to_string()).unwrap();
+            assert!(is_managed_daemon(Some(pid)));
+            assert!(still_live(Some(pid), ID));
+            assert!(!interactive_live(Some(pid), ID));
+        });
+        drop(child);
     }
 
     #[cfg(windows)]

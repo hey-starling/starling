@@ -128,6 +128,36 @@ fn build_alias_groups(
     map
 }
 
+/// Whether all work on a board has actually finished so historical unanswered side-edges no longer count as stalled.
+///
+/// On a multi-stage workflow board where future stages are created on demand, having every *so-far dispatched* stage
+/// in `Done` (e.g. `2/2` after `stage-2` on a 5-stage workflow) does NOT mean the board is complete — the workflow is
+/// only complete once every defined stage task has completed, or the Lead orchestrator has posted its closing summary
+/// after the last task update.
+fn is_board_work_complete(
+    tasks: &[BoardTask],
+    events: &[BoardEvent],
+    workflow: Option<&BoardWorkflowRun>,
+    alias_groups: &HashMap<String, HashSet<String>>,
+) -> bool {
+    if tasks.is_empty() || !tasks.iter().all(|t| t.state == BoardTaskState::Done) {
+        return false;
+    }
+    let Some(run) = workflow.filter(|r| r.stages.len() > 1) else {
+        return true;
+    };
+    let last_task_seq =
+        events.iter().rev().find(|ev| ev.kind == BoardEventKind::TaskUpsert).map(|ev| ev.seq).unwrap_or(0);
+    let lead_closed = run.lead_session.as_deref().filter(|s| !s.is_empty()).is_some_and(|lead| {
+        events.iter().any(|ev| {
+            ev.seq > last_task_seq
+                && ev.kind == BoardEventKind::Post
+                && addr_matches(&ev.author_addr, lead, alias_groups)
+        })
+    });
+    lead_closed || tasks.len() >= run.stages.len()
+}
+
 /// Single shared waiting-edge and 10-minute stall detector used by both `Boards` and `BoardDetail`.
 ///
 /// Under a `board_id`, a non-FYI message (`wake == true`) from A to B is cleared as soon as ANY of:
@@ -138,11 +168,12 @@ pub(crate) fn compute_waiting_and_stall(
     messages: &[MessageRecord],
     events: &[BoardEvent],
     tasks: &[BoardTask],
+    workflow: Option<&BoardWorkflowRun>,
     alias_groups: &HashMap<String, HashSet<String>>,
     now: i64,
 ) -> (Vec<BoardWaitingEdge>, bool, Option<i64>) {
-    // Once every task on the board is done, the board is complete — never flag historical edges as stalled.
-    if !tasks.is_empty() && tasks.iter().all(|t| t.state == BoardTaskState::Done) {
+    // Once all work on the board is complete, never flag historical edges as stalled.
+    if is_board_work_complete(tasks, events, workflow, alias_groups) {
         return (Vec::new(), false, None);
     }
     // Track which message IDs already have a reply in `messages`.
@@ -241,8 +272,10 @@ fn detect_board_auth_error(
     messages: &[MessageRecord],
     events: &[BoardEvent],
     tasks: &[BoardTask],
+    workflow: Option<&BoardWorkflowRun>,
+    alias_groups: &HashMap<String, HashSet<String>>,
 ) -> Option<BoardAuthError> {
-    if !tasks.is_empty() && tasks.iter().all(|t| t.state == BoardTaskState::Done) {
+    if is_board_work_complete(tasks, events, workflow, alias_groups) {
         return None;
     }
     let mut latest: Option<BoardAuthError> = None;
@@ -839,8 +872,10 @@ impl Daemon {
             let messages = g.store.board_messages(&b.board_id).unwrap_or_default();
             let events = g.store.board_events(&b.board_id, None, None).unwrap_or_default();
             let tasks = g.store.board_tasks(&b.board_id).unwrap_or_default();
+            let workflow = self.load_workflow_run(&g, &b.board_id);
             let alias_groups = build_alias_groups(&messages, &extra_aliases);
-            let (_, stalled, _) = compute_waiting_and_stall(&messages, &events, &tasks, &alias_groups, now);
+            let (_, stalled, _) =
+                compute_waiting_and_stall(&messages, &events, &tasks, workflow.as_ref(), &alias_groups, now);
             let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
             let has_pending_decision = active_pending_decision(b.state, &events).is_some();
             let pending_count =
@@ -849,7 +884,7 @@ impl Daemon {
                     + u32::from(has_pending_decision);
             let last_at = last_activity_at(b, &messages);
             let auth_error = if b.state == BoardState::Active {
-                detect_board_auth_error(&messages, &events, &tasks).is_some()
+                detect_board_auth_error(&messages, &events, &tasks, workflow.as_ref(), &alias_groups).is_some()
             } else {
                 false
             };
@@ -913,7 +948,7 @@ impl Daemon {
 
         let workflow = self.load_workflow_run(&g, board_id);
         let (waiting, stalled, stall_since) =
-            compute_waiting_and_stall(&messages, &all_events, &raw_tasks, &alias_groups, now);
+            compute_waiting_and_stall(&messages, &all_events, &raw_tasks, workflow.as_ref(), &alias_groups, now);
 
         let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
         let pending_items: Vec<AttentionItem> = attention
@@ -926,7 +961,7 @@ impl Daemon {
         let pending_count = pending_items.len() as u32 + u32::from(has_pending_decision);
         let last_at = last_activity_at(&board, &messages);
         let auth_error = if board.state == BoardState::Active {
-            detect_board_auth_error(&messages, &all_events, &raw_tasks)
+            detect_board_auth_error(&messages, &all_events, &raw_tasks, workflow.as_ref(), &alias_groups)
         } else {
             None
         };
@@ -1885,7 +1920,7 @@ impl Daemon {
     pub(super) fn board_advance(self: &Arc<Self>, board_id: String, action: String) -> Result<BoardDetail> {
         let lang = self.lang();
         let is_bounce = action.trim().eq_ignore_ascii_case("bounce");
-        let (run, summary) = {
+        let (run, summary, latest_context) = {
             let g = self.lock_inner();
             let Some(run) = self.load_workflow_run(&g, &board_id) else {
                 bail!("{}", lang.pick("这块看板没有绑定工作流", "This board has no attached workflow"));
@@ -1893,16 +1928,41 @@ impl Daemon {
             let Some(summary) = g.store.board_summary(&board_id)? else {
                 bail!("board not found: {board_id}");
             };
-            (run, summary)
+            let latest_context = g.store.board_events(&board_id, None, None).ok().and_then(|evs| {
+                evs.into_iter().rev().find(|ev| ev.kind == BoardEventKind::TaskUpsert).map(|ev| {
+                    let task_tag = ev
+                        .control
+                        .as_ref()
+                        .and_then(|c| {
+                            let tid = c.get("task_id").and_then(Value::as_str)?;
+                            let st = c.get("state").and_then(Value::as_str).unwrap_or("");
+                            Some(if st.is_empty() { tid.to_string() } else { format!("`{tid}` 状态为 `{st}`") })
+                        })
+                        .unwrap_or_default();
+                    let sum = extract_board_summary(&ev.body, BOARD_WAKE_SUMMARY_MAX_CHARS);
+                    (ev.seq, task_tag, sum)
+                })
+            });
+            (run, summary, latest_context)
         };
         let title = summary.title.clone();
-        let instruction = if is_bounce {
+        let mut instruction = if is_bounce {
             format!(
-                "主人在看板「{title}」(`board_id: \"{board_id}\"`) 点击了「打回修改」，请查看黑板最新记录并派发上一阶段修改。"
+                "主人在看板「{title}」(`board_id: \"{board_id}\"`) 点击了「打回修改」，请按工作流将上一阶段发回原会话修改（无需调用 `board(read)`）。"
             )
         } else {
-            format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 确认推进，请查看黑板最新记录并派发下一阶段。")
+            format!(
+                "主人在看板「{title}」(`board_id: \"{board_id}\"`) 触发了继续推进，请按工作流直接派发下一阶段或重试当前停滞阶段（无需调用 `board(read)`）。"
+            )
         };
+        if let Some((seq, task_tag, sum)) = latest_context {
+            if !task_tag.is_empty() {
+                instruction.push_str(&format!("\n\n最新阶段事件：`#{seq}`（{task_tag}）。"));
+            }
+            if !sum.is_empty() {
+                instruction.push_str(&format!("\n本阶段核心结论摘要：\n{sum}"));
+            }
+        }
         self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人指示：{title}"));
         self.board_detail(&board_id)
     }
@@ -4790,5 +4850,140 @@ mod tests {
             "upgraded workflow skill must route owner decisions via board decision: {upgraded}"
         );
         assert!(upgraded.contains("保留用户自定义职责文本"), "user custom stage instructions must stay intact");
+    }
+
+    #[test]
+    fn multi_stage_workflow_flags_stall_and_auth_error_between_completed_early_stages_until_closed() {
+        let d = Arc::new(test_daemon(Config::default()));
+        reg(&d, "codex:lead", "lead", "/tmp/lead", "codex");
+        reg(&d, "agy:s1", "worker1", "/tmp/w1", "agy");
+        reg(&d, "codex:s2", "worker2", "/tmp/w2", "codex");
+
+        let created: BoardDetail = serde_json::from_value(
+            d.board_action(
+                "codex:lead".into(),
+                BoardRequestAction::Create {
+                    title: "5-stage workflow".into(),
+                    goal: String::new(),
+                    tasks: Vec::new(),
+                    op_id: Some("op-wf-create".into()),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let bid = created.board.board_id.clone();
+        let t0 = created.board.updated_at + 1000;
+
+        let make_stage = |name: &str| crate::config::WorkflowStage {
+            name: name.into(),
+            agent: "codex".into(),
+            model: None,
+            instructions: String::new(),
+            skills: Vec::new(),
+            confirm_before_next: false,
+        };
+        let run = BoardWorkflowRun {
+            project: "starling".into(),
+            workflow_id: Some("wf-5".into()),
+            workflow_name: "Dev Flow".into(),
+            stages: vec![
+                make_stage("stage-1"),
+                make_stage("stage-2"),
+                make_stage("stage-3"),
+                make_stage("stage-4"),
+                make_stage("stage-5"),
+            ],
+            current_stage: 1,
+            awaiting_confirm: false,
+            bounce_rounds: 0,
+            lead_session: Some(d.addr("lead")),
+            worktree: None,
+            branch: None,
+            skill_md: None,
+        };
+        {
+            let g = d.lock_inner();
+            d.save_workflow_run(&g, &bid, &run).unwrap();
+            for (idx, (tid, author)) in [("stage-1", "worker1"), ("stage-2", "worker2")].into_iter().enumerate() {
+                g.store
+                    .append_board_event(&BoardEventInput {
+                        board_id: &bid,
+                        op_id: &format!("op-done-{tid}"),
+                        author_addr: &d.addr(author),
+                        author_key: &d.own_key(),
+                        caller_aliases: &[],
+                        is_local_owner: false,
+                        kind: BoardEventKind::TaskUpsert,
+                        body: &format!("**{tid} passed**\n---\ndetails"),
+                        task: Some(&BoardTaskUpdate {
+                            task_id: tid.into(),
+                            title: Some(tid.into()),
+                            assignee: Some(d.addr(author)),
+                            state: Some(BoardTaskState::Done),
+                            note: None,
+                        }),
+                        meta: None,
+                        decision: None,
+                        decision_reply: None,
+                        archived: None,
+                        files: &[],
+                        now: t0 + (idx as i64) * 1000,
+                    })
+                    .unwrap();
+            }
+        }
+
+        // System sent a Lead wakeup message after `stage-2` turned `done`, and Lead never responded.
+        let wake_at = t0 + 2500;
+        record_board_msg(&d, "m-lead-wake", &d.addr("terminal"), &d.addr("lead"), &bid, wake_at, true, None);
+        {
+            let g = d.lock_inner();
+            let why =
+                Why::new("turn_failed", "unauthorized: token_expired").with("reason", "unauthorized: token_expired");
+            g.store.status("m-lead-wake", "turn_failed", wake_at + 500, &why).unwrap();
+        }
+
+        // Even though `board_tasks` currently has 2/2 `Done` tasks, stages 3..5 haven't started and Lead hasn't closed:
+        // both `stalled` and `auth_error` MUST be surfaced instead of prematurely treating the board as complete.
+        let stalled_detail = d.board_detail_with(&bid, None, None, None, wake_at + STALL_MS).unwrap();
+        assert_eq!(stalled_detail.board.done_tasks, 2);
+        assert_eq!(stalled_detail.board.total_tasks, 2);
+        assert_eq!(stalled_detail.waiting.len(), 1);
+        assert!(stalled_detail.stalled, "2/2 done on a 5-stage workflow must still report stalled Lead wakeup");
+        assert!(stalled_detail.auth_error.is_some(), "auth_error must not be suppressed mid-workflow");
+
+        let list = d.boards_at(false, wake_at + STALL_MS).unwrap();
+        assert!(list[0].stalled);
+        assert!(list[0].auth_error);
+
+        // Once Lead posts its closing summary after the final task update (e.g. a shorter branch finished), the board
+        // is complete and historical edges/errors clear.
+        {
+            let g = d.lock_inner();
+            g.store
+                .append_board_event(&BoardEventInput {
+                    board_id: &bid,
+                    op_id: "op-lead-close",
+                    author_addr: &d.addr("lead"),
+                    author_key: &d.own_key(),
+                    caller_aliases: &[],
+                    is_local_owner: false,
+                    kind: BoardEventKind::Post,
+                    body: "All required stages complete.",
+                    task: None,
+                    meta: None,
+                    decision: None,
+                    decision_reply: None,
+                    archived: None,
+                    files: &[],
+                    now: wake_at + 5000,
+                })
+                .unwrap();
+        }
+        let closed_detail = d.board_detail_with(&bid, None, None, None, wake_at + STALL_MS + 10_000).unwrap();
+        assert!(!closed_detail.stalled);
+        assert!(closed_detail.waiting.is_empty());
+        assert!(closed_detail.auth_error.is_none());
     }
 }

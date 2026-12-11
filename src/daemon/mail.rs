@@ -1166,10 +1166,19 @@ impl Daemon {
             return ("queued".into(), "queued: Reason didn't take the last delivery; it is retried shortly".into());
         }
         let has = |bin: &str| !l.push_failed && agent::find_bin(bin).is_some();
-        // Put back on for mail that came while it was offline, and no Codex has it open yet: what is queued resumes it.
-        let resume = l.resuming.clone().filter(|_| {
-            !self.headless && !l.reg.agent_session_id.as_deref().is_some_and(|id| codex::still_live(l.reg.pid, id))
-        });
+        // Put back on for mail that came while it was offline (or held only by Codex's headless `--managed-daemon`),
+        // and no interactive Codex client has it open yet: what is queued resumes it.
+        let resume = if self.headless
+            || l.reg.agent_session_id.as_deref().is_some_and(|id| codex::interactive_live(l.reg.pid, id))
+        {
+            None
+        } else {
+            l.resuming.clone().or_else(|| {
+                (l.reg.agent == "codex" && codex::is_managed_daemon(l.reg.pid))
+                    .then(|| agent::codex_bin(l.reg.pid))
+                    .flatten()
+            })
+        };
         let codex = match &resume {
             _ if self.headless => None,
             Some(bin) => Some(bin.clone()),
@@ -1653,7 +1662,7 @@ impl Daemon {
                         (!l.hooked && l.conn.is_none()).then(|| (l.reg.pid, l.reg.agent_session_id.clone()))
                     };
                     if let Some((pid, Some(id))) = without_mcp
-                        && (!crate::hosts::codex::still_live(pid, &id) || seen::codex_exec(&id))
+                        && (!crate::hosts::codex::interactive_live(pid, &id) || seen::codex_exec(&id))
                     {
                         return Err("Codex thread is no longer an interactive live writer; kept in its inbox".into());
                     }
@@ -1767,7 +1776,10 @@ impl Daemon {
                     }
                 }
                 // Put back on only to be resumed for its mail: not to wait for, but placed anew.
-                if g.live.get(key).is_some_and(|l| l.resuming.is_some()) {
+                if g.live.get(key).is_some_and(|l| {
+                    (l.resuming.is_some() || codex::is_managed_daemon(l.reg.pid))
+                        && !l.reg.agent_session_id.as_deref().is_some_and(|id| codex::interactive_live(l.reg.pid, id))
+                }) {
                     self.resume_failed(g, key, &why);
                     return;
                 }

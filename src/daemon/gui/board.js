@@ -1209,6 +1209,10 @@ function renderBoardDetailHtml(
   if (stalled && !authError) {
     const stallTitle = boardT("协作可能已停滞", "Board may be stalled");
     const sinceAttr = stallSince > 0 ? ` data-board-stall-since="${stallSince}"` : "";
+    const stallActionHtml =
+      workflow && !isArchived && !decisionView
+        ? `<button type="button" class="secondary board-banner-action" data-board-action="advance-next">${esc(boardT("继续推进", "Resume"))}</button>`
+        : "";
     bannersHtml += `
       <div class="board-banner board-banner-stall" data-board-banner="stall" role="status">
         <span class="board-status-dot is-warn" aria-hidden="true"></span>
@@ -1217,6 +1221,7 @@ function renderBoardDetailHtml(
           <span class="board-dot-sep">·</span>
           <span class="board-banner-detail"${sinceAttr}>${esc(formatBoardStallDetail(stallSince, now))}</span>
         </span>
+        ${stallActionHtml}
       </div>
     `;
   }

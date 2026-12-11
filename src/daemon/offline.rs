@@ -1140,4 +1140,82 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
+
+    /// When `wake_offline` resumes a Codex thread on Codex's background `app-server --managed-daemon`, its shared MCP
+    /// server registers the thread under the managed-daemon PID while `{THREAD}.lock` remains cached for ~1-2 minutes
+    /// after the turn finishes. Follow-up wake mail arriving during that cache window must still pass `--resume` to
+    /// `codex queue` so the headless thread actually runs another turn instead of stranding the message in the queue.
+    #[tokio::test]
+    async fn follow_up_mail_while_managed_daemon_caches_resumed_thread_keeps_resume_flag() {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let (project, runs, bin) = lab(RESUMES);
+        let root = project.parent().unwrap();
+        let codex_home = root.join("codex-home");
+        std::fs::create_dir_all(codex_home.join("thread-writer-locks")).unwrap();
+        std::fs::create_dir_all(codex_home.join("app-server-daemon")).unwrap();
+        std::fs::write(codex_home.join("thread-writer-locks").join(format!("{THREAD}.lock")), "").unwrap();
+
+        let daemon_bin_dir = root.join("managed-bin");
+        std::fs::create_dir_all(&daemon_bin_dir).unwrap();
+        let codex_exe = daemon_bin_dir.join("codex");
+        std::fs::copy(std::env::current_exe().unwrap(), &codex_exe).unwrap();
+        let managed = ChildGuard(
+            std::process::Command::new(&codex_exe)
+                .args(["--ignored", "--exact", "util::tests::runs_until_killed"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let managed_pid = managed.0.id();
+        std::fs::write(codex_home.join("app-server-daemon").join("daemon.pid"), format!("{{\"pid\":{managed_pid}}}"))
+            .unwrap();
+
+        let (d, bob) = daemon(&project, codex(&bin));
+        let key = offline(&d, &project);
+
+        // 1. First message wakes the offline thread via `codex queue --resume`.
+        let first = from("bob", "api-codex", "stage-1 done", None);
+        d.receive(bob.public(), first.clone()).unwrap();
+        once(&d, &first.id, |r| r.status == "handed_to_session").await;
+
+        // 2. During that turn, Codex's managed-daemon MCP connection registers the session with `pid = managed_pid`.
+        let mcp_reg = SessionReg {
+            agent: "codex".into(),
+            agent_session_id: Some(THREAD.into()),
+            pid: Some(managed_pid),
+            tier: Tier::Push,
+            name: None,
+            ..SessionReg::at(&key, project.display().to_string())
+        };
+        d.register(Some(77), mcp_reg, super::GitInfo::default()).unwrap();
+
+        // 3. Within the idle cache window (still in `g.live`, `{THREAD}.lock` still held by `managed_pid`), a second
+        //    wake message arrives (`stage-2 done`). Delivery must STILL pass `--resume`.
+        let second = from("bob", "api-codex", "stage-2 done", None);
+        crate::hosts::codex::with_home(&codex_home, || {
+            d.receive(bob.public(), second.clone()).unwrap();
+        });
+        once(&d, &second.id, |r| r.status == "handed_to_session").await;
+
+        let queue_calls: Vec<Vec<String>> = runs_with(&runs)
+            .into_iter()
+            .filter(|a| {
+                a.first().map(String::as_str) == Some("queue") && a.get(1).map(String::as_str) == Some("--thread")
+            })
+            .collect();
+        assert_eq!(queue_calls.len(), 2, "expected 2 codex queue deliveries: {queue_calls:?}");
+        assert_eq!(queue_calls[1][..5], ["queue", "--thread", THREAD, "--resume", "--message"]);
+        assert!(queue_calls[1][5..].join("\n").contains("stage-2 done"));
+
+        drop(managed);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
