@@ -3504,15 +3504,17 @@ mod tests {
     fn same_title_stages_resolve_selected_skills_against_current_installations() {
         let home = std::env::temp_dir().join(format!("board-stage-skills-{}", Ulid::generate()));
         let install = |dir: &str, body: &str| {
-            let dir = home.join(dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let path = dir.join("SKILL.md");
+            let mut path = home.clone();
+            path.extend(dir.split('/'));
+            std::fs::create_dir_all(&path).unwrap();
+            let path = path.join("SKILL.md");
             std::fs::write(&path, body).unwrap();
             path.display().to_string()
         };
         let first_path =
             install(".agents/skills/reviewer", "---\nname: code-review\ndescription: >\n  Review the changes.\n---");
         let second_path = install(".codex/skills/other", "---\nname: CODE-REVIEW\n---");
+        let third_path = install(".gemini/config/skills/agy-review", "---\nname: code-review\n---");
         install(".claude/skills/check-format", "# No frontmatter");
         install(".cursor/skills/starling", &crate::skill());
         let stages: Vec<crate::config::WorkflowStage> = serde_json::from_value(serde_json::json!([
@@ -3524,7 +3526,7 @@ mod tests {
 
         let catalog = super::super::discover_local_skills(&home);
         assert_eq!(catalog.len(), 2);
-        assert_eq!(catalog[1].sources, ["Agents", "Codex"]);
+        assert_eq!(catalog[1].sources, ["Agents", "Codex", "AGY"]);
         assert_eq!(catalog[1].description, "Review the changes.");
         assert_eq!(catalog[1].path, first_path);
         let prompt = |id| {
@@ -3539,10 +3541,13 @@ mod tests {
         std::fs::remove_file(&first_path).unwrap();
         let retry = prompt("stage-1");
         assert!(retry.contains(&second_path) && !retry.contains(&first_path));
+        std::fs::remove_file(&second_path).unwrap();
+        let fallback = prompt("stage-1");
+        assert!(fallback.contains(&third_path) && !fallback.contains(&second_path));
         assert!(!prompt("stage-3").contains("SKILL.md"));
         assert!(stage_for_task_id(&stages, "Review").is_none());
         let markdown = Daemon::render_stages_as_skill("Review", &stages);
-        assert!(markdown.contains("code-review") && !markdown.contains(&second_path));
+        assert!(markdown.contains("code-review") && !markdown.contains(&third_path));
         std::fs::remove_dir_all(home).unwrap();
     }
 

@@ -73,14 +73,16 @@ pub const OPEN_FILES: u64 = 4096;
 /// Search user-level installations in precedence order. Keep the first path and all source labels.
 fn discover_local_skills(home: &std::path::Path) -> Vec<LocalSkillOption> {
     let mut skills = std::collections::BTreeMap::new();
-    for (source, folder) in [
-        ("Agents", ".agents/skills"),
-        ("Claude", ".claude/skills"),
-        ("Codex", ".codex/skills"),
-        ("AGY", ".gemini/config/skills"),
-        ("Cursor", ".cursor/skills"),
+    for (source, parts) in [
+        ("Agents", &[".agents", "skills"][..]),
+        ("Claude", &[".claude", "skills"]),
+        ("Codex", &[".codex", "skills"]),
+        ("AGY", &[".gemini", "config", "skills"]),
+        ("Cursor", &[".cursor", "skills"]),
     ] {
-        let Ok(entries) = std::fs::read_dir(home.join(folder)) else { continue };
+        let mut folder = home.to_path_buf();
+        folder.extend(parts);
+        let Ok(entries) = std::fs::read_dir(folder) else { continue };
         let mut dirs: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
         dirs.sort();
         for dir in dirs {
