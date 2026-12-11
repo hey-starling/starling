@@ -168,12 +168,12 @@ pub(crate) fn compute_waiting_and_stall(
     messages: &[MessageRecord],
     events: &[BoardEvent],
     tasks: &[BoardTask],
-    workflow: Option<&BoardWorkflowRun>,
+    work_complete: bool,
     alias_groups: &HashMap<String, HashSet<String>>,
     now: i64,
 ) -> (Vec<BoardWaitingEdge>, bool, Option<i64>) {
     // Once all work on the board is complete, never flag historical edges as stalled.
-    if is_board_work_complete(tasks, events, workflow, alias_groups) {
+    if work_complete {
         return (Vec::new(), false, None);
     }
     // Track which message IDs already have a reply in `messages`.
@@ -271,11 +271,9 @@ pub(crate) fn compute_waiting_and_stall(
 fn detect_board_auth_error(
     messages: &[MessageRecord],
     events: &[BoardEvent],
-    tasks: &[BoardTask],
-    workflow: Option<&BoardWorkflowRun>,
-    alias_groups: &HashMap<String, HashSet<String>>,
+    work_complete: bool,
 ) -> Option<BoardAuthError> {
-    if is_board_work_complete(tasks, events, workflow, alias_groups) {
+    if work_complete {
         return None;
     }
     let mut latest: Option<BoardAuthError> = None;
@@ -411,11 +409,66 @@ fn stage_for_task_id<'a>(
     stages: &'a [crate::config::WorkflowStage],
     task_id: &str,
 ) -> Option<&'a crate::config::WorkflowStage> {
+    stages.get(stage_index_for_task_id(task_id)?)
+}
+
+fn stage_index_for_task_id(task_id: &str) -> Option<usize> {
     let number = task_id.strip_prefix("stage-")?;
     if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    stages.get(number.parse::<usize>().ok()?.checked_sub(1)?)
+    number.parse::<usize>().ok()?.checked_sub(1)
+}
+
+fn summarize_board_steps(
+    tasks: &[BoardTask],
+    stages: &[crate::config::WorkflowStage],
+    work_complete: bool,
+) -> Vec<BoardStepSummary> {
+    let current = tasks
+        .iter()
+        .filter_map(|task| {
+            let priority = match task.state {
+                BoardTaskState::Active => 3,
+                BoardTaskState::Review => 2,
+                BoardTaskState::Blocked => 1,
+                _ => return None,
+            };
+            Some(((priority, task.updated_at, task.last_seq), task.task_id.as_str()))
+        })
+        .max()
+        .map(|(_, id)| id);
+
+    let mut dispatched = vec![None; stages.len()];
+    let mut extra = Vec::new();
+    for task in tasks {
+        let step = BoardStepSummary {
+            id: task.task_id.clone(),
+            title: task.title.clone(),
+            state: task.state,
+            current: !work_complete && current == Some(&task.task_id),
+        };
+        if let Some(slot) = stage_index_for_task_id(&task.task_id).and_then(|i| dispatched.get_mut(i)) {
+            *slot = Some(step);
+        } else {
+            extra.push(step);
+        }
+    }
+    dispatched
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, step)| {
+            step.or_else(|| {
+                (!work_complete).then(|| BoardStepSummary {
+                    id: format!("stage-{}", i + 1),
+                    title: stages[i].name.clone(),
+                    state: BoardTaskState::Queued,
+                    current: false,
+                })
+            })
+        })
+        .chain(extra)
+        .collect()
 }
 
 fn resolve_stage_skills(names: &[String], home: &Path) -> Vec<(String, Option<String>)> {
@@ -874,17 +927,19 @@ impl Daemon {
             let tasks = g.store.board_tasks(&b.board_id).unwrap_or_default();
             let workflow = self.load_workflow_run(&g, &b.board_id);
             let alias_groups = build_alias_groups(&messages, &extra_aliases);
+            b.work_complete = is_board_work_complete(&tasks, &events, workflow.as_ref(), &alias_groups);
             let (_, stalled, _) =
-                compute_waiting_and_stall(&messages, &events, &tasks, workflow.as_ref(), &alias_groups, now);
+                compute_waiting_and_stall(&messages, &events, &tasks, b.work_complete, &alias_groups, now);
             let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
-            let has_pending_decision = active_pending_decision(b.state, &events).is_some();
+            let decision = active_pending_decision(b.state, &events);
+            let has_pending_decision = decision.is_some();
             let pending_count =
                 attention.items.iter().filter(|item| attention_item_matches_board(item, &msg_ids, &asks_guard)).count()
                     as u32
                     + u32::from(has_pending_decision);
             let last_at = last_activity_at(b, &messages);
             let auth_error = if b.state == BoardState::Active {
-                detect_board_auth_error(&messages, &events, &tasks, workflow.as_ref(), &alias_groups).is_some()
+                detect_board_auth_error(&messages, &events, b.work_complete).is_some()
             } else {
                 false
             };
@@ -892,6 +947,13 @@ impl Daemon {
             b.auth_error = auth_error;
             b.pending_count = pending_count;
             b.has_pending_decision = has_pending_decision;
+            b.pending_decision_task_id = decision.and_then(|d| d.decision.task_id);
+            let stages = workflow.as_ref().map_or(&[][..], |run| run.stages.as_slice());
+            b.steps = summarize_board_steps(&tasks, stages, b.work_complete);
+            if let Some(run) = workflow {
+                b.project = Some(run.project);
+                b.workflow_name = Some(run.workflow_name);
+            }
             // UI-only grouping flag: never written to SQLite.
             b.inactive =
                 b.state == BoardState::Active && pending_count == 0 && now.saturating_sub(last_at) >= INACTIVE_MS;
@@ -947,8 +1009,9 @@ impl Daemon {
         let (_, latest_stand_in) = stand_in_maps(&messages);
 
         let workflow = self.load_workflow_run(&g, board_id);
+        let work_complete = is_board_work_complete(&raw_tasks, &all_events, workflow.as_ref(), &alias_groups);
         let (waiting, stalled, stall_since) =
-            compute_waiting_and_stall(&messages, &all_events, &raw_tasks, workflow.as_ref(), &alias_groups, now);
+            compute_waiting_and_stall(&messages, &all_events, &raw_tasks, work_complete, &alias_groups, now);
 
         let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
         let pending_items: Vec<AttentionItem> = attention
@@ -961,7 +1024,7 @@ impl Daemon {
         let pending_count = pending_items.len() as u32 + u32::from(has_pending_decision);
         let last_at = last_activity_at(&board, &messages);
         let auth_error = if board.state == BoardState::Active {
-            detect_board_auth_error(&messages, &all_events, &raw_tasks, workflow.as_ref(), &alias_groups)
+            detect_board_auth_error(&messages, &all_events, work_complete)
         } else {
             None
         };
@@ -3318,6 +3381,11 @@ mod tests {
                 has_pending_decision: false,
                 stalled: false,
                 auth_error: false,
+                steps: Vec::new(),
+                work_complete: false,
+                pending_decision_task_id: None,
+                project: None,
+                workflow_name: None,
             },
             tasks: Vec::new(),
             events: vec![BoardEvent {
@@ -4461,6 +4529,7 @@ mod tests {
         let list = d.boards(false).unwrap();
         let row = list.iter().find(|b| b.board_id == bid).unwrap();
         assert!(row.has_pending_decision);
+        assert_eq!(row.pending_decision_task_id.as_deref(), Some("stage-2"));
         assert_eq!(row.pending_count, 1);
 
         // Submitting per-issue answers records DecisionReply and clears pending_decision.
@@ -4492,6 +4561,7 @@ mod tests {
             .unwrap();
         assert!(!after.board.has_pending_decision);
         assert!(after.pending_decision.is_none());
+        assert!(d.boards(false).unwrap()[0].pending_decision_task_id.is_none());
         let reply_ev = after.events.last().unwrap();
         assert_eq!(reply_ev.kind, BoardEventKind::DecisionReply);
         let reply: BoardDecisionReply = serde_json::from_value(reply_ev.control.clone().unwrap()).unwrap();
@@ -4853,6 +4923,45 @@ mod tests {
     }
 
     #[test]
+    fn board_steps_follow_dispatched_tasks_and_keep_the_blocked_review_on_rework() {
+        let stages = serde_json::from_value::<Vec<crate::config::WorkflowStage>>(serde_json::json!([
+            {"name":"Plan"}, {"name":"Review"}, {"name":"Build"}
+        ]))
+        .unwrap();
+        let task = |id: &str, state, seq| BoardTask {
+            board_id: "b".into(),
+            task_id: id.into(),
+            title: id.into(),
+            state,
+            assignee: String::new(),
+            note: String::new(),
+            last_seq: seq,
+            updated_at: seq,
+        };
+        let mut tasks = [
+            task("custom", BoardTaskState::Queued, 1),
+            task("stage-2", BoardTaskState::Active, 3),
+            task("stage-1", BoardTaskState::Done, 2),
+        ];
+        let steps = summarize_board_steps(&tasks, &stages, false);
+        assert_eq!(
+            steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["stage-1", "stage-2", "stage-3", "custom"]
+        );
+        assert!(steps[1].current);
+        assert_eq!(steps[2].title, "Build");
+        assert_eq!(steps[2].state, BoardTaskState::Queued);
+        tasks[1].state = BoardTaskState::Blocked;
+        tasks[2].state = BoardTaskState::Active;
+        let steps = summarize_board_steps(&tasks, &stages, false);
+        assert!(steps[0].current);
+        assert!(!steps[1].current);
+        assert_eq!(steps[1].state, BoardTaskState::Blocked);
+        let steps = summarize_board_steps(&tasks, &[], false);
+        assert_eq!(steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["custom", "stage-2", "stage-1"]);
+    }
+
+    #[test]
     fn multi_stage_workflow_flags_stall_and_auth_error_between_completed_early_stages_until_closed() {
         let d = Arc::new(test_daemon(Config::default()));
         reg(&d, "codex:lead", "lead", "/tmp/lead", "codex");
@@ -4982,6 +5091,11 @@ mod tests {
         let list = d.boards_at(false, wake_at + STALL_MS).unwrap();
         assert!(list[0].stalled);
         assert!(list[0].auth_error);
+        assert!(!list[0].work_complete);
+        assert_eq!(list[0].steps.len(), 5);
+        assert!(list[0].steps.iter().all(|s| !s.current));
+        assert_eq!(list[0].project.as_deref(), Some("starling"));
+        assert_eq!(list[0].workflow_name.as_deref(), Some("Dev Flow"));
 
         // Once Lead posts its closing summary after the final task update (e.g. a shorter branch finished), the board
         // is complete and historical edges/errors clear.
@@ -5011,5 +5125,9 @@ mod tests {
         assert!(!closed_detail.stalled);
         assert!(closed_detail.waiting.is_empty());
         assert!(closed_detail.auth_error.is_none());
+        let closed = &d.boards(false).unwrap()[0];
+        assert!(closed.work_complete);
+        assert_eq!(closed.steps.len(), 2);
+        assert!(closed.steps.iter().all(|s| s.state == BoardTaskState::Done && !s.current));
     }
 }

@@ -375,50 +375,110 @@ function renderBoardMarkdown(text, esc = boardDefaultEsc) {
   return blocks.join("");
 }
 
+function resolveBoardStatus(board, steps) {
+  if (board.state === "archived") return ["quiet", boardT("已归档", "Archived")];
+  if (board.auth_error) return ["auth-error", boardT("认证异常 · 已暂停", "Auth error · Paused")];
+  if (board.has_pending_decision) return ["decision", boardT("待你决策", "Needs decision")];
+  const states = new Set(steps.map((step) => step.state));
+  if (states.has("active")) return ["running", formatTaskStateLabel("active")];
+  if (states.has("blocked")) return ["blocked", boardT("已阻塞", "Blocked")];
+  if (board.stalled) return ["warn", boardT("可能停滞", "Stalled")];
+  if (states.has("review")) return ["warn", formatTaskStateLabel("review")];
+  if (board.work_complete) return ["done", formatTaskStateLabel("done")];
+  if (board.inactive) return ["quiet", boardT("已沉寂", "Inactive")];
+  if (states.has("done") || (!steps.length && board.done_tasks > 0)) {
+    return ["running", formatTaskStateLabel("active")];
+  }
+  return [steps.length || board.total_tasks > 0 ? "queued" : "quiet", formatTaskStateLabel("queued")];
+}
+
+function visibleBoardStepIndexes(steps) {
+  const keep = new Set([0, steps.length - 1]);
+  function keepNeighbors(index) {
+    keep.add(index - 1);
+    keep.add(index);
+    keep.add(index + 1);
+  }
+  const executing = steps.some((step) => step.state === "active");
+  if (executing) {
+    steps.forEach((step, i) => {
+      if (step.state === "active") keepNeighbors(i);
+    });
+  } else {
+    let focus = steps.findIndex((step) => step.current);
+    if (focus < 0) focus = steps.findIndex((step) => step.state === "blocked");
+    if (focus < 0) focus = steps.findIndex((step) => step.state === "review");
+    if (focus < 0) focus = steps.map((step) => step.state).lastIndexOf("done");
+    if (focus >= 0) keepNeighbors(focus);
+  }
+  return keep;
+}
+
+function renderBoardStepPipeline(steps, decisionTaskId, esc) {
+  if (!steps.length) return "";
+  const keep = steps.length > 6 ? visibleBoardStepIndexes(steps) : null;
+  const nodes = [];
+  let hidden = 0;
+  for (const [i, step] of steps.entries()) {
+    const needsDecision = decisionTaskId && decisionTaskId === step.id;
+    if (keep && !keep.has(i) && !needsDecision) {
+      hidden++;
+      continue;
+    }
+    if (hidden) {
+      nodes.push(`<span class="board-step-node board-step-more">+${hidden}</span>`);
+      hidden = 0;
+    }
+    const name = step.title || step.id;
+    const label = `${name} · ${formatTaskStateLabel(step.state)}`;
+    const decision = needsDecision
+      ? `<span class="board-step-decision" aria-label="${esc(boardT("待你决策", "Needs decision"))}">?</span>`
+      : "";
+    nodes.push(`<span class="board-step-node" data-step-state="${esc(step.state)}"${step.current ? ' aria-current="step"' : ""}>
+      <span class="board-step-chip" title="${esc(label)}">
+        ${renderTaskStateIcon(step.state)}<span class="board-step-label">${esc(name)}</span>
+        <span class="sr-only">${esc(formatTaskStateLabel(step.state))}</span>${decision}
+      </span>
+    </span>`);
+  }
+  return `<span class="board-step-pipeline">${nodes.join("")}</span>`;
+}
+
 function renderBoardSummaryRow(board, esc, now) {
-  const { done, total } = computeBoardProgress(board);
+  const steps = Array.isArray(board.steps) ? board.steps : [];
+  const { done, total } = computeBoardProgress(board, steps.length ? steps : undefined);
   const updatedAt = Number(board.updated_at || board.created_at || 0);
-  const progressText =
-    total > 0 ? `${done}/${total}` : boardT("无任务", "No tasks");
-  const pendingCount = Number(board.pending_count || 0);
-  const flags = [];
-  if (board.auth_error) {
-    flags.push(
-      `<span class="board-row-flag is-warn" data-board-flag="auth-error">${esc(boardT("认证异常", "Auth error"))}</span>`,
-    );
+  const progressText = total > 0
+    ? boardT(`${done}/${total} 步`, `${done}/${total} steps`)
+    : boardT("无任务", "No tasks");
+  const [status, label] = resolveBoardStatus(board, steps);
+  const flags = [
+    `<span class="board-row-status board-row-flag is-${status}" data-board-flag="${status}">${esc(label)}</span>`,
+  ];
+  if (status === "auth-error" && board.has_pending_decision) {
+    flags.push(`<span class="board-row-flag is-decision">${esc(boardT("待你决策", "Needs decision"))}</span>`);
   }
-  if (board.has_pending_decision) {
-    flags.push(
-      `<span class="board-row-flag is-decision">${esc(boardT("待你决策", "Needs decision"))}</span>`,
-    );
+  if (status === "running" && board.stalled) {
+    flags.push(`<span class="board-row-flag is-warn">${esc(boardT("可能停滞", "Stalled"))}</span>`);
   }
-  if (board.stalled) {
-    flags.push(
-      `<span class="board-row-flag is-warn">${esc(boardT("可能停滞", "Stalled"))}</span>`,
-    );
-  }
-  const otherPending = board.has_pending_decision ? Math.max(0, pendingCount - 1) : pendingCount;
+  const otherPending = Number(board.pending_count || 0) - (board.has_pending_decision ? 1 : 0);
   if (otherPending > 0) {
-    flags.push(
-      `<span class="board-row-flag">${esc(boardT(`${otherPending} 项待处理`, `${otherPending} pending`))}</span>`,
-    );
+    flags.push(`<span class="board-row-flag">${esc(boardT(`${otherPending} 项待处理`, `${otherPending} pending`))}</span>`);
   }
-  const flagHtml = flags.length
-    ? `<span class="board-row-flags">${flags.join('<span class="board-dot-sep">·</span>')}</span>`
-    : "";
   return `
     <button type="button" class="board-row" data-board-id="${esc(board.board_id)}">
-      <span class="board-row-main">
+      <span class="board-row-head">
         <span class="board-row-title-line">
           <span class="board-row-title">${esc(board.title || board.board_id)}</span>
-          ${flagHtml}
+          <span class="board-row-flags">${flags.join('<span class="board-dot-sep" aria-hidden="true">·</span>')}</span>
         </span>
-        ${board.goal ? `<span class="board-row-goal">${esc(board.goal)}</span>` : ""}
+        <span class="board-row-meta">
+          <span class="board-row-progress">${esc(progressText)}</span>
+          <span data-board-rel-time="${updatedAt}">${esc(formatBoardRelativeTime(updatedAt, now))}</span>
+        </span>
       </span>
-      <span class="board-row-meta">
-        <span class="board-row-progress">${esc(progressText)}</span>
-        <span data-board-rel-time="${updatedAt}">${esc(formatBoardRelativeTime(updatedAt, now))}</span>
-      </span>
+      ${renderBoardStepPipeline(steps, board.has_pending_decision && board.pending_decision_task_id, esc)}
+      ${board.goal ? `<span class="board-row-goal">${esc(board.goal)}</span>` : ""}
     </button>
   `;
 }

@@ -1750,6 +1750,16 @@ pub enum BoardRequestAction {
     },
 }
 
+/// One workflow stage or ad hoc task in the board list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardStepSummary {
+    pub id: String,
+    pub title: String,
+    pub state: BoardTaskState,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub current: bool,
+}
+
 /// Summary row for a collaboration board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardSummary {
@@ -1779,6 +1789,16 @@ pub struct BoardSummary {
     /// Dynamic read-time flag: latest board dispatch failed due to host authentication (e.g. Codex `unauthorized`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auth_error: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<BoardStepSummary>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work_complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_decision_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_name: Option<String>,
 }
 
 /// One sequential event (`#seq`) on a collaboration board.
