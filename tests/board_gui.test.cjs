@@ -1739,3 +1739,79 @@ test("workflow canvas skill compiler routes loop limits and stage confirmations 
     assert.match(skill, /Keep user custom note/);
   }
 });
+
+test("stalled workflow board renders advance-next recovery action unless archived or awaiting owner decision", () => {
+  const mod = loadBoardContext("zh");
+  const now = 1_710_000_000_000;
+  const baseDetail = {
+    board: {
+      board_id: "b-stall-wf",
+      title: "Workflow stall check",
+      state: "active",
+      done_tasks: 2,
+      total_tasks: 2,
+      updated_at: now - 900_000,
+    },
+    stalled: true,
+    stall_since: now - 900_000,
+    waiting: [{ from: "u/terminal", to: "u/lead", message_id: "m-wake", sent_at: now - 900_000, stalled: true }],
+    tasks: [
+      { board_id: "b-stall-wf", task_id: "stage-1", title: "Plan", assignee: "u/a1", state: "done", note: "" },
+      { board_id: "b-stall-wf", task_id: "stage-2", title: "Review", assignee: "u/a2", state: "done", note: "" },
+    ],
+    events: [],
+    workflow: {
+      project: "starling",
+      workflow_id: "wf-1",
+      workflow_name: "Dev Flow",
+      stages: [
+        { name: "Plan", agent: "agy", instructions: "", confirm_before_next: false },
+        { name: "Review", agent: "codex", instructions: "", confirm_before_next: false },
+        { name: "Build", agent: "codex", instructions: "", confirm_before_next: false },
+      ],
+      current_stage: 1,
+      awaiting_confirm: false,
+      bounce_rounds: 0,
+    },
+  };
+
+  const wfStallHtml = mod.renderBoardDetailHtml(baseDetail, {}, undefined, now);
+  const stallBanner = wfStallHtml.match(/<div[^>]*data-board-banner="stall"[\s\S]*?<\/div>/)?.[0] || "";
+  assert.ok(stallBanner, "expected stall banner to render");
+  assert.match(stallBanner, /data-board-action="advance-next"/);
+
+  // Ad-hoc board without an attached workflow omits `advance-next` in the stall banner.
+  const noWfHtml = mod.renderBoardDetailHtml({ ...baseDetail, workflow: null }, {}, undefined, now);
+  const noWfBanner = noWfHtml.match(/<div[^>]*data-board-banner="stall"[\s\S]*?<\/div>/)?.[0] || "";
+  assert.ok(noWfBanner);
+  assert.doesNotMatch(noWfBanner, /data-board-action="advance-next"/);
+
+  // Archived workflow board omits `advance-next`.
+  const archivedHtml = mod.renderBoardDetailHtml(
+    { ...baseDetail, board: { ...baseDetail.board, state: "archived" } },
+    {},
+    undefined,
+    now,
+  );
+  const archivedBanner = archivedHtml.match(/<div[^>]*data-board-banner="stall"[\s\S]*?<\/div>/)?.[0] || "";
+  assert.doesNotMatch(archivedBanner, /data-board-action="advance-next"/);
+
+  // Active pending decision omits `advance-next` so owner resolves the decision card instead.
+  const withDecisionHtml = mod.renderBoardDetailHtml(
+    {
+      ...baseDetail,
+      pending_decision: {
+        seq: 5,
+        author_addr: "u/lead",
+        created_at: now - 1000,
+        question: "Pick route",
+        options: [{ id: "opt-1", label: "A", description: "", recommended: true }],
+      },
+    },
+    {},
+    undefined,
+    now,
+  );
+  const decisionStallBanner = withDecisionHtml.match(/<div[^>]*data-board-banner="stall"[\s\S]*?<\/div>/)?.[0] || "";
+  assert.doesNotMatch(decisionStallBanner, /data-board-action="advance-next"/);
+});
