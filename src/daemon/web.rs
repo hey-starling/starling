@@ -149,6 +149,9 @@ impl Gui {
             ("GET", "/room.js") => {
                 return response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("gui/room.js"));
             }
+            ("GET", "/automation.js") => {
+                return response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("gui/automation.js"));
+            }
             ("GET", "/board.js") => {
                 return response(StatusCode::OK, "text/javascript; charset=utf-8", include_str!("gui/board.js"));
             }
@@ -319,6 +322,9 @@ impl Gui {
             frame.body,
             Request::Projects { .. }
                 | Request::ProjectSave(_)
+                | Request::Automations
+                | Request::AutomationSave { .. }
+                | Request::AutomationDelete { .. }
                 | Request::Workflows
                 | Request::WorkflowSave { .. }
                 | Request::WorkflowDelete { .. }

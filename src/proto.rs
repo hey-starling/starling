@@ -9,6 +9,69 @@ use std::collections::BTreeMap;
 /// Local relay sends support retry keys and an atomic expected-team check.
 pub const RELAY_SEND_FEATURE: &str = "relay-send-v1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleCadence {
+    Daily,
+    Weekly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntervalUnit {
+    Minutes,
+    Hours,
+    Days,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationTrigger {
+    Schedule {
+        cadence: ScheduleCadence,
+        hour: u8,
+        minute: u8,
+        /// ISO weekdays, Monday = 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        weekdays: Vec<u8>,
+    },
+    Interval {
+        every: u32,
+        unit: IntervalUnit,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationInput {
+    /// Absent on creation. An edit must name an existing rule.
+    pub id: Option<String>,
+    pub name: String,
+    pub project: String,
+    pub workflow_id: Option<String>,
+    pub prompt: String,
+    pub trigger: AutomationTrigger,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Automation {
+    pub id: String,
+    pub name: String,
+    pub project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    pub prompt: String,
+    pub trigger: AutomationTrigger,
+    pub next_run_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_board_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 /// How quickly a session sees a message (ordered fastest first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -220,6 +283,13 @@ pub enum Request {
         refresh_candidates: bool,
     },
     ProjectSave(ProjectEdit),
+    Automations,
+    AutomationSave {
+        automation: AutomationInput,
+    },
+    AutomationDelete {
+        id: String,
+    },
     Workflows,
     WorkflowSave {
         workflow: crate::config::Workflow,

@@ -13,6 +13,7 @@
     <script src="/room.js" defer></script>
     <script src="/workflow-canvas.js" defer></script>
     <script src="/board.js" defer></script>
+    <script src="/automation.js" defer></script>
     <script src="/projects.js" defer></script>
   </head>
   <body>
@@ -148,6 +149,19 @@
               </span>
               <svg class="icon room-nav-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
             </button>
+            <button class="sidebar-command room-nav" id="automations-nav" data-action="open-automations"
+                    type="button" aria-controls="automations-content" disabled>
+              <span class="room-nav-main">
+                <svg class="icon board-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>
+                </svg>
+                <span class="room-nav-copy">
+                  <span class="room-nav-title" data-i18n-en="Automations">自动化</span>
+                  <span class="room-nav-sub" id="automations-nav-sub" data-i18n-en="Scheduled boards">看板调度规则</span>
+                </span>
+              </span>
+              <svg class="icon room-nav-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </button>
           </div>
           <div class="project-groups" id="project-groups">
           <div id="local-project-navigation" class="project-navigation">
@@ -268,6 +282,7 @@
           <section class="content room-content" id="room-content" aria-label="房间" data-i18n-aria-en="Room" hidden></section>
           <section class="content board-content" id="board-content" aria-label="看板" data-i18n-aria-en="Boards" hidden></section>
           <section class="content" id="workflows-content" aria-label="工作流" data-i18n-aria-en="Workflows" hidden></section>
+          <section class="content" id="automations-content" aria-label="自动化" data-i18n-aria-en="Automations" hidden></section>
           <section class="content grok-content" id="grok-content" aria-label="Grok 云端项目配置" data-i18n-aria-en="Grok cloud project settings" hidden></section>
           <section
             class="content settings-pane"

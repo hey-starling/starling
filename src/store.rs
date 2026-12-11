@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod automations;
 mod boards;
 pub use boards::{BoardEventInput, NewBoard};
 mod conversations;
@@ -564,6 +565,7 @@ impl Store {
         conversations::migrate(&db)?;
         // Added with Phase 2 collaboration boards.
         boards::migrate(&db)?;
+        automations::migrate(&db)?;
         write_check(&mut db).with_context(|| format!("database {} is not writable", path.display()))?;
         // Only this user reads it, like machine.key: it holds the team link. (SQLite gives the log files the mode the
         // database has, but older installs made them with the default.)

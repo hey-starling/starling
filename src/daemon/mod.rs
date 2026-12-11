@@ -5,6 +5,7 @@
 mod addresses;
 mod ask;
 pub(crate) mod attention;
+mod automation;
 mod board;
 mod choose;
 mod desk;
@@ -251,6 +252,7 @@ async fn listen(service: bool) -> Result<()> {
     daemon.restore_sessions();
     daemon.deliver_restored();
     if !daemon.headless {
+        tokio::spawn(daemon.clone().automation_loop());
         tokio::spawn(daemon.clone().codex_loop());
         tokio::spawn(daemon.clone().agy_loop());
         tokio::spawn(daemon.clone().feishu_loop());
@@ -1029,6 +1031,17 @@ impl Daemon {
                 json!(thread)
             }
             Request::Projects { refresh_candidates } => self.gui_projects(refresh_candidates).await?,
+            Request::Automations => {
+                json!({ "automations": self.read(Store::automations)?, "projects": self.project_names() })
+            }
+            Request::AutomationSave { automation } => {
+                self.save_automation(automation).await?;
+                json!({ "automations": self.read(Store::automations)? })
+            }
+            Request::AutomationDelete { id } => {
+                self.lock_inner().store.delete_automation(&id)?;
+                json!({ "automations": self.read(Store::automations)? })
+            }
             Request::Workflows => json!({ "workflows": self.load_validated_workflows().await? }),
             Request::WorkflowSave { workflow } => json!({ "workflows": self.gui_save_workflow(workflow).await? }),
             Request::WorkflowDelete { id } => json!({ "workflows": self.gui_delete_workflow(&id).await? }),

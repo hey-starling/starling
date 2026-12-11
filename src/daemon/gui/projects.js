@@ -1145,7 +1145,20 @@ function leaveWorkflows() {
   mountWorkflowCanvas();
 }
 
+function setAutomationsPane(pane) {
+  const section = $("#automations-content");
+  if (!section) return;
+  section.hidden = section !== pane;
+  if (section.hidden) {
+    $("#automations-nav").removeAttribute("aria-current");
+    section.replaceChildren();
+  } else {
+    $("#automations-nav").setAttribute("aria-current", "page");
+  }
+}
+
 function hideLocalPanes() {
+  setAutomationsPane(null);
   leaveWorkflows();
   projectPane.hidden = true;
   settingsPane.hidden = true;
@@ -1185,6 +1198,7 @@ function showPane(pane) {
   if (grokProjects?.active()) grokProjects.leave();
   if (room?.active()) room.leave();
   if (typeof boards !== "undefined" && boards?.active()) boards.leave();
+  setAutomationsPane(pane);
   if (pane === workflowsPane) {
     workflowsPane.hidden = false;
     workflowsNav.setAttribute("aria-current", "page");
@@ -1858,6 +1872,13 @@ const actions = {
   "edit-description": editDescription,
   "read-description": readDescription,
   "toggle-reception": toggleReception,
+  "open-automations": () => {
+    pendingPane = null;
+    if (!$("#automations-content").hidden && $("#automations-content form")) return;
+    readForm();
+    showPane($("#automations-content"));
+    return automations.open();
+  },
   "open-workflows": () => {
     pendingPane = null;
     return openWorkflows();
@@ -2319,6 +2340,10 @@ async function initialize() {
     await authenticate(token);
     clearTimeout(autoReconnectTimer);
     $("#workflows-nav").disabled = false;
+    if ($("#automations-nav")) {
+      $("#automations-nav").disabled = false;
+      void automations.refreshCount();
+    }
     try {
       const langInfo = await call("language", {});
       if (langInfo?.effective && globalThis.peerlyI18n) {
@@ -2353,6 +2378,7 @@ async function initialize() {
       pendingPane = null;
       boards.enter();
     } else if (
+      $("#automations-content")?.hidden !== false &&
       (typeof workflowsPane === "undefined" || workflowsPane.hidden) &&
       ((room.view().loaded && !room.hasTeam()) || (room.hasTeam() && !projects.length))
     ) {
@@ -3201,6 +3227,12 @@ grokProjects = mountGrokProjects({
   onReceiversChange() {
     room?.sync?.();
   },
+});
+const automations = mountAutomations({
+  pane: $("#automations-content"),
+  count: $("#automations-nav-sub"),
+  openBoard: id => boards.enter(id),
+  call, loadWorkflows, esc, t, toast,
 });
 let lastRoomHasTeam = false;
 room = mountRoom({

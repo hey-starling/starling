@@ -4264,3 +4264,35 @@ dialog::backdrop {
     animation: none !important;
   }
 }
+
+#automations-content { overflow-wrap: anywhere; }
+#automations-content button { white-space: normal; text-align: center; font-weight: 500; }
+#automations-content .auto-list, #automations-content .auto-form { display: grid; gap: 16px; }
+#automations-content .auto-card {
+  display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-lg);
+}
+#automations-content .auto-card header, #automations-content .auto-actions, #automations-content .auto-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+#automations-content .auto-card header { justify-content: space-between; }
+#automations-content .auto-card h2 { font-size: 15px; }
+#automations-content .auto-meta, #automations-content small, #automations-content .auto-preview,
+#automations-content .auto-save-note { color: var(--text-3); font-size: 12px; }
+#automations-content .auto-trigger { padding: 1px 7px; background: #edf3ff; color: var(--accent); border-radius: 5px; }
+#automations-content .auto-trigger.interval { background: #eaf4ee; color: var(--ok); }
+#automations-content .auto-prompt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#automations-content .auto-form label { display: grid; gap: 4px; min-width: 0; }
+#automations-content .auto-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 12px; }
+#automations-content input[type="time"], #automations-content select { max-width: 100%; min-width: 0; }
+#automations-content .auto-form fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+#automations-content .auto-form legend { padding: 0; margin-bottom: 6px; }
+#automations-content .auto-mode label, #automations-content .auto-weekdays label {
+  display: inline-flex; align-items: center; padding: 4px 9px; margin: 0 4px 4px 0;
+  border: 1px solid var(--line-strong); border-radius: var(--r-md); cursor: pointer;
+}
+#automations-content .auto-mode label:has(:checked), #automations-content .auto-weekdays label:has(:checked) {
+  color: var(--accent); background: #edf3ff;
+}
+#automations-content .auto-weekdays { margin-top: 10px; }
+#automations-content .auto-actions { justify-content: flex-end; }
+#automations-content [role="alert"]:empty { display: none; }
