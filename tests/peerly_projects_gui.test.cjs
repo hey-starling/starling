@@ -920,11 +920,47 @@ test("agent, loop stage and branch share the native multiline instructions field
   assert.match(short, /\.is-branch textarea\.pwf-instructions-textarea\s*\{[^}]*min-height:\s*140px;[^}]*height:\s*150px/);
 });
 
+test("workflow stages keep local skill names across save and use ordered dispatch IDs", () => {
+  const jsx = fs.readFileSync(path.join(__dirname, "../ui/workflow-editor/src/main.jsx"), "utf8");
+  const model = vm.runInNewContext(
+    jsx.slice(jsx.indexOf("function uid("), jsx.indexOf("function ChevronSvg(")) +
+    "({ workflowToBlocks, blocksToPayload })"
+  );
+  const stage = (id, skill) => ({ id, name: "Review", skills: [skill] });
+  const blocks = [
+    { type: "branch", stage: stage("branch-x", "design") },
+    { type: "loop", stages: [stage("loop-y", "code-review"), stage("loop-z", "format")] },
+    { type: "agent", stage: stage("canvas-a", "test") },
+  ];
+  const payload = model.blocksToPayload("wf", "Review", blocks, "en", "");
+  const flat = JSON.parse(JSON.stringify(payload.stages));
+  assert.deepEqual(flat.map(s => s.skills), [["design"], ["code-review"], ["format"], ["test"]]);
+  assert.deepEqual([...payload.skill.matchAll(/task_id: "(.*?)"/g)].map(m => m[1]),
+    ["stage-1", "stage-2", "stage-3", "stage-4"]);
+  assert.deepEqual(JSON.parse(payload.layout).blocks, blocks);
+  assert.equal(model.blocksToPayload("wf", "Review", blocks, "en", "# My workflow").skill, "# My workflow");
+  const linear = model.workflowToBlocks({stages: flat}, "en");
+  assert.deepEqual(Array.from(linear, b => b.stage.skills[0]), ["design", "code-review", "format", "test"]);
+});
+
+test("local skill mentions start after Chinese text or punctuation and exclude email addresses", () => {
+  const jsx = fs.readFileSync(path.join(__dirname, "../ui/workflow-editor/src/main.jsx"), "utf8");
+  const mention = vm.runInNewContext(jsx.slice(jsx.indexOf("function skillMention("), jsx.indexOf("function StageSkills(")) + "skillMention");
+  const at = (value, end = value.length) => mention({value, selectionStart: end, selectionEnd: end});
+  for (const text of ["@code", "使用@code", "审查，@code", "then @code"]) {
+    assert.equal(at(text).query, "code");
+    assert.equal(at(text).start, text.indexOf("@"));
+  }
+  assert.equal(at("使用@code检查", 7).end, 7);
+  assert.equal(at("a@b.com"), null);
+  assert.equal(at("foo.bar@baz"), null);
+});
+
 test("global workflows retry and edit a single ID without a registered project", async () => {
   const requests = [];
   const notices = [];
   const pane = { hidden: true, firstElementChild: {}, innerHTML: "" };
-  const existing = { id: "kept", name: "Before", stages: [{ name: "Review" }] };
+  const existing = { id: "kept", name: "Before", stages: [{ name: "Review", skills: ["code-review"] }] };
   const ctx = vm.createContext({
     workflowsPane: pane,
     workflows: [],
@@ -937,6 +973,7 @@ test("global workflows retry and edit a single ID without a registered project",
     readForm() {},
     showPane(node) { node.hidden = false; },
     mountWorkflowCanvas() {},
+    refreshHostAgents() {},
     PeerlyWorkflowCanvas: {},
     setBusy(v) { ctx.busy = v; },
     toast(message, isError = false) { notices.push({ message, isError }); },
@@ -967,6 +1004,7 @@ test("global workflows retry and edit a single ID without a registered project",
   assert.deepEqual(Object.keys(requests.at(-1).args), ["workflow"]);
   assert.equal(requests.at(-1).args.workflow.id, "kept");
   assert.equal(requests.at(-1).args.workflow.name, "After");
+  assert.deepEqual(Array.from(requests.at(-1).args.workflow.stages[0].skills), ["code-review"]);
   assert.equal(notices.length, 1);
   assert.equal(notices[0].isError, false);
   await run('actions["wf-delete"]({dataset:{wfId:"kept"}})');

@@ -153,6 +153,9 @@ pub struct WorkflowStage {
     /// Short instructions describing what this stage produces and verifies.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
+    /// Names of the local skills selected for this stage. Resolve their paths at dispatch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     /// When true, pause after this stage completes and wait for the user to confirm before starting the next stage.
     #[serde(default, skip_serializing_if = "is_false")]
     pub confirm_before_next: bool,

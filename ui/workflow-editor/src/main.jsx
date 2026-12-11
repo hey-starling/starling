@@ -43,7 +43,7 @@ function uid(prefix) {
   return `${prefix}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function makeStage(name, agent = "inherit", model = "", instructions = "", confirm = false, id = null) {
+function makeStage(name, agent = "inherit", model = "", instructions = "", confirm = false, id = null, skills = []) {
   return {
     id: id || uid("stage"),
     name,
@@ -51,6 +51,7 @@ function makeStage(name, agent = "inherit", model = "", instructions = "", confi
     model: model || "",
     instructions: instructions || "",
     confirm: Boolean(confirm),
+    skills,
   };
 }
 
@@ -84,12 +85,25 @@ function workflowToBlocks(wf, lang) {
       s.model || "",
       s.instructions || "",
       s.confirm_before_next,
-      `stage-${idx + 1}`
+      `stage-${idx + 1}`,
+      s.skills
     ),
   }));
 }
 
-function blocksToSkillMarkdown(name, blocks, lang) {
+function workflowStages(blocks) {
+  return blocks.flatMap((block) => {
+    if (block.type === "loop") return block.stages || [];
+    return block.type === "agent" || block.type === "branch" ? [block.stage] : [];
+  });
+}
+
+function stageNumbers(blocks) {
+  return new Map(workflowStages(blocks).map((stage, idx) => [stage.id, idx + 1]));
+}
+
+function blocksToSkillMarkdown(name, blocks, lang, legacyIds = false) {
+  const numbers = stageNumbers(blocks);
   const tr = (zh, en) => (lang === "en" ? en : zh);
   const lines = [];
   lines.push(`# ${tr("工作流", "Workflow")}：${(name || tr("未命名工作流", "Untitled")).trim()}`);
@@ -103,11 +117,15 @@ function blocksToSkillMarkdown(name, blocks, lang) {
   lines.push("");
 
   const fmtStage = (s, prefix) => {
+    const taskId = legacyIds ? s.id : `stage-${numbers.get(s.id)}`;
     const agent = s.agent || "inherit";
     const modelPart = s.model && s.model.trim() ? `, model: "${s.model.trim()}"` : "";
-    lines.push(`${prefix}**${(s.name || s.id).trim()}** (\`task_id: "${s.id}"\`, \`agent: "${agent}"\`${modelPart})`);
+    lines.push(`${prefix}**${(s.name || s.id).trim()}** (\`task_id: "${taskId}"\`, \`agent: "${agent}"\`${modelPart})`);
     if (s.instructions && s.instructions.trim()) {
       lines.push(`   - ${tr("职责", "Role")}：${s.instructions.trim()}`);
+    }
+    if (s.skills?.length) {
+      lines.push(`   - ${tr("本地 Skill", "Local skills")}：${s.skills.map((name) => "`" + name + "`").join("、")}`);
     }
     if (s.confirm) {
       lines.push(
@@ -164,20 +182,14 @@ function blocksToSkillMarkdown(name, blocks, lang) {
 }
 
 function blocksToPayload(id, name, blocks, lang, customSkill) {
-  const flatStages = [];
-  const pushFlat = (s) => {
-    flatStages.push({
-      name: (s.name || s.id).trim(),
-      agent: s.agent || "inherit",
-      model: s.model && s.model.trim() ? s.model.trim() : null,
-      instructions: (s.instructions || "").trim(),
-      confirm_before_next: Boolean(s.confirm),
-    });
-  };
-  for (const b of blocks) {
-    if (b.type === "agent" || b.type === "branch") pushFlat(b.stage);
-    else if (b.type === "loop") (b.stages || []).forEach(pushFlat);
-  }
+  const flatStages = workflowStages(blocks).map((s) => ({
+    name: (s.name || s.id).trim(),
+    agent: s.agent || "inherit",
+    model: s.model && s.model.trim() ? s.model.trim() : null,
+    instructions: (s.instructions || "").trim(),
+    skills: s.skills || [],
+    confirm_before_next: Boolean(s.confirm),
+  }));
   const generated = blocksToSkillMarkdown(name, blocks, lang);
   const skill = customSkill && customSkill.trim() ? customSkill.trim() : generated;
   return {
@@ -239,16 +251,170 @@ function CustomSelect({ value, options, onChange, placeholder }) {
   );
 }
 
-function StageInspectorFields({ stage, hostModels, lang, onChange }) {
+function skillMention(input) {
+  const end = input.selectionStart;
+  if (end !== input.selectionEnd) return null;
+  const match = /@([^\s@]*)$/.exec(input.value.slice(0, end));
+  if (!match || (match.index > 0 && /[A-Za-z0-9._%+-]/.test(input.value[match.index - 1]))) return null;
+  return { start: match.index, end, query: match[1] };
+}
+
+function StageSkills({ stage, localSkills, tr, onChange }) {
+  const selected = stage.skills || [];
+  const [search, setSearch] = useState(null);
+  const [mention, setMention] = useState(null);
+  const [active, setActive] = useState(0);
+  const textarea = useRef(null);
+  const picker = useRef(null);
+  const trigger = useRef(null);
+  const menu = useRef(null);
+  const pickerOpen = search !== null;
+  const matches = localSkills.filter(({ name, description }) =>
+    mention ? name.toLowerCase().includes(mention.query.toLowerCase())
+      : (name + " " + description).toLowerCase().includes((search || "").toLowerCase())
+  );
+  const mentionOpen = mention !== null && matches.length > 0;
+  const activeIndex = Math.min(active, matches.length - 1);
+  const selectedName = (name) => selected.find((s) => s.toLowerCase() === name.toLowerCase());
+  const remove = (name) => onChange({ skills: selected.filter((s) => s !== name) });
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const closeOutside = (event) => {
+      if (event.type === "focusin" && event.target === document.body) return;
+      if (picker.current && !picker.current.contains(event.target)) setSearch(null);
+    };
+    // Clicking a checkbox or scrollbar can leave focus on the body in WebKit.
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setSearch(null);
+      trigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickerOpen]);
+
+  useEffect(() => {
+    if (mentionOpen) menu.current?.scrollIntoView({ block: "nearest" });
+  }, [mentionOpen]);
+
+  function updateMention(input) {
+    const next = skillMention(input);
+    if (next?.query !== mention?.query || next?.start !== mention?.start) setActive(0);
+    setMention(next);
+  }
+
+  function insertMention(name) {
+    const input = textarea.current;
+    const token = skillMention(input);
+    if (!token) return;
+    const text = input.value.slice(0, token.start) + "@" + name + " ";
+    onChange({
+      instructions: text + input.value.slice(token.end),
+      skills: selectedName(name) ? selected : [...selected, name],
+    });
+    setMention(null);
+    requestAnimationFrame(() => {
+      if (input.isConnected) input.setSelectionRange(text.length, text.length);
+    });
+  }
+
+  function mentionKey(event) {
+    if (!mentionOpen) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") setMention(null);
+    else if (event.key === "Enter" || event.key === "Tab") insertMention(matches[activeIndex].name);
+    else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const next = (activeIndex + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+      setActive(next);
+      menu.current?.children[next]?.scrollIntoView({ block: "nearest" });
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  return (
+    <>
+      <div className="pwf-field pwf-dd pwf-local-skills" ref={picker}>
+        <label htmlFor="pwf-skill-picker">{tr("本地 Skill", "Local skills")}</label>
+        <div className="pwf-skill-chips">
+          {selected.map((name) => (
+            <button type="button" key={name} className="pwf-skill-chip"
+              aria-label={tr(`移除 ${name}`, `Remove ${name}`)} onClick={() => remove(name)}>
+              {name}<span aria-hidden="true">×</span>
+            </button>
+          ))}
+          <button type="button" id="pwf-skill-picker" className="pwf-skill-add" ref={trigger}
+            aria-expanded={pickerOpen} onClick={() => setSearch(pickerOpen ? null : "")}>
+            {tr("＋ 选择 Skill", "+ Select skills")}
+          </button>
+        </div>
+        {pickerOpen && (
+          <div className="pwf-dd-menu pwf-skill-menu">
+            <input className="pwf-input" autoFocus value={search} onChange={(e) => setSearch(e.target.value)}
+              aria-label={tr("搜索 Skill", "Search skills")} placeholder={tr("搜索 Skill…", "Search skills…")} />
+            {matches.map(({ name, description, sources }) => (
+              <label key={name} className="pwf-skill-option">
+                <input type="checkbox" checked={Boolean(selectedName(name))}
+                  onChange={(e) => e.target.checked ? onChange({ skills: [...selected, name] }) : remove(selectedName(name))} />
+                <span><strong>{name}</strong><small>{sources.join(" · ")}</small>
+                  {description && <span className="pwf-skill-description">{description}</span>}</span>
+              </label>
+            ))}
+            {!matches.length && <span className="pwf-skill-empty">{tr("没有匹配的本地 Skill", "No matching local skills")}</span>}
+          </div>
+        )}
+      </div>
+      <div className="pwf-field pwf-instructions-field" onKeyDown={mentionKey}>
+        <label className="pwf-instructions-label" htmlFor="pwf-instructions">{tr("阶段职责说明", "Instructions")}</label>
+        <textarea
+          id="pwf-instructions"
+          className="pwf-textarea pwf-instructions-textarea"
+          ref={textarea}
+          value={stage.instructions || ""}
+          aria-autocomplete="list"
+          aria-controls={mentionOpen ? "pwf-skill-matches" : undefined}
+          aria-activedescendant={mentionOpen ? `pwf-mention-${activeIndex}` : undefined}
+          placeholder={tr("写清楚阶段职责，输入 @ 引用本地 Skill…", "Describe the stage. Type @ to reference a local skill…")}
+          onChange={(e) => { onChange({ instructions: e.target.value }); updateMention(e.target); }}
+          onSelect={(e) => updateMention(e.target)}
+          onBlur={() => setMention(null)}
+        />
+        {mentionOpen && (
+          <div className="pwf-dd-menu pwf-mention-menu" id="pwf-skill-matches" role="listbox"
+            aria-label={tr("本地 Skill", "Local skills")} ref={menu} onMouseDown={(e) => e.preventDefault()}>
+            {matches.map(({ name, description }, idx) => (
+              <button type="button" key={name} id={`pwf-mention-${idx}`} role="option" tabIndex={-1}
+                className={`pwf-dd-opt pwf-skill-match${idx === activeIndex ? " is-selected" : ""}`}
+                aria-selected={idx === activeIndex}
+                onClick={() => insertMention(name)}>
+                <strong>@{name}</strong>
+                {description && <span className="pwf-skill-description">{description}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function StageInspectorFields({ stage, hostModels, localSkills, lang, onChange }) {
   const tr = (zh, en) => (lang === "en" ? en : zh);
   const [customOpen, setCustomOpen] = useState(false);
   const curModels = modelsForHost(stage.agent, hostModels);
   const curVal = stage.model || "";
   const isKnown = !curVal || curModels.some((m) => m.id === curVal);
-
-  useEffect(() => {
-    setCustomOpen(false);
-  }, [stage.id]);
 
   const modelOptions = [
     { value: "", label: tr("跟随宿主默认", "Host default") },
@@ -336,21 +502,12 @@ function StageInspectorFields({ stage, hostModels, lang, onChange }) {
           </div>
         )}
       </div>
-      <div className="pwf-field pwf-instructions-field">
-        <label className="pwf-instructions-label" htmlFor="pwf-instructions">{tr("阶段职责说明", "Instructions")}</label>
-        <textarea
-          id="pwf-instructions"
-          className="pwf-textarea pwf-instructions-textarea"
-          value={stage.instructions || ""}
-          placeholder={tr("写清楚这个 Agent 负责什么、产出什么…", "What this agent should produce and verify…")}
-          onChange={(e) => onChange({ instructions: e.target.value })}
-        />
-      </div>
+      <StageSkills stage={stage} localSkills={localSkills} tr={tr} onChange={onChange} />
     </>
   );
 }
 
-function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, onCancel }) {
+function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [], lang, onSave, onCancel }) {
   const tr = useCallback((zh, en) => (lang === "en" ? en : zh), [lang]);
   const initialBlocks = useMemo(() => workflowToBlocks(workflow, lang), [workflow, lang]);
 
@@ -358,9 +515,15 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
   const [blocks, setBlocks] = useState(initialBlocks);
   const [tab, setTab] = useState("canvas");
   const [sel, setSel] = useState(() => (initialBlocks[0] ? { blockId: initialBlocks[0].id } : null));
-  const [customSkill, setCustomSkill] = useState(
-    workflow?.skill && !parseLayout(workflow?.layout)?.blocks?.length ? workflow.skill : ""
-  );
+  const [customSkill, setCustomSkill] = useState(() => {
+    const saved = workflow?.skill?.trim();
+    if (!saved || !parseLayout(workflow.layout)?.blocks?.length) return saved || "";
+    // Older canvas templates used their drag IDs in generated Markdown.
+    const generated = ["zh", "en"].some((language) =>
+      [false, true].some((legacy) => saved === blocksToSkillMarkdown(workflow.name, initialBlocks, language, legacy))
+    );
+    return generated ? "" : saved;
+  });
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
 
@@ -374,22 +537,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
     [allWorkflows, workflow?.id]
   );
 
-  const stageNumberMap = useMemo(() => {
-    const map = new Map();
-    let n = 0;
-    for (const b of blocks) {
-      if (b.type === "agent" || b.type === "branch") {
-        n += 1;
-        map.set(b.stage.id, n);
-      } else if (b.type === "loop") {
-        for (const s of b.stages || []) {
-          n += 1;
-          map.set(s.id, n);
-        }
-      }
-    }
-    return map;
-  }, [blocks]);
+  const stageNumberMap = useMemo(() => stageNumbers(blocks), [blocks]);
 
   const createBlockByType = useCallback(
     (type) => {
@@ -1020,6 +1168,8 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
                 </div>
                 <StageInspectorFields
                   stage={selectedBlock.stage}
+                  key={selectedBlock.stage.id}
+                  localSkills={localSkills}
                   hostModels={hostModels}
                   lang={lang}
                   onChange={(patch) =>
@@ -1113,6 +1263,8 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
                 </div>
                 <StageInspectorFields
                   stage={selectedLoopStage}
+                  key={selectedLoopStage.id}
+                  localSkills={localSkills}
                   hostModels={hostModels}
                   lang={lang}
                   onChange={(patch) =>
@@ -1141,6 +1293,8 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, lang, onSave, o
                 </div>
                 <StageInspectorFields
                   stage={selectedBlock.stage}
+                  key={selectedBlock.stage.id}
+                  localSkills={localSkills}
                   hostModels={hostModels}
                   lang={lang}
                   onChange={(patch) =>

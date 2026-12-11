@@ -374,6 +374,26 @@ fn build_board_lead_prompt(
     body
 }
 
+fn stage_for_task_id<'a>(
+    stages: &'a [crate::config::WorkflowStage],
+    task_id: &str,
+) -> Option<&'a crate::config::WorkflowStage> {
+    let number = task_id.strip_prefix("stage-")?;
+    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    stages.get(number.parse::<usize>().ok()?.checked_sub(1)?)
+}
+
+fn resolve_stage_skills(names: &[String], home: &Path) -> Vec<(String, Option<String>)> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let mut paths: HashMap<_, _> =
+        super::discover_local_skills(home).into_iter().map(|skill| (skill.name.to_lowercase(), skill.path)).collect();
+    names.iter().map(|name| (name.clone(), paths.remove(&name.to_lowercase()))).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_board_worker_prompt(
     board_id: &str,
@@ -384,6 +404,7 @@ fn build_board_worker_prompt(
     worktree: Option<&str>,
     branch: Option<&str>,
     stage_body: &str,
+    skills: &[(String, Option<String>)],
     prior_bounces: usize,
 ) -> String {
     let mut worker_body = format!("原始需求（验收基准）：{title}\n当前阶段：{stage_name}\n");
@@ -395,6 +416,16 @@ fn build_board_worker_prompt(
         worker_body.push_str(&format!(
             "任务工作目录（共享 worktree，分支 `{br}`）：`{wt}`\n（本任务所有阶段共用此目录，请只在此目录内阅读、修改、测试与提交，不要改动主目录）\n"
         ));
+    }
+    if !skills.is_empty() {
+        worker_body
+            .push_str("本阶段已选本地 Skill。执行前请只读下列已找到的 SKILL.md，工作目录的只读例外仅限列出的文件。\n");
+        for (name, path) in skills {
+            match path {
+                Some(path) => worker_body.push_str(&format!("- {name}：`{path}`\n")),
+                None => worker_body.push_str(&format!("- {name}（本机未找到，继续执行阶段职责）\n")),
+            }
+        }
     }
     if !stage_body.trim().is_empty() {
         worker_body.push_str(&format!("\n本阶段要求：\n{}\n", stage_body.trim()));
@@ -995,6 +1026,9 @@ impl Daemon {
             if !s.instructions.is_empty() {
                 out.push_str(&format!("   - 职责：{}\n", s.instructions));
             }
+            if !s.skills.is_empty() {
+                out.push_str(&format!("   - 本地 Skill：`{}`\n", s.skills.join("`、`")));
+            }
             if s.confirm_before_next {
                 out.push_str(
                     "   - 完成后：调用 `board(action: \"post\", ..., decision: {\"items\": [...]})` 在看板请主人确认，再继续下一步。\n",
@@ -1103,6 +1137,7 @@ impl Daemon {
                     agent: "inherit".to_string(),
                     model: None,
                     instructions: String::new(),
+                    skills: Vec::new(),
                     confirm_before_next: false,
                 }],
             },
@@ -1132,7 +1167,6 @@ impl Daemon {
         };
         // Start with no pre-populated future stage rows; stage-1 is launched directly below so it turns active immediately.
         let tasks: Vec<BoardTaskUpdate> = Vec::new();
-        let first_stage = stages.first().cloned();
         let run = BoardWorkflowRun {
             project: p.name(),
             workflow_id: chosen_wf.map(|w| w.id.clone()),
@@ -1147,6 +1181,10 @@ impl Daemon {
             skill_md: Some(skill_md.clone()),
         };
 
+        let first_task_id = "stage-1";
+        let first_stage = stage_for_task_id(&run.stages, first_task_id);
+        let skills =
+            first_stage.map(|s| resolve_stage_skills(&s.skills, &crate::paths::user_home())).unwrap_or_default();
         {
             let mut g = self.lock_inner();
             let caller = self.board_caller(&g, "desktop:ui", None)?;
@@ -1164,7 +1202,7 @@ impl Daemon {
                 now,
             })?;
             self.save_workflow_run(&g, &board_id, &run)?;
-            if let Some(stage) = first_stage.as_ref() {
+            if let Some(stage) = first_stage {
                 self.dispatch_first_stage(
                     &mut g,
                     &p,
@@ -1172,7 +1210,9 @@ impl Daemon {
                     &board_id,
                     &title,
                     &goal,
+                    first_task_id,
                     stage,
+                    &skills,
                     worktree.as_deref(),
                     branch.as_deref(),
                     now,
@@ -1212,13 +1252,14 @@ impl Daemon {
         board_id: &str,
         title: &str,
         goal: &str,
+        task_id: &str,
         stage: &crate::config::WorkflowStage,
+        skills: &[(String, Option<String>)],
         worktree: Option<&str>,
         branch: Option<&str>,
         now: i64,
     ) -> Result<()> {
         let lang = self.lang();
-        let task_id = "stage-1";
         let stage_title = if stage.name.trim().is_empty() {
             lang.pick("执行", "Execute").to_string()
         } else {
@@ -1283,6 +1324,7 @@ impl Daemon {
             worktree,
             branch,
             &stage.instructions,
+            skills,
             0,
         );
         let msg = Message {
@@ -1464,12 +1506,12 @@ impl Daemon {
         }
         let fallback_project = self.cfg().projects.first().map(crate::config::Project::name).unwrap_or_default();
         // Lazily ensure a shared board worktree before holding the daemon lock if this board doesn't have one yet.
-        let need_wt_project = {
+        let (need_wt_project, skill_names) = {
             let g = self.lock_inner();
             let existing = self.load_workflow_run(&g, board_id);
             let has_live_wt =
                 existing.as_ref().and_then(|r| r.worktree.as_deref()).is_some_and(|w| Path::new(w).is_dir());
-            if has_live_wt {
+            let project = if has_live_wt {
                 None
             } else {
                 let pname = existing
@@ -1478,8 +1520,15 @@ impl Daemon {
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| fallback_project.clone());
                 self.resolve_project(&pname).map(|p| p.working_directory().to_string())
-            }
+            };
+            let names = existing
+                .as_ref()
+                .and_then(|run| stage_for_task_id(&run.stages, &task_id))
+                .map(|s| s.skills.clone())
+                .unwrap_or_default();
+            (project, names)
         };
+        let skills = resolve_stage_skills(&skill_names, &crate::paths::user_home());
         let prepared_wt = need_wt_project.and_then(|wd| super::spawn::prepare_board_worktree(&wd, board_id));
 
         let mut g = self.lock_inner();
@@ -1535,6 +1584,7 @@ impl Daemon {
             agent: agent.clone(),
             model: model.clone(),
             instructions: String::new(),
+            skills: Vec::new(),
             confirm_before_next: false,
         };
         let existing_assignee = g
@@ -1631,6 +1681,7 @@ impl Daemon {
             run.worktree.as_deref(),
             run.branch.as_deref(),
             &body,
+            &skills,
             prior_bounces,
         );
         if let Some(target_session) = existing_assignee {
@@ -3325,6 +3376,7 @@ mod tests {
                     agent: "codex".into(),
                     model: Some("gpt-5.4".into()),
                     instructions: "写出清晰方案".into(),
+                    skills: Vec::new(),
                     confirm_before_next: true,
                 },
                 crate::config::WorkflowStage {
@@ -3332,6 +3384,7 @@ mod tests {
                     agent: "codex".into(),
                     model: None,
                     instructions: "按方案编码并跑测试".into(),
+                    skills: Vec::new(),
                     confirm_before_next: false,
                 },
             ],
@@ -3448,6 +3501,52 @@ mod tests {
     }
 
     #[test]
+    fn same_title_stages_resolve_selected_skills_against_current_installations() {
+        let home = std::env::temp_dir().join(format!("board-stage-skills-{}", Ulid::generate()));
+        let install = |dir: &str, body: &str| {
+            let dir = home.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("SKILL.md");
+            std::fs::write(&path, body).unwrap();
+            path.display().to_string()
+        };
+        let first_path =
+            install(".agents/skills/reviewer", "---\nname: code-review\ndescription: >\n  Review the changes.\n---");
+        let second_path = install(".codex/skills/other", "---\nname: CODE-REVIEW\n---");
+        install(".claude/skills/check-format", "# No frontmatter");
+        install(".cursor/skills/starling", &crate::skill());
+        let stages: Vec<crate::config::WorkflowStage> = serde_json::from_value(serde_json::json!([
+            {"name":"Review", "skills":["code-review"]},
+            {"name":"Review", "skills":["check-format", "missing"]},
+            {"name":"Legacy"}
+        ]))
+        .unwrap();
+
+        let catalog = super::super::discover_local_skills(&home);
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog[1].sources, ["Agents", "Codex"]);
+        assert_eq!(catalog[1].description, "Review the changes.");
+        assert_eq!(catalog[1].path, first_path);
+        let prompt = |id| {
+            let stage = stage_for_task_id(&stages, id).unwrap();
+            let selected = resolve_stage_skills(&stage.skills, &home);
+            build_board_worker_prompt("board", id, "task", "", &stage.name, Some("/work"), None, "", &selected, 0)
+        };
+        assert!(prompt("stage-1").contains(&first_path));
+        let second = prompt("stage-2");
+        assert!(second.contains("check-format") && second.contains("missing"));
+        assert!(!second.contains(&first_path));
+        std::fs::remove_file(&first_path).unwrap();
+        let retry = prompt("stage-1");
+        assert!(retry.contains(&second_path) && !retry.contains(&first_path));
+        assert!(!prompt("stage-3").contains("SKILL.md"));
+        assert!(stage_for_task_id(&stages, "Review").is_none());
+        let markdown = Daemon::render_stages_as_skill("Review", &stages);
+        assert!(markdown.contains("code-review") && !markdown.contains(&second_path));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn board_prompts_anchor_review_and_lead_to_original_request() {
         let lead = build_board_lead_prompt(
             "01BOARD",
@@ -3473,6 +3572,7 @@ mod tests {
             None,
             None,
             "请评审 diff",
+            &[],
             0,
         );
         assert!(worker.contains("原始需求（验收基准）：把新建任务页改成居中单输入框"));
@@ -3559,6 +3659,7 @@ mod tests {
                 agent: "codex".into(),
                 model: None,
                 instructions: String::new(),
+                skills: Vec::new(),
                 confirm_before_next: false,
             }],
             skill: None,
@@ -3680,6 +3781,7 @@ mod tests {
                 agent: "codex".into(),
                 model: None,
                 instructions: String::new(),
+                skills: Vec::new(),
                 confirm_before_next: false,
             }],
             skill: None,
@@ -3970,6 +4072,7 @@ mod tests {
                 agent: "codex".into(),
                 model: None,
                 instructions: String::new(),
+                skills: Vec::new(),
                 confirm_before_next: false,
             }],
             skill: None,
@@ -4005,6 +4108,7 @@ mod tests {
                 agent: "codex".into(),
                 model: None,
                 instructions: String::new(),
+                skills: Vec::new(),
                 confirm_before_next: false,
             }],
             skill: None,
@@ -4030,7 +4134,7 @@ mod tests {
             to: format!("{}/reason", d_async.person),
             via: None,
             reply_to: None,
-            body: build_board_worker_prompt(&bid, "stage-1", "异步报错测试", "", "出方案", None, None, "", 0),
+            body: build_board_worker_prompt(&bid, "stage-1", "异步报错测试", "", "出方案", None, None, "", &[], 0),
             summary: None,
             wake: true,
             notify: false,

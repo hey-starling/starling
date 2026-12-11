@@ -70,6 +70,78 @@ const GIT_TTL: Duration = Duration::from_secs(30);
 #[cfg(unix)]
 pub const OPEN_FILES: u64 = 4096;
 
+/// Search user-level installations in precedence order. Keep the first path and all source labels.
+fn discover_local_skills(home: &std::path::Path) -> Vec<LocalSkillOption> {
+    let mut skills = std::collections::BTreeMap::new();
+    for (source, folder) in [
+        ("Agents", ".agents/skills"),
+        ("Claude", ".claude/skills"),
+        ("Codex", ".codex/skills"),
+        ("AGY", ".gemini/config/skills"),
+        ("Cursor", ".cursor/skills"),
+    ] {
+        let Ok(entries) = std::fs::read_dir(home.join(folder)) else { continue };
+        let mut dirs: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+        dirs.sort();
+        for dir in dirs {
+            let path = dir.join("SKILL.md");
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(body) = std::fs::read_to_string(&path) else { continue };
+            if crate::brand::is_our_skill(&body) {
+                continue;
+            }
+            let (name, description) = local_skill_metadata(&body);
+            let Some(name) = name.or_else(|| dir.file_name()?.to_str()) else { continue };
+            let skill = skills.entry(name.to_lowercase()).or_insert_with(|| LocalSkillOption {
+                name: name.to_owned(),
+                description,
+                path: path.display().to_string(),
+                sources: Vec::new(),
+            });
+            if skill.sources.last().map(String::as_str) != Some(source) {
+                skill.sources.push(source.to_owned());
+            }
+        }
+    }
+    skills.into_values().collect()
+}
+
+fn local_skill_metadata(body: &str) -> (Option<&str>, String) {
+    let mut lines = body.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, String::new());
+    }
+    let mut lines = lines.take_while(|line| line.trim_end() != "---").peekable();
+    let mut name = None;
+    let mut description = String::new();
+    while let Some(line) = lines.next() {
+        let Some((field, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        let scalar = value
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(value);
+        match field {
+            "name" if !scalar.trim().is_empty() => name = Some(scalar.trim()),
+            "description" if value.starts_with(['>', '|']) => {
+                let mut parts = Vec::new();
+                while let Some(line) = lines.next_if(|l| l.is_empty() || l.starts_with(char::is_whitespace)) {
+                    if !line.trim().is_empty() {
+                        parts.push(line.trim());
+                    }
+                }
+                description = parts.join(" ");
+            }
+            "description" => description = scalar.to_owned(),
+            _ => {}
+        }
+    }
+    (name, description)
+}
+
 /// Runs the daemon. Only one runs per state folder (`REASON_NETWORK_HOME`): a second one exits, or with `service` waits
 /// its turn, unless the one running isn't this engine or is an older version of it, which it takes over from
 /// (`take_lock`).
@@ -1101,6 +1173,7 @@ impl Daemon {
         tokio::task::spawn_blocking(|| {
             let exe = crate::setup::exe()?;
             let mut report = crate::setup::host_agents_status(&exe);
+            report.skills = discover_local_skills(&paths::user_home());
             let codex_models = Self::discover_codex_models();
             if !codex_models.is_empty() {
                 report.models.insert("codex".to_string(), codex_models);

@@ -1354,12 +1354,22 @@ pub struct HostModelOption {
     pub label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalSkillOption {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub sources: Vec<String>,
+}
+
 /// Snapshot of local host agents and optional summary of a just-completed setup run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostAgentsReport {
     pub agents: Vec<HostAgentStatus>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, Vec<HostModelOption>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<LocalSkillOption>,
     #[serde(default)]
     pub codex_sandbox_network: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
