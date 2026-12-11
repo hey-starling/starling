@@ -959,6 +959,7 @@ async function openWorkflows() {
     if (workflowsPane.hidden || workflowsPane.firstElementChild !== pending) return;
     workflows = list;
     renderWorkflows();
+    void refreshHostAgents();
   } catch (error) {
     if (workflowsPane.hidden || workflowsPane.firstElementChild !== pending) return;
     workflowsPane.innerHTML = `<p class="empty-error" role="alert">${esc(error.message || String(error))}</p>
@@ -1125,6 +1126,7 @@ function mountWorkflowCanvas() {
     workflow: editingWorkflow.draft,
     allWorkflows: workflows,
     hostModels: hostAgentsReport?.models || {},
+    localSkills: hostAgentsReport?.skills || [],
     lang: globalThis.peerlyI18n?.isEn() ? "en" : "zh",
     onCancel: () => {
       editingWorkflow = null;
@@ -1945,6 +1947,7 @@ const actions = {
       agent: s.agent || "inherit",
       model: (s.model || "").trim() || null,
       instructions: (s.instructions || "").trim(),
+      skills: Array.isArray(s.skills) ? s.skills : [],
       confirm_before_next: Boolean(s.confirm_before_next),
     }));
     if (wf.stages.some((s) => !s.name)) {

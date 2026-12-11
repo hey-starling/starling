@@ -328,7 +328,16 @@ pub(super) fn normalize_workflow(wf: config::Workflow, lang: crate::i18n::Lang) 
         }
         .to_string();
         let model = s.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(String::from);
+        let mut seen = std::collections::HashSet::new();
+        let skills = s
+            .skills
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .map(str::to_owned)
+            .collect();
         stages.push(config::WorkflowStage {
+            skills,
             name: sname,
             agent,
             model,
