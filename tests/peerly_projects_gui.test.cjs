@@ -324,6 +324,75 @@ test("update control spins while checking, shows download spinner and progress b
   assert.equal(toasts.length, 0);
 });
 
+function workflowStartup(t, overrides = {}) {
+  const nav = { disabled: true };
+  const pane = { hidden: true };
+  const elements = { "#workflows-nav": nav, "#grok-connection-open": { disabled: true } };
+  const ctx = vm.createContext({
+    $: (selector) => elements[selector],
+    workflowsPane: pane,
+    openWorkflows() { pane.hidden = false; },
+    URLSearchParams,
+    location: { hash: "", pathname: "/projects" },
+    history: { replaceState() {} },
+    authenticate: async () => {},
+    autoReconnectTimer: undefined,
+    clearTimeout,
+    call: async () => {},
+    refreshHostAgents: t.mock.fn(() => new Promise(() => {})),
+    refreshProjects: async () => {},
+    grokProjects: { refresh() {} },
+    pendingPane: null,
+    projects: [],
+    room: {
+      refresh: async () => {},
+      view: () => ({ loaded: true }),
+      hasTeam: () => false,
+      enter: t.mock.fn(() => { pane.hidden = true; }),
+    },
+    ...overrides,
+  });
+  const run = (code) => vm.runInContext(code, ctx, { filename: sourcePath });
+  run(between("async function initialize()", "let feishuView;") +
+      "const actions = {" + between('  "open-workflows":', '  "wf-new":') + "};");
+  return { ctx, run, nav, pane };
+}
+
+test("workflow navigation unlocks after authentication and startup finishes with host detection pending", async (t) => {
+  const language = Promise.withResolvers();
+  const { ctx, run, nav } = workflowStartup(t, {
+    call: (op) => op === "language" ? language.promise : Promise.resolve(),
+  });
+  const initialized = run("initialize()");
+  assert.equal(nav.disabled, true);
+  await new Promise(setImmediate);
+  assert.equal(nav.disabled, false, "workflow navigation should be enabled while language is pending");
+
+  language.resolve();
+  await new Promise(setImmediate);
+  assert.equal(ctx.refreshHostAgents.mock.callCount(), 1);
+  assert.equal(ctx.room.enter.mock.callCount(), 1, "startup should reach the default room while host detection is pending");
+  await initialized;
+});
+
+test("clicking workflows supersedes a queued room request while projects are loading", async (t) => {
+  const projects = Promise.withResolvers();
+  const { ctx, run, nav, pane } = workflowStartup(t, {
+    pendingPane: "room",
+    refreshProjects: () => projects.promise,
+  });
+  const initialized = run("initialize()");
+  await new Promise(setImmediate);
+  assert.equal(nav.disabled, false);
+  await run('actions["open-workflows"]()');
+  assert.equal(pane.hidden, false);
+
+  projects.resolve();
+  await initialized;
+  assert.equal(ctx.room.enter.mock.callCount(), 0, "the queued room must yield to the workflow click");
+  assert.equal(pane.hidden, false);
+});
+
 test("initial load failure and retry-load request native reconnect in Peerly window", async () => {
   const posted = [];
   let bridgeShouldSucceed = true;
