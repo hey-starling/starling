@@ -1481,6 +1481,8 @@ function createBoardClient({ call, onUpdate }) {
   }
 
   async function openBoard(boardId) {
+    if (state.selectedId !== boardId) state.detail = null;
+    state.error = "";
     state.selectedId = boardId;
     state.highlightSeq = null;
     state.expandedSeqs.clear();
@@ -1901,7 +1903,7 @@ function mountBoard({
         now,
       );
     } else if (view.selectedId) {
-      html = `<div class="board-empty">${esc(boardT("正在读取看板详情…", "Loading board detail…"))}</div>`;
+      html = `<div class="board-empty">${esc(view.error || boardT("正在读取看板详情…", "Loading board detail…"))}</div>`;
     } else {
       html = renderBoardListHtml(
         view.boards,
@@ -2332,19 +2334,20 @@ function mountBoard({
     );
   }
 
-  function enter() {
+  function enter(boardId) {
     onEnter?.();
     visible = true;
     if (pane) pane.hidden = false;
     globalThis.window?.addEventListener("resize", syncLayout);
     const view = current || client.view();
     renderSidebar(view);
-    if (creating && createForm) {
-      createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
+    if (!boardId) {
+      if (creating && createForm) {
+        createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
+        void refreshWorkflowChoices(createForm);
+      }
+      renderPane(view);
     }
-    renderPane(view);
-    if (creating && createForm) void refreshWorkflowChoices(createForm);
-    void client.refresh();
     clearInterval(pollTimer);
     pollTimer = setInterval(() => {
       if (
@@ -2356,6 +2359,7 @@ function mountBoard({
         void client.refresh();
       }
     }, 5000);
+    return boardId ? client.openBoard(boardId) : client.refresh();
   }
 
   function leave() {
