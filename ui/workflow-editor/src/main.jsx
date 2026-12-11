@@ -98,6 +98,64 @@ function workflowStages(blocks) {
   });
 }
 
+function mapWorkflowStages(blocks, transform) {
+  return blocks.map((block) => {
+    if (block.type === "loop") return { ...block, stages: (block.stages || []).map(transform) };
+    if (block.type === "agent" || block.type === "branch") return { ...block, stage: transform(block.stage) };
+    return block;
+  });
+}
+
+function canStartSkillMention(text, index) {
+  return index === 0 || !/[A-Za-z0-9._%+-]/.test(text[index - 1]);
+}
+
+function skillMention(input) {
+  const end = input.selectionStart;
+  if (end !== input.selectionEnd) return null;
+  const match = /@([^\s@]*)$/.exec(input.value.slice(0, end));
+  if (!match || !canStartSkillMention(input.value, match.index)) return null;
+  return { start: match.index, end, query: match[1] };
+}
+
+function mentionedSkills(stage, localNames) {
+  const instructions = stage.instructions || "";
+  if (!instructions.includes("@")) return [];
+
+  const names = new Map();
+  for (const name of [...(stage.skills || []), ...localNames]) names.set(name.toLowerCase(), name);
+  const longestFirst = [...names.keys()].sort((a, b) => b.length - a.length);
+  const selected = new Set();
+  for (const { index } of instructions.matchAll(/@/g)) {
+    if (!canStartSkillMention(instructions, index)) continue;
+    const rest = instructions.slice(index + 1).toLowerCase();
+    const key = longestFirst.find((name) =>
+      rest.startsWith(name) && !/^(?:[\w+-]|\.[\w-])/.test(rest.slice(name.length))
+    );
+    if (key) selected.add(names.get(key));
+  }
+  return [...selected];
+}
+
+function restoreSkillMentions(stage, localNames) {
+  if (!stage.skills?.length) return stage;
+  const present = new Set(mentionedSkills(stage, localNames).map((name) => name.toLowerCase()));
+  const missing = [];
+  for (const name of stage.skills) {
+    const key = name.toLowerCase();
+    if (!present.has(key)) {
+      missing.push("@" + name);
+      present.add(key);
+    }
+  }
+  if (!missing.length) return stage;
+  return { ...stage, instructions: [stage.instructions, ...missing].filter(Boolean).join(" ") };
+}
+
+function syncBlockSkills(blocks, localNames) {
+  return mapWorkflowStages(blocks, (stage) => ({ ...stage, skills: mentionedSkills(stage, localNames) }));
+}
+
 function stageNumbers(blocks) {
   return new Map(workflowStages(blocks).map((stage, idx) => [stage.id, idx + 1]));
 }
@@ -181,6 +239,16 @@ function blocksToSkillMarkdown(name, blocks, lang, legacyIds = false) {
   return lines.join("\n").trim();
 }
 
+function savedCustomSkill(workflow, initialBlocks) {
+  const saved = workflow?.skill?.trim();
+  if (!saved || !parseLayout(workflow.layout)?.blocks?.length) return saved || "";
+  // Older canvas templates used their drag IDs in generated Markdown.
+  const generated = ["zh", "en"].some((language) =>
+    [false, true].some((legacy) => saved === blocksToSkillMarkdown(workflow.name, initialBlocks, language, legacy))
+  );
+  return generated ? "" : saved;
+}
+
 function blocksToPayload(id, name, blocks, lang, customSkill) {
   const flatStages = workflowStages(blocks).map((s) => ({
     name: (s.name || s.id).trim(),
@@ -251,55 +319,14 @@ function CustomSelect({ value, options, onChange, placeholder }) {
   );
 }
 
-function skillMention(input) {
-  const end = input.selectionStart;
-  if (end !== input.selectionEnd) return null;
-  const match = /@([^\s@]*)$/.exec(input.value.slice(0, end));
-  if (!match || (match.index > 0 && /[A-Za-z0-9._%+-]/.test(input.value[match.index - 1]))) return null;
-  return { start: match.index, end, query: match[1] };
-}
-
 function StageSkills({ stage, localSkills, tr, onChange }) {
-  const selected = stage.skills || [];
-  const [search, setSearch] = useState(null);
   const [mention, setMention] = useState(null);
   const [active, setActive] = useState(0);
   const textarea = useRef(null);
-  const picker = useRef(null);
-  const trigger = useRef(null);
   const menu = useRef(null);
-  const pickerOpen = search !== null;
-  const matches = localSkills.filter(({ name, description }) =>
-    mention ? name.toLowerCase().includes(mention.query.toLowerCase())
-      : (name + " " + description).toLowerCase().includes((search || "").toLowerCase())
-  );
+  const matches = mention ? localSkills.filter(({ name }) => name.toLowerCase().includes(mention.query.toLowerCase())) : [];
   const mentionOpen = mention !== null && matches.length > 0;
   const activeIndex = Math.min(active, matches.length - 1);
-  const selectedName = (name) => selected.find((s) => s.toLowerCase() === name.toLowerCase());
-  const remove = (name) => onChange({ skills: selected.filter((s) => s !== name) });
-
-  useEffect(() => {
-    if (!pickerOpen) return;
-    const closeOutside = (event) => {
-      if (event.type === "focusin" && event.target === document.body) return;
-      if (picker.current && !picker.current.contains(event.target)) setSearch(null);
-    };
-    // Clicking a checkbox or scrollbar can leave focus on the body in WebKit.
-    const onKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      setSearch(null);
-      trigger.current?.focus();
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("focusin", closeOutside);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("focusin", closeOutside);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [pickerOpen]);
 
   useEffect(() => {
     if (mentionOpen) menu.current?.scrollIntoView({ block: "nearest" });
@@ -316,10 +343,7 @@ function StageSkills({ stage, localSkills, tr, onChange }) {
     const token = skillMention(input);
     if (!token) return;
     const text = input.value.slice(0, token.start) + "@" + name + " ";
-    onChange({
-      instructions: text + input.value.slice(token.end),
-      skills: selectedName(name) ? selected : [...selected, name],
-    });
+    onChange({ instructions: text + input.value.slice(token.end) });
     setMention(null);
     requestAnimationFrame(() => {
       if (input.isConnected) input.setSelectionRange(text.length, text.length);
@@ -344,68 +368,36 @@ function StageSkills({ stage, localSkills, tr, onChange }) {
   }
 
   return (
-    <>
-      <div className="pwf-field pwf-dd pwf-local-skills" ref={picker}>
-        <label htmlFor="pwf-skill-picker">{tr("本地 Skill", "Local skills")}</label>
-        <div className="pwf-skill-chips">
-          {selected.map((name) => (
-            <button type="button" key={name} className="pwf-skill-chip"
-              aria-label={tr(`移除 ${name}`, `Remove ${name}`)} onClick={() => remove(name)}>
-              {name}<span aria-hidden="true">×</span>
+    <div className="pwf-field pwf-instructions-field" onKeyDown={mentionKey}>
+      <label className="pwf-instructions-label" htmlFor="pwf-instructions">{tr("阶段职责说明", "Instructions")}</label>
+      <textarea
+        id="pwf-instructions"
+        className="pwf-textarea pwf-instructions-textarea"
+        ref={textarea}
+        value={stage.instructions || ""}
+        aria-autocomplete="list"
+        aria-controls={mentionOpen ? "pwf-skill-matches" : undefined}
+        aria-activedescendant={mentionOpen ? `pwf-mention-${activeIndex}` : undefined}
+        placeholder={tr("写清楚阶段职责，输入 @ 引用本地 Skill…", "Describe the stage. Type @ to reference a local skill…")}
+        onChange={(e) => { onChange({ instructions: e.target.value }); updateMention(e.target); }}
+        onSelect={(e) => updateMention(e.target)}
+        onBlur={() => setMention(null)}
+      />
+      {mentionOpen && (
+        <div className="pwf-dd-menu pwf-mention-menu" id="pwf-skill-matches" role="listbox"
+          aria-label={tr("本地 Skill", "Local skills")} ref={menu} onMouseDown={(e) => e.preventDefault()}>
+          {matches.map(({ name, description }, idx) => (
+            <button type="button" key={name} id={`pwf-mention-${idx}`} role="option" tabIndex={-1}
+              className={`pwf-dd-opt pwf-skill-match${idx === activeIndex ? " is-selected" : ""}`}
+              aria-selected={idx === activeIndex}
+              onClick={() => insertMention(name)}>
+              <strong>@{name}</strong>
+              {description && <span className="pwf-skill-description">{description}</span>}
             </button>
           ))}
-          <button type="button" id="pwf-skill-picker" className="pwf-skill-add" ref={trigger}
-            aria-expanded={pickerOpen} onClick={() => setSearch(pickerOpen ? null : "")}>
-            {tr("＋ 选择 Skill", "+ Select skills")}
-          </button>
         </div>
-        {pickerOpen && (
-          <div className="pwf-dd-menu pwf-skill-menu">
-            <input className="pwf-input" autoFocus value={search} onChange={(e) => setSearch(e.target.value)}
-              aria-label={tr("搜索 Skill", "Search skills")} placeholder={tr("搜索 Skill…", "Search skills…")} />
-            {matches.map(({ name, description, sources }) => (
-              <label key={name} className="pwf-skill-option">
-                <input type="checkbox" checked={Boolean(selectedName(name))}
-                  onChange={(e) => e.target.checked ? onChange({ skills: [...selected, name] }) : remove(selectedName(name))} />
-                <span><strong>{name}</strong><small>{sources.join(" · ")}</small>
-                  {description && <span className="pwf-skill-description">{description}</span>}</span>
-              </label>
-            ))}
-            {!matches.length && <span className="pwf-skill-empty">{tr("没有匹配的本地 Skill", "No matching local skills")}</span>}
-          </div>
-        )}
-      </div>
-      <div className="pwf-field pwf-instructions-field" onKeyDown={mentionKey}>
-        <label className="pwf-instructions-label" htmlFor="pwf-instructions">{tr("阶段职责说明", "Instructions")}</label>
-        <textarea
-          id="pwf-instructions"
-          className="pwf-textarea pwf-instructions-textarea"
-          ref={textarea}
-          value={stage.instructions || ""}
-          aria-autocomplete="list"
-          aria-controls={mentionOpen ? "pwf-skill-matches" : undefined}
-          aria-activedescendant={mentionOpen ? `pwf-mention-${activeIndex}` : undefined}
-          placeholder={tr("写清楚阶段职责，输入 @ 引用本地 Skill…", "Describe the stage. Type @ to reference a local skill…")}
-          onChange={(e) => { onChange({ instructions: e.target.value }); updateMention(e.target); }}
-          onSelect={(e) => updateMention(e.target)}
-          onBlur={() => setMention(null)}
-        />
-        {mentionOpen && (
-          <div className="pwf-dd-menu pwf-mention-menu" id="pwf-skill-matches" role="listbox"
-            aria-label={tr("本地 Skill", "Local skills")} ref={menu} onMouseDown={(e) => e.preventDefault()}>
-            {matches.map(({ name, description }, idx) => (
-              <button type="button" key={name} id={`pwf-mention-${idx}`} role="option" tabIndex={-1}
-                className={`pwf-dd-opt pwf-skill-match${idx === activeIndex ? " is-selected" : ""}`}
-                aria-selected={idx === activeIndex}
-                onClick={() => insertMention(name)}>
-                <strong>@{name}</strong>
-                {description && <span className="pwf-skill-description">{description}</span>}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </>
+      )}
+    </div>
   );
 }
 
@@ -512,18 +504,15 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
   const initialBlocks = useMemo(() => workflowToBlocks(workflow, lang), [workflow, lang]);
 
   const [wfName, setWfName] = useState(workflow?.name || "");
-  const [blocks, setBlocks] = useState(initialBlocks);
   const [tab, setTab] = useState("canvas");
   const [sel, setSel] = useState(() => (initialBlocks[0] ? { blockId: initialBlocks[0].id } : null));
-  const [customSkill, setCustomSkill] = useState(() => {
-    const saved = workflow?.skill?.trim();
-    if (!saved || !parseLayout(workflow.layout)?.blocks?.length) return saved || "";
-    // Older canvas templates used their drag IDs in generated Markdown.
-    const generated = ["zh", "en"].some((language) =>
-      [false, true].some((legacy) => saved === blocksToSkillMarkdown(workflow.name, initialBlocks, language, legacy))
-    );
-    return generated ? "" : saved;
-  });
+  const [customSkill, setCustomSkill] = useState(() => savedCustomSkill(workflow, initialBlocks));
+  const localNames = useMemo(() => localSkills.map(({ name }) => name), [localSkills]);
+  // Keep the original names in the draft so undo can restore an unavailable Skill.
+  const [draftBlocks, setBlocks] = useState(() =>
+    mapWorkflowStages(initialBlocks, (stage) => restoreSkillMentions(stage, localNames))
+  );
+  const blocks = useMemo(() => syncBlockSkills(draftBlocks, localNames), [draftBlocks, localNames]);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
 

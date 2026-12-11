@@ -989,12 +989,16 @@ test("agent, loop stage and branch share the native multiline instructions field
   assert.match(short, /\.is-branch textarea\.pwf-instructions-textarea\s*\{[^}]*min-height:\s*140px;[^}]*height:\s*150px/);
 });
 
-test("workflow stages keep local skill names across save and use ordered dispatch IDs", () => {
+function workflowCanvasModel() {
   const jsx = fs.readFileSync(path.join(__dirname, "../ui/workflow-editor/src/main.jsx"), "utf8");
-  const model = vm.runInNewContext(
+  return vm.runInNewContext(
     jsx.slice(jsx.indexOf("function uid("), jsx.indexOf("function ChevronSvg(")) +
-    "({ workflowToBlocks, blocksToPayload })"
+    "({ workflowToBlocks, mapWorkflowStages, restoreSkillMentions, syncBlockSkills, blocksToPayload, savedCustomSkill, blocksToSkillMarkdown, skillMention })"
   );
+}
+
+test("workflow stages keep local skill names across save and use ordered dispatch IDs", () => {
+  const model = workflowCanvasModel();
   const stage = (id, skill) => ({ id, name: "Review", skills: [skill] });
   const blocks = [
     { type: "branch", stage: stage("branch-x", "design") },
@@ -1012,9 +1016,59 @@ test("workflow stages keep local skill names across save and use ordered dispatc
   assert.deepEqual(Array.from(linear, b => b.stage.skills[0]), ["design", "code-review", "format", "test"]);
 });
 
+test("missing references are restored before editing and survive save and reopen with an empty scan", () => {
+  const model = workflowCanvasModel();
+  const stage = (id) => ({ id, name: id, instructions: "Review @CODE-review", skills: ["missing", "code-review"] });
+  const blocks = [
+    { type: "agent", stage: stage("agent-a") },
+    { type: "loop", stages: [stage("loop-b")] },
+    { type: "branch", stage: stage("branch-c") },
+  ];
+  const name = "Review";
+  const original = { name, layout: { blocks }, skill: model.blocksToSkillMarkdown(name, blocks, "zh", true) };
+  const open = (workflow) => {
+    const raw = model.workflowToBlocks(workflow, "en");
+    const custom = model.savedCustomSkill(workflow, raw);
+    const draft = model.mapWorkflowStages(raw, (s) => model.restoreSkillMentions(s, []));
+    return model.blocksToPayload("wf", name, model.syncBlockSkills(draft, []), "en", custom);
+  };
+  const saved = open(original);
+  for (const s of saved.stages) {
+    assert.equal(s.instructions, "Review @CODE-review @missing");
+    assert.deepEqual(Array.from(s.skills), ["code-review", "missing"]);
+  }
+  const layout = JSON.parse(saved.layout).blocks;
+  assert.deepEqual([layout[0].stage, layout[1].stages[0], layout[2].stage].map(s => s.skills),
+    Array.from(saved.stages, s => Array.from(s.skills)));
+  assert.equal(saved.skill, model.blocksToSkillMarkdown(name, layout, "en"));
+  assert.equal(open(saved).layout, saved.layout);
+  assert.equal(open({ ...original, skill: "# Handwritten" }).skill, "# Handwritten");
+  assert.equal(open({ name, stages: [stage("linear")] }).stages[0].instructions, "Review @CODE-review @missing");
+});
+
+test("stage skills follow known mentions in text order until the last reference is removed", () => {
+  const model = workflowCanvasModel();
+  const skills = ["missing"];
+  const catalog = ["code", "code-review", "lint"];
+  const selected = (instructions) => {
+    const blocks = [{ type: "agent", stage: { id: "s", skills, instructions } }];
+    return Array.from(model.syncBlockSkills(blocks, catalog)[0].stage.skills);
+  };
+  assert.deepEqual(selected("使用@CODE-review检查 @Missing, @lint. @missing"), ["code-review", "missing", "lint"]);
+  assert.deepEqual(selected("@lint @missing"), ["lint", "missing"]);
+  assert.deepEqual(selected("@lint"), ["lint"]);
+  assert.deepEqual(selected("me@lint.com @code-other @unknown"), []);
+});
+
+test("skill suggestions keep their height and clip long descriptions inside the scrollable menu", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../ui/workflow-editor/src/styles.css"), "utf8");
+  assert.match(css, /\.pwf-dd-menu\s*\{[^}]*max-height:\s*220px;[^}]*overflow-y:\s*auto/);
+  assert.match(css, /\.pwf-dd-menu > \*\s*\{[^}]*flex-shrink:\s*0/);
+  assert.match(css, /\.pwf-skill-description\s*\{[^}]*-webkit-line-clamp:\s*2;[^}]*overflow:\s*hidden/);
+});
+
 test("local skill mentions start after Chinese text or punctuation and exclude email addresses", () => {
-  const jsx = fs.readFileSync(path.join(__dirname, "../ui/workflow-editor/src/main.jsx"), "utf8");
-  const mention = vm.runInNewContext(jsx.slice(jsx.indexOf("function skillMention("), jsx.indexOf("function StageSkills(")) + "skillMention");
+  const { skillMention: mention } = workflowCanvasModel();
   const at = (value, end = value.length) => mention({value, selectionStart: end, selectionEnd: end});
   for (const text of ["@code", "使用@code", "审查，@code", "then @code"]) {
     assert.equal(at(text).query, "code");
