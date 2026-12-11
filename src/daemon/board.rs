@@ -4906,6 +4906,32 @@ mod tests {
             let g = d.lock_inner();
             d.save_workflow_run(&g, &bid, &run).unwrap();
             for (idx, (tid, author)) in [("stage-1", "worker1"), ("stage-2", "worker2")].into_iter().enumerate() {
+                let stage_t = t0 + (idx as i64) * 1000;
+                g.store
+                    .append_board_event(&BoardEventInput {
+                        board_id: &bid,
+                        op_id: &format!("op-dispatch-{tid}"),
+                        author_addr: &d.addr("lead"),
+                        author_key: &d.own_key(),
+                        caller_aliases: &[],
+                        is_local_owner: true,
+                        kind: BoardEventKind::TaskUpsert,
+                        body: &format!("dispatched {tid}"),
+                        task: Some(&BoardTaskUpdate {
+                            task_id: tid.into(),
+                            title: Some(tid.into()),
+                            assignee: Some(d.addr(author)),
+                            state: Some(BoardTaskState::Active),
+                            note: None,
+                        }),
+                        meta: None,
+                        decision: None,
+                        decision_reply: None,
+                        archived: None,
+                        files: &[],
+                        now: stage_t,
+                    })
+                    .unwrap();
                 g.store
                     .append_board_event(&BoardEventInput {
                         board_id: &bid,
@@ -4918,8 +4944,8 @@ mod tests {
                         body: &format!("**{tid} passed**\n---\ndetails"),
                         task: Some(&BoardTaskUpdate {
                             task_id: tid.into(),
-                            title: Some(tid.into()),
-                            assignee: Some(d.addr(author)),
+                            title: None,
+                            assignee: None,
                             state: Some(BoardTaskState::Done),
                             note: None,
                         }),
@@ -4928,7 +4954,7 @@ mod tests {
                         decision_reply: None,
                         archived: None,
                         files: &[],
-                        now: t0 + (idx as i64) * 1000,
+                        now: stage_t + 100,
                     })
                     .unwrap();
             }
