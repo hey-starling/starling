@@ -359,10 +359,10 @@ fn build_board_lead_prompt(
         "执行规则：\n\
         1. 派发某个阶段时，调用 `board(action: \"dispatch\", board_id: \"{board_id}\", task_id: \"<阶段id>\", title: \"<阶段名>\", agent: \"<codex|claude|agy|cursor|inherit>\", model: \"<可选模型名>\", body: \"<本阶段具体要求>\")`。\n\
         2. 始终以原始需求（上方的任务标题与目标）作为唯一验收基准，不要把评审轮次里新增的需求外要求累积成下一阶段的验收条件。\n\
-        3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要。\n\
+        3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或未自带决策卡的 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要（若评审 Agent 已直接在同次提交附带 `decision` 决策卡，系统会直接停下等主人拍板后再唤醒你）。\n\
         4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）**：严禁调用 `ask_user`，严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\
-        5. 评审阶段返回 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的才调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话修改；如果评审要求超出原始需求（如新增状态/交互流程、或顺手修原版老问题），或同一评审阶段累计 `blocked` 超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次，不要自动打回，也**不要**调用 `ask_user`，而是把**每一个具体阻塞问题逐一拆成独立决策题**，调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"items\": [{{\"id\": \"q-1\", \"title\": \"<具体问题 1 标题>\", \"context\": \"<1-2 句说明这个问题具体卡在哪>\", \"options\": [{{\"id\": \"opt-1\", \"label\": \"<针对问题 1 的推荐方案>\", \"description\": \"<具体做法与影响>\", \"recommended\": true}}, {{\"id\": \"opt-2\", \"label\": \"<针对问题 1 的备选方案>\", \"description\": \"<具体做法与影响>\"}}]}}]}})` 在桌面端看板呈现逐题决策卡片（直接把评审发现的问题发给主人拍板，**严禁**发笼统的“打回修改 vs 放行下一步”或询问“要不要继续评审/复审”），然后直接结束本轮休眠，等主人在看板逐题选完后系统会自动唤醒你。\n\
-        6. 如流程要求人工确认或遇到分叉需要主人决策，同样调用 `board(action: \"post\", ..., decision: {{\"items\": [...]}})` 把每个待拍板点拆成具体问题卡片（每题 2 个具体方案并标一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
+        5. 评审阶段返回未带 `decision` 的 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的直接调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话按评审给出的源码路径修改（你未读代码，**严禁**自行编造底层代码实现方案考主人）；若某阻塞项明显要求超出原始需求的产品/交互范围扩展，不要自动打回、也**不要**调用 `ask_user`，仅针对该产品范围分叉调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"items\": [...]}})` 请主人拍板（不连坐拆分其余纯工程修复项）；若同一评审阶段在本轮已连续自动打回超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次仍未带 `decision`，不要再自动打回、也**不要**调用 `ask_user`，只发布 1 道流向收敛 `decision`（推荐「携带该楼层修正约束直接进入下一阶段落实」，备选「退回上一阶段再修改一轮」）后结束本轮休眠。\n\
+        6. 如流程要求人工确认需要主人决策，同样调用 `board(action: \"post\", ..., decision: {{\"items\": [...]}})` 在看板呈现决策卡片（标一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
         7. 全部阶段完成后，在黑板贴一条总结即可结束。\n\n"
     ));
     if let Some(update) = initial_update.map(str::trim).filter(|s| !s.is_empty()) {
@@ -384,6 +384,7 @@ fn build_board_worker_prompt(
     worktree: Option<&str>,
     branch: Option<&str>,
     stage_body: &str,
+    prior_bounces: usize,
 ) -> String {
     let mut worker_body = format!("原始需求（验收基准）：{title}\n当前阶段：{stage_name}\n");
     if !goal.is_empty() {
@@ -409,12 +410,20 @@ fn build_board_worker_prompt(
         范围、验证与评审规则：\n\
         - 所有阶段都以「原始需求」为准，只做需求里写明的事，不自行新增需求之外的状态、交互流程或顺手重构。\n\
         - 验证只跑与本次改动直接相关的测试和检查，不要在沙箱里重复跑无关的全量测试；提交 PR 阶段直接引用前面已通过的验证，把全量测试留给 CI。\n\
-        - 若本阶段是评审/检查节点，把问题分成两类：\n\
-          1. 必须修（本次改动引入的 bug、未满足原始需求、或新增了需求之外的多余状态/流程需要删减）：设为 `\"blocked\"` 并在 `body` 中列出最小修改清单；若是多余扩展，要求删掉而不是补全。\n\
-          2. 建议另开任务（原版已有的老问题、需求之外的增强或理论边界）：只记录在清单里，不作为 `\"blocked\"` 理由。\n\
-          没有「必须修」项时直接设为 `\"done\"`。\n\
-        注意：完成后只需调用 `board(post)` 提交，不要再用 `send_message` 回复 `chunlin/terminal`。"
+        - 若本阶段是评审/检查节点，先对照真实源码将问题分成两类：\n\
+          1. 必须修（本次改动引入的 bug、未满足原始需求、多余状态/流程需删减，或存在需拍板的分叉）：若是多余扩展，要求删掉而不是补全。处理时由读了源码的你直接给出方案：\n\
+             - 无分叉的客观硬伤（代码库只有唯一正确做法且未达自动打回上限）：只设为 `\"blocked\"`（不带 `decision`），并在 `body` 中**直接指明你在源码中核实过的可复用函数、结构或正确代码路径**，交后台自动打回原会话一次改对，不要弹卡打扰主人；\n\
+             - 存在产品交互/多条可行技术路线分叉，或自动打回已满上限：由你在同一次提交中直接附上经源码核实可行的候选方案——调用 `board(action: \"post\", board_id: \"{board_id}\", body: \"<核心结论>\", task: {{\"task_id\": \"{task_id}\", \"state\": \"blocked\"}}, decision: {{\"items\": [{{\"id\": \"q-1\", \"title\": \"<具体分叉问题>\", \"context\": \"<1-2 句源码事实与卡点>\", \"options\": [{{\"id\": \"opt-1\", \"label\": \"<推荐方案>\", \"description\": \"<经源码验证可行的具体做法与影响>\", \"recommended\": true}}, {{\"id\": \"opt-2\", \"label\": \"<备选方案>\", \"description\": \"<经源码验证可行的备选做法与影响>\"}}]}}]}})` 直接呈给主人拍板（严禁调用 `ask_user`）。\n\
+          2. 建议另开任务（原版已有的老问题、需求之外的增强、细枝末节或纯理论边界）：只记录在清单里，不作为 `\"blocked\"` 理由。\n\
+          没有「必须修」项时直接设为 `\"done\"`。\n"
     ));
+    if prior_bounces >= BOARD_MAX_AUTO_BOUNCE_ROUNDS {
+        worker_body.push_str(&format!(
+            "        - 收敛提醒：本阶段在当前轮次已连续自动打回 {prior_bounces} 次（已达上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。若核心需求已满足且无明显新 bug 请直接标 `\"done\"`；若仍需阻塞，**不要**再只标 `\"blocked\"` 空转，必须在同一次 `board(post)` 中附带经源码核实的 `decision` 请主人拍板（若仅剩可在下一阶段直接落地的工程约束，提供「携带上述修正约束直接进入下一阶段落实（推荐）」与「退回上一阶段再改一轮」选项）。\n"
+        ));
+    }
+    worker_body
+        .push_str("        注意：完成后只需调用 `board(post)` 提交，不要再用 `send_message` 回复 `chunlin/terminal`。");
     worker_body
 }
 
@@ -466,18 +475,34 @@ fn active_pending_decision(board_state: BoardState, events: &[BoardEvent]) -> Op
     })
 }
 
-/// Counts how many times `task_id` has been marked `blocked` in the board's event log (derived without extra state).
+/// Counts consecutive `blocked` events for `task_id` since the latest owner `DecisionReply` or `done` completion of
+/// `task_id` (derived without extra state so owner decisions reset the automatic bounce budget).
 fn count_task_blocked_events(events: &[BoardEvent], task_id: &str) -> usize {
-    events
-        .iter()
-        .filter(|ev| {
-            ev.kind == BoardEventKind::TaskUpsert
-                && ev.control.as_ref().is_some_and(|c| {
-                    c.get("task_id").and_then(Value::as_str) == Some(task_id)
-                        && c.get("state").and_then(Value::as_str) == Some("blocked")
-                })
-        })
-        .count()
+    let mut count = 0;
+    for ev in events.iter().rev() {
+        match ev.kind {
+            BoardEventKind::DecisionReply => break,
+            BoardEventKind::TaskUpsert => {
+                let state = ev
+                    .control
+                    .as_ref()
+                    .filter(|c| c.get("task_id").and_then(Value::as_str) == Some(task_id))
+                    .and_then(|c| c.get("state").and_then(Value::as_str));
+                match state {
+                    Some("done") => break,
+                    Some("blocked") => count += 1,
+                    _ => {}
+                }
+            }
+            BoardEventKind::Decision
+                if ev.control.as_ref().is_some_and(|c| c.get("task_id").and_then(Value::as_str) == Some(task_id)) =>
+            {
+                count += 1;
+            }
+            _ => {}
+        }
+    }
+    count
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -501,11 +526,11 @@ fn build_board_lead_wake_prompt(
     if state_label == "blocked" {
         if blocked_count > BOARD_MAX_AUTO_BOUNCE_ROUNDS {
             out.push_str(&format!(
-                "\n\n`{task_id}` 已累计第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。请**不要**再自动打回，也**不要**调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 把上方摘要里的**每一个具体阻塞问题逐一拆成独立决策题**（每题写清 `title`、`context` 以及针对该问题的 2 个具体方案并标记 `recommended: true`，直接让主人对具体问题拍板，**严禁**发笼统的“打回修改 vs 放行下一步”或询问“要不要继续评审/复审”），发布后直接结束本轮休眠。"
+                "\n\n`{task_id}` 在本轮已连续第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）且未自带决策卡。请**不要**再自动打回，也**不要**调用 `ask_user`，你未读源码**严禁**凭摘要自行编造底层代码方案题；请直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [{{\"id\": \"converge\", \"title\": \"阶段 `{task_id}` 连续评审未收敛，请选择下一步流向\", \"context\": \"详细评审意见见 #{event_seq}。\", \"options\": [{{\"id\": \"advance-with-notes\", \"label\": \"携带 #{event_seq} 的修正约束直接进入下一阶段落实\", \"description\": \"不再反复重审当前阶段，将 #{event_seq} 的修正要求带入下一阶段执行\", \"recommended\": true}}, {{\"id\": \"bounce-once-more\", \"label\": \"退回上一阶段按 #{event_seq} 再修改一轮\", \"description\": \"发回上一阶段原会话继续修订\"}}]}}]}})` 发布单题收敛决策卡后直接结束本轮休眠。"
             ));
         } else {
             out.push_str(&format!(
-                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：若阻塞项超出原始需求（如要求新增状态/流程或顺手修原版老问题），请不要自动打回、也不要调用 `ask_user`，直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 将每个具体问题拆成独立决策题（每题含 `title`、`context` 与 2 个具体方案，严禁询问“要不要继续评审”）发布到看板后休眠；属于范围内的才调用 `board(action: \"dispatch\")` 发回上一阶段原会话修改。"
+                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为本轮第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：属于范围内的代码或方案问题直接调用 `board(action: \"dispatch\")` 发回上一阶段原会话按评审给出的源码路径修改（你未读代码，**严禁**把工程实现问题拆成选择题考主人）；仅当阻塞项明显要求超出原始需求的产品/交互扩展时，请不要自动打回、也不要调用 `ask_user`，只针对该产品范围分叉调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 发布精简决策卡后休眠。"
             ));
         }
     } else {
@@ -614,19 +639,22 @@ impl Daemon {
                 }
                 Ok(serde_json::json!(self.board_detail_with(&board_id, since_seq, limit, seqs.as_deref(), now,)?))
             }
-            BoardRequestAction::Post { board_id, op_id, body, task, meta, decision, files } => {
-                let kind_count =
-                    usize::from(task.is_some()) + usize::from(meta.is_some()) + usize::from(decision.is_some());
-                if kind_count > 1 {
-                    bail!("cannot combine 'task', 'meta', and 'decision' updates in a single board post");
+            BoardRequestAction::Post { board_id, op_id, body, mut task, meta, decision, files } => {
+                if meta.is_some() && (task.is_some() || decision.is_some()) {
+                    bail!("cannot combine 'meta' with 'task' or 'decision' updates in a single board post");
+                }
+                if let (Some(t), Some(_)) = (&task, &decision)
+                    && t.state != Some(BoardTaskState::Blocked)
+                {
+                    bail!("combining 'task' and 'decision' requires task.state to be 'blocked'");
                 }
                 let files = files::check(files)?;
-                let kind = if task.is_some() {
+                let kind = if decision.is_some() {
+                    BoardEventKind::Decision
+                } else if task.is_some() {
                     BoardEventKind::TaskUpsert
                 } else if meta.is_some() {
                     BoardEventKind::BoardMeta
-                } else if decision.is_some() {
-                    BoardEventKind::Decision
                 } else {
                     BoardEventKind::Post
                 };
@@ -660,6 +688,37 @@ impl Daemon {
                         bail!("the copy of {} to attach is gone; attach it again", lost.name);
                     }
                     let caller = self.board_caller(&g, &key, Some(&board_id))?;
+                    // Auto-fill assignee when a stage worker omitted `assignee` on a task explicitly dispatched to it.
+                    if !caller.is_local_owner
+                        && let Some(ref mut tu) = task
+                        && tu.assignee.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    {
+                        let tid = tu.task_id.trim();
+                        let unassigned_on_board = g
+                            .store
+                            .board_tasks(&board_id)
+                            .ok()
+                            .is_some_and(|ts| ts.iter().any(|t| t.task_id == tid && t.assignee.trim().is_empty()));
+                        if unassigned_on_board {
+                            let needle = format!("\"task_id\": \"{tid}\"");
+                            let dispatched_to_caller = g
+                                .store
+                                .board_messages(&board_id)
+                                .ok()
+                                .and_then(|msgs| {
+                                    msgs.into_iter()
+                                        .rev()
+                                        .find(|r| r.message.body.contains(&needle))
+                                        .and_then(|r| r.delivered_session)
+                                })
+                                .is_some_and(|sess| {
+                                    sess == caller.author_addr || caller.aliases.iter().any(|a| a == &sess)
+                                });
+                            if dispatched_to_caller {
+                                tu.assignee = Some(caller.author_addr.clone());
+                            }
+                        }
+                    }
                     let ev = g.store.append_board_event(&BoardEventInput {
                         board_id: &board_id,
                         op_id: &op_id,
@@ -679,7 +738,9 @@ impl Daemon {
                     })?;
                     (ev, caller.author_addr)
                 };
-                if let Some(ref tu) = task {
+                if decision.is_none()
+                    && let Some(ref tu) = task
+                {
                     self.maybe_wake_lead_on_post(&board_id, &key, &caller_addr, tu, event.seq, &event.body);
                 }
                 Ok(serde_json::json!(event))
@@ -943,8 +1004,52 @@ impl Daemon {
         out
     }
 
+    fn upgrade_legacy_generated_skill(raw: &str) -> String {
+        const ZH_HEAD: &str = "- 退出条件：仅当完全满足「";
+        const ZH_TAIL: &str = "」且无需修改时才标 `done` 跳出循环；只要评审/检查发现任何需修改、收窄或补充的问题，必须标 `blocked` 并列出修改清单，由调度者再次 `board(dispatch)` 循环第一步把意见发回**原会话**修改后再审。";
+        const EN_HEAD: &str = "- Exit condition: mark `done` and leave loop only when \"";
+        const EN_TAIL: &str = "\" holds with no further changes needed; otherwise mark `blocked` with a revision list so the orchestrator re-dispatches the first stage in its **existing session** before re-reviewing.";
+
+        raw.lines()
+            .map(|line| {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix(ZH_HEAD)
+                    && let Some(cond) = rest.strip_suffix(ZH_TAIL)
+                {
+                    return format!(
+                        "- 退出条件：满足「{cond}」（核心需求已覆盖且无明显新 bug）时即标 `done` 跳出循环，细枝末节或非阻塞建议仅记录不打回；仅当存在必须修改的核心问题或需主人拍板的分叉时才标 `blocked`（无分叉硬伤给出源码级修改路径由调度者发回**原会话**修改，需主人拍板的分叉直接在同次 `board(post)` 附带 `decision` 交主人决定）。"
+                    );
+                }
+                if let Some(rest) = trimmed.strip_prefix(EN_HEAD)
+                    && let Some(cond) = rest.strip_suffix(EN_TAIL)
+                {
+                    return format!(
+                        "- Exit condition: mark `done` and leave loop once \"{cond}\" is met (core requirements satisfied with no clear new bugs; note minor suggestions without blocking); mark `blocked` only for must-fix core issues or forks needing owner decision (give codebase-verified fix paths for clear bugs so the orchestrator re-dispatches the **existing session**, or attach `decision` in the same `board(post)` when owner input is needed)."
+                    );
+                }
+                line.replace("调用 `ask_user` 停下等主人人工决定", "在看板发布 `decision` 决策卡停下等主人决定")
+                    .replace(
+                        "call `ask_user` and pause for owner decision",
+                        "post a board `decision` card and pause for owner decision",
+                    )
+                    .replace(
+                        "先调用 `ask_user` 请主人确认，再继续下一步。",
+                        "调用 `board(action: \"post\", ..., decision: {\"items\": [...]})` 在看板请主人确认，再继续下一步。",
+                    )
+                    .replace(
+                        "call `ask_user` for owner approval before continuing.",
+                        "call `board(action: \"post\", ..., decision: {\"items\": [...]})` for owner approval on the board before continuing.",
+                    )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn workflow_skill(skill: Option<String>, name: &str, stages: &[crate::config::WorkflowStage]) -> String {
-        skill.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Self::render_stages_as_skill(name, stages))
+        skill
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| Self::upgrade_legacy_generated_skill(&s))
+            .unwrap_or_else(|| Self::render_stages_as_skill(name, stages))
     }
 
     /// Starts a new board from a workflow Skill in the target project and launches a hidden Lead Agent to orchestrate it.
@@ -1178,6 +1283,7 @@ impl Daemon {
             worktree,
             branch,
             &stage.instructions,
+            0,
         );
         let msg = Message {
             id: Ulid::generate().to_string(),
@@ -1511,6 +1617,11 @@ impl Daemon {
         })?;
         self.save_workflow_run(&g, board_id, &run)?;
 
+        let prior_bounces = g
+            .store
+            .board_events(board_id, None, None)
+            .map(|evs| count_task_blocked_events(&evs, &task_id))
+            .unwrap_or(0);
         let worker_body = build_board_worker_prompt(
             board_id,
             &task_id,
@@ -1520,6 +1631,7 @@ impl Daemon {
             run.worktree.as_deref(),
             run.branch.as_deref(),
             &body,
+            prior_bounces,
         );
         if let Some(target_session) = existing_assignee {
             drop(g);
@@ -1763,6 +1875,9 @@ impl Daemon {
         let mut resolved_desc: Option<String> = None;
         let mut resolved_answers: Vec<(BoardDecisionAnswer, Option<String>)> = Vec::new();
         let mut question_context: Option<String> = None;
+        let mut decision_task_id: Option<String> = None;
+        let mut decision_source_seq: Option<i64> = None;
+        let mut decision_body_summary: Option<String> = None;
 
         let (event, run_and_summary) = {
             let g = self.lock_inner();
@@ -1775,17 +1890,23 @@ impl Daemon {
                 (None, Some(seq)) => (None, Some(seq)),
                 (None, None) => (active_pending_decision(summary.state, &events).map(|p| p.seq), None),
             };
-            let target_dec = target_seq.and_then(|seq| {
-                events
-                    .iter()
-                    .find(|e| e.seq == seq && e.kind == BoardEventKind::Decision)
-                    .and_then(|ev| ev.control.as_ref())
-                    .and_then(|c| serde_json::from_value::<BoardDecision>(c.clone()).ok())
-            });
-            if let Some(ref dec) = target_dec
-                && !dec.question.trim().is_empty()
-            {
-                question_context = Some(dec.question.clone());
+            let target_ev =
+                target_seq.and_then(|seq| events.iter().find(|e| e.seq == seq && e.kind == BoardEventKind::Decision));
+            let target_dec = target_ev
+                .and_then(|ev| ev.control.as_ref())
+                .and_then(|c| serde_json::from_value::<BoardDecision>(c.clone()).ok());
+            if let Some(ev) = target_ev {
+                decision_source_seq = Some(ev.seq);
+                let sum = extract_board_summary(&ev.body, BOARD_WAKE_SUMMARY_MAX_CHARS);
+                if !sum.is_empty() {
+                    decision_body_summary = Some(sum);
+                }
+            }
+            if let Some(ref dec) = target_dec {
+                if !dec.question.trim().is_empty() {
+                    question_context = Some(dec.question.clone());
+                }
+                decision_task_id = dec.task_id.clone();
             }
 
             if !answers.is_empty() {
@@ -1907,6 +2028,23 @@ impl Daemon {
             let title = summary.title.clone();
             let mut instruction =
                 format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 提交了决策（事件 `#{}`）：\n", event.seq);
+            match (&decision_task_id, decision_source_seq) {
+                (Some(tid), Some(seq)) => {
+                    instruction.push_str(&format!("- 关联阶段与决策楼层：`{tid}`（`#{seq}`）\n"));
+                }
+                (Some(tid), None) => {
+                    instruction.push_str(&format!("- 关联阶段：`{tid}`\n"));
+                }
+                (None, Some(seq)) => {
+                    instruction.push_str(&format!("- 关联决策楼层：`#{seq}`\n"));
+                }
+                (None, None) => {}
+            }
+            if let Some(sum) = decision_body_summary
+                && question_context.as_deref() != Some(sum.as_str())
+            {
+                instruction.push_str(&format!("- 阶段评审/决策背景摘要：\n{sum}\n"));
+            }
             if !resolved_answers.is_empty() {
                 for (idx, (ans, desc)) in resolved_answers.iter().enumerate() {
                     let item_title = if ans.item_title.is_empty() { &ans.item_id } else { &ans.item_title };
@@ -1936,7 +2074,7 @@ impl Daemon {
                 }
             }
             instruction.push_str(
-                "\n请严格按主人的逐项决定继续推进：调用 `board(action: \"dispatch\", ...)` 将上述具体决策清单派发给对应阶段执行；若无需继续派发，直接用 `board(action: \"post\", ...)` 贴总结结束。不要再调用 `ask_user`，也不要再反问主人要不要继续评审。",
+                "\n请严格按主人的逐项决定继续推进：若主人决定携带修正约束直接进入下一阶段，请直接调用 `board(action: \"dispatch\", ...)` 派发下一阶段并附上该约束；若需原阶段修订，请调用 `board(action: \"dispatch\", ...)` 将上述具体决策清单发回对应阶段原会话落实；若全部阶段无需继续派发，直接用 `board(action: \"post\", ...)` 贴总结结束。不要再调用 `ask_user`，也不要再反问主人要不要继续评审。",
             );
             self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人决策：{title}"));
         }
@@ -3335,6 +3473,7 @@ mod tests {
             None,
             None,
             "请评审 diff",
+            0,
         );
         assert!(worker.contains("原始需求（验收基准）：把新建任务页改成居中单输入框"));
         assert!(worker.contains("必须修"));
@@ -3891,7 +4030,7 @@ mod tests {
             to: format!("{}/reason", d_async.person),
             via: None,
             reply_to: None,
-            body: build_board_worker_prompt(&bid, "stage-1", "异步报错测试", "", "出方案", None, None, ""),
+            body: build_board_worker_prompt(&bid, "stage-1", "异步报错测试", "", "出方案", None, None, "", 0),
             summary: None,
             wake: true,
             notify: false,
@@ -4225,5 +4364,322 @@ mod tests {
         let control = after.events.last().unwrap().control.as_ref().unwrap();
         assert_eq!(control["decision_seq"], decision.seq);
         assert!(control.get("ref_seq").is_none());
+    }
+
+    #[tokio::test]
+    async fn reviewer_blocked_with_decision_pauses_without_waking_lead_and_owner_reply_resets_bounce_budget() {
+        let d = Arc::new(test_daemon(Config::default()));
+        reg(&d, "codex:lead", "lead", "/tmp/lead", "codex");
+        reg(&d, "codex:reviewer", "reviewer", "/tmp/rev", "codex");
+
+        let created: BoardDetail = serde_json::from_value(
+            d.board_action(
+                "codex:lead".into(),
+                BoardRequestAction::Create {
+                    title: "Review direct decision".into(),
+                    goal: String::new(),
+                    tasks: vec![BoardTaskUpdate {
+                        task_id: "stage-2".into(),
+                        title: Some("Plan Review".into()),
+                        assignee: None,
+                        state: Some(BoardTaskState::Active),
+                        note: None,
+                    }],
+                    op_id: Some("op-rd-create".into()),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let bid = created.board.board_id.clone();
+
+        // Attach a workflow run bound to `codex:lead` and record the dispatch message delivered to `reviewer`
+        // (leaving `board_tasks.assignee` initially empty, matching real `board_dispatch` stage startup).
+        {
+            let g = d.lock_inner();
+            d.save_workflow_run(
+                &g,
+                &bid,
+                &BoardWorkflowRun {
+                    project: "starling".into(),
+                    workflow_id: Some("wf-dev".into()),
+                    workflow_name: "Dev".into(),
+                    stages: Vec::new(),
+                    current_stage: 1,
+                    awaiting_confirm: false,
+                    bounce_rounds: 0,
+                    lead_session: Some(d.addr("lead")),
+                    worktree: None,
+                    branch: None,
+                    skill_md: None,
+                },
+            )
+            .unwrap();
+            let mut dispatch_msg = Message {
+                id: "01DISPATCHSTAGE2".into(),
+                from: d.addr("terminal"),
+                from_agent: None,
+                from_repo: None,
+                from_project: Some("starling".into()),
+                to: d.addr("reviewer"),
+                via: None,
+                reply_to: None,
+                body: "\"task_id\": \"stage-2\"".into(),
+                summary: None,
+                wake: true,
+                notify: false,
+                sent_at: 100,
+                approval: None,
+                files: Vec::new(),
+                from_started: false,
+                desk: None,
+                board_id: Some(bid.clone()),
+            };
+            let ctx = d.message_context(
+                &g,
+                &dispatch_msg,
+                Direction::Incoming,
+                Some(d.machine.clone()),
+                Some(d.machine.clone()),
+                d.addr("reviewer"),
+            );
+            g.store.record(&mut dispatch_msg, true, false, &ctx).unwrap();
+            g.store
+                .route_message(
+                    "01DISPATCHSTAGE2",
+                    &MessageRoute {
+                        recipient_project: Some("starling".into()),
+                        delivered_session: Some(d.addr("reviewer")),
+                        selection: Some("new_session".into()),
+                        reason: Some(Why::new("new_session", "stage started")),
+                    },
+                )
+                .unwrap();
+        }
+
+        // Reviewer posts 2 plain blocked rounds first (within automatic bounce budget).
+        for i in 1..=2 {
+            d.board_action(
+                "codex:reviewer".into(),
+                BoardRequestAction::Post {
+                    board_id: bid.clone(),
+                    op_id: Some(format!("op-plain-block-{i}")),
+                    body: format!("fix bug {i}"),
+                    task: Some(BoardTaskUpdate {
+                        task_id: "stage-2".into(),
+                        title: None,
+                        assignee: None,
+                        state: Some(BoardTaskState::Blocked),
+                        note: None,
+                    }),
+                    meta: None,
+                    decision: None,
+                    files: Vec::new(),
+                },
+            )
+            .unwrap();
+        }
+        let after_two = d.board_detail(&bid).unwrap();
+        assert_eq!(after_two.tasks[0].task.assignee, d.addr("reviewer"));
+        assert_eq!(count_task_blocked_events(&after_two.events, "stage-2"), 2);
+        // Drain any async wakeup messages generated by the two plain blocks before testing the decision post.
+        for _ in 0..40 {
+            let count = d
+                .lock_inner()
+                .store
+                .messages(&MessageFilter::default())
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.message.to == d.addr("lead"))
+                .count();
+            if count >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let wakes_before_dec = d
+            .lock_inner()
+            .store
+            .messages(&MessageFilter::default())
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.message.to == d.addr("lead"))
+            .count();
+
+        // Set stage-2 back to Active for round 3, then reviewer posts `task(Blocked) + decision` together
+        // without passing `assignee`.
+        d.board_action(
+            "codex:reviewer".into(),
+            BoardRequestAction::Post {
+                board_id: bid.clone(),
+                op_id: Some("op-reopen-r3".into()),
+                body: "re-review".into(),
+                task: Some(BoardTaskUpdate {
+                    task_id: "stage-2".into(),
+                    title: None,
+                    assignee: None,
+                    state: Some(BoardTaskState::Active),
+                    note: None,
+                }),
+                meta: None,
+                decision: None,
+                files: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let dec_ev: BoardEvent = serde_json::from_value(
+            d.board_action(
+                "codex:reviewer".into(),
+                BoardRequestAction::Post {
+                    board_id: bid.clone(),
+                    op_id: Some("op-rev-dec".into()),
+                    body: "Verified against store.rs\n---\nLine-by-line trace".into(),
+                    task: Some(BoardTaskUpdate {
+                        task_id: "stage-2".into(),
+                        title: None,
+                        assignee: None,
+                        state: Some(BoardTaskState::Blocked),
+                        note: None,
+                    }),
+                    meta: None,
+                    decision: Some(Box::new(BoardDecision {
+                        question: String::new(),
+                        items: vec![BoardDecisionItem {
+                            id: "q-route".into(),
+                            title: "Choose delegation target".into(),
+                            context: "Verified in board.rs".into(),
+                            options: vec![
+                                BoardDecisionOption {
+                                    id: "opt-a".into(),
+                                    label: "Wake Lead".into(),
+                                    description: "Preserves multi-stage loop".into(),
+                                    recommended: true,
+                                },
+                                BoardDecisionOption {
+                                    id: "opt-b".into(),
+                                    label: "Direct worker".into(),
+                                    description: "Skips Lead".into(),
+                                    recommended: false,
+                                },
+                            ],
+                        }],
+                        options: Vec::new(),
+                        ref_seq: None,
+                        task_id: None,
+                    })),
+                    files: Vec::new(),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dec_ev.kind, BoardEventKind::Decision);
+
+        // Give async runtime a brief window to prove NO extra Lead wakeup was sent when reviewer supplied `decision`.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let wakes_after_dec = d
+            .lock_inner()
+            .store
+            .messages(&MessageFilter::default())
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.message.to == d.addr("lead"))
+            .count();
+        assert_eq!(
+            wakes_after_dec, wakes_before_dec,
+            "reviewer-supplied decision must pause directly without waking Lead"
+        );
+
+        let paused = d.board_detail(&bid).unwrap();
+        assert_eq!(paused.tasks[0].task.state, BoardTaskState::Blocked);
+        assert_eq!(paused.pending_decision.as_ref().and_then(|p| p.decision.task_id.as_deref()), Some("stage-2"));
+        assert_eq!(count_task_blocked_events(&paused.events, "stage-2"), 3);
+
+        // Owner submits decision -> clears pending_decision, resets consecutive blocked count to 0, and wakes Lead
+        // with the associated stage `stage-2` and decision floor `#seq`.
+        let resolved = d
+            .board_decide(
+                bid.clone(),
+                Some(dec_ev.seq),
+                None,
+                vec![BoardDecisionAnswer {
+                    item_id: "q-route".into(),
+                    item_title: String::new(),
+                    option_id: Some("opt-a".into()),
+                    option_label: None,
+                    custom_input: String::new(),
+                }],
+                None,
+                None,
+                String::new(),
+            )
+            .unwrap();
+        assert!(resolved.pending_decision.is_none());
+        assert_eq!(
+            count_task_blocked_events(&resolved.events, "stage-2"),
+            0,
+            "owner DecisionReply must reset consecutive blocked count so subsequent review gets a fresh bounce budget"
+        );
+
+        let mut saw_decision_wake = false;
+        for _ in 0..40 {
+            let msgs = d.lock_inner().store.messages(&MessageFilter::default()).unwrap();
+            if msgs.iter().any(|r| {
+                r.message.to == d.addr("lead")
+                    && r.message.body.contains("stage-2")
+                    && r.message.body.contains(&format!("#{}", dec_ev.seq))
+                    && r.message.body.contains("Verified against store.rs")
+            }) {
+                saw_decision_wake = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(saw_decision_wake, "owner decision reply must wake Lead with stage-2 context and reviewer summary");
+
+        // A subsequent plain blocked round starts a fresh bounce budget at 1 (not 4).
+        d.board_action(
+            "codex:reviewer".into(),
+            BoardRequestAction::Post {
+                board_id: bid.clone(),
+                op_id: Some("op-post-reply-block".into()),
+                body: "one new regression after revision".into(),
+                task: Some(BoardTaskUpdate {
+                    task_id: "stage-2".into(),
+                    title: None,
+                    assignee: None,
+                    state: Some(BoardTaskState::Blocked),
+                    note: None,
+                }),
+                meta: None,
+                decision: None,
+                files: Vec::new(),
+            },
+        )
+        .unwrap();
+        let after_fresh_block = d.board_detail(&bid).unwrap();
+        assert_eq!(count_task_blocked_events(&after_fresh_block.events, "stage-2"), 1);
+    }
+
+    #[test]
+    fn legacy_generated_workflow_skill_upgrades_to_board_decision_protocol() {
+        let legacy = "# 工作流：常规开发流程\n\n\
+            ### 1. 循环：方案打磨（最多 3 轮）\n\
+            - 退出条件：仅当完全满足「方案 Review 通过，无遗漏风险」且无需修改时才标 `done` 跳出循环；只要评审/检查发现任何需修改、收窄或补充的问题，必须标 `blocked` 并列出修改清单，由调度者再次 `board(dispatch)` 循环第一步把意见发回**原会话**修改后再审。\n\
+            - 超限处理：满 3 轮仍未通过时，调用 `ask_user` 停下等主人人工决定。\n   \
+            1. **出方案** (`task_id: \"stage-1\"`, `agent: \"agy\"`)\n   \
+            - 职责：保留用户自定义职责文本\n   \
+            - 人工确认：本阶段完成后，先调用 `ask_user` 请主人确认，再继续下一步。";
+        let upgraded = Daemon::workflow_skill(Some(legacy.into()), "常规开发流程", &[]);
+        assert!(
+            !upgraded.contains("ask_user"),
+            "upgraded workflow skill must not instruct forbidden ask_user: {upgraded}"
+        );
+        assert!(
+            upgraded.contains("decision"),
+            "upgraded workflow skill must route owner decisions via board decision: {upgraded}"
+        );
+        assert!(upgraded.contains("保留用户自定义职责文本"), "user custom stage instructions must stay intact");
     }
 }

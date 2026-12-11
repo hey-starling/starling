@@ -1517,3 +1517,54 @@ test("decision panel surfaces image previews from decision event, ref_seq, or la
   const noImgPanel = noImgHtml.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
   assert.doesNotMatch(noImgPanel, /data-decision-images="1"/);
 });
+
+test("workflow canvas skill compiler routes loop limits and stage confirmations through board decision without ask_user", () => {
+  const bundleSource = fs.readFileSync(path.join(guiDir, "workflow-canvas.js"), "utf8");
+  const ctx = vm.createContext({
+    window: {},
+    console,
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    WeakMap,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Symbol,
+    Error,
+    Promise,
+    setTimeout,
+    clearTimeout,
+  });
+  vm.runInContext(bundleSource, ctx, { filename: "workflow-canvas.js" });
+  const api = ctx.window.PeerlyWorkflowCanvas || ctx.PeerlyWorkflowCanvas;
+  assert.equal(typeof api?.blocksToSkillMarkdown, "function");
+
+  const blocks = [
+    {
+      id: "loop-1",
+      type: "loop",
+      name: "Review Loop",
+      exitCondition: "Core requirements met",
+      maxRounds: 2,
+      onLimit: "pause",
+      stages: [
+        { id: "stage-1", name: "Plan", agent: "agy", model: "", instructions: "Keep user custom note", confirm: true },
+        { id: "stage-2", name: "Review", agent: "codex", model: "gpt-5.4", instructions: "", confirm: false },
+      ],
+    },
+  ];
+
+  for (const lang of ["zh", "en"]) {
+    const skill = api.blocksToSkillMarkdown("Dev Flow", blocks, lang);
+    assert.doesNotMatch(skill, /ask_user/, `lang=${lang} must not emit forbidden ask_user tool call`);
+    assert.match(skill, /decision/, `lang=${lang} must route owner decisions via board decision protocol`);
+    assert.match(skill, /board\(post\)|board\(action:\s*"post"/, `lang=${lang} must reference board post action`);
+    assert.match(skill, /Keep user custom note/);
+  }
+});

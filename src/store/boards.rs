@@ -98,6 +98,120 @@ fn matches_caller(addr: &str, author_addr: &str, aliases: &[String]) -> bool {
     addr == author_addr || aliases.iter().any(|a| a == addr)
 }
 
+fn apply_task_upsert(
+    tx: &Connection,
+    input: &BoardEventInput<'_>,
+    update: &BoardTaskUpdate,
+    is_creator: bool,
+    next_seq: i64,
+) -> Result<(String, String, String, BoardTaskState, String)> {
+    let task_id = update.task_id.trim();
+    if task_id.is_empty() {
+        bail!("task_id cannot be empty");
+    }
+    let existing: Option<BoardTask> = tx
+        .query_row(
+            "SELECT board_id, task_id, title, assignee, state, note, last_seq, updated_at
+             FROM board_tasks WHERE board_id = ?1 AND task_id = ?2",
+            params![input.board_id, task_id],
+            task_from_row,
+        )
+        .optional()?;
+
+    let (final_title, final_assignee, final_state, final_note) = match existing {
+        None => {
+            if !is_creator {
+                bail!("only the board creator can create task '{task_id}'");
+            }
+            let title = update
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("creating task '{task_id}' requires a non-empty title"))?;
+            let assignee = update.assignee.as_deref().map(str::trim).unwrap_or("");
+            let state = update.state.unwrap_or(BoardTaskState::Queued);
+            let note = update.note.as_deref().unwrap_or("");
+            (title.to_string(), assignee.to_string(), state, note.to_string())
+        }
+        Some(cur) => {
+            let req_title = update.title.as_deref().map(str::trim);
+            let req_assignee = update.assignee.as_deref().map(str::trim);
+            let title_changed = req_title.is_some_and(|t| !t.is_empty() && t != cur.title);
+            let assignee_changed = req_assignee.is_some_and(|a| a != cur.assignee);
+            let state_changed = update.state.is_some_and(|s| s != cur.state);
+            let note_changed = update.note.as_deref().is_some_and(|n| n != cur.note);
+            let is_assignee =
+                !cur.assignee.is_empty() && matches_caller(&cur.assignee, input.author_addr, input.caller_aliases);
+
+            if cur.assignee.is_empty() {
+                // Unassigned task: any caller may claim it (setting assignee to themselves);
+                // only creator may edit title or assign it to someone else.
+                if !is_creator {
+                    if title_changed {
+                        bail!("only the board creator can rename task '{task_id}'");
+                    }
+                    match req_assignee {
+                        Some(a) if !a.is_empty() && matches_caller(a, input.author_addr, input.caller_aliases) => {}
+                        Some(_) => {
+                            bail!("only the board creator can assign task '{task_id}' to another session");
+                        }
+                        None => {
+                            bail!("unassigned task '{task_id}' must be claimed by setting assignee to yourself");
+                        }
+                    }
+                }
+            } else if is_assignee {
+                if (assignee_changed || title_changed) && !is_creator {
+                    bail!("only the board creator can reassign or rename task '{task_id}'");
+                }
+            } else if is_creator {
+                let is_review_decision = cur.state == BoardTaskState::Review
+                    && matches!(update.state, Some(BoardTaskState::Done | BoardTaskState::Active));
+                let title_only = title_changed && !state_changed && !note_changed;
+                if !assignee_changed && !is_review_decision && !title_only {
+                    bail!(
+                        "task '{task_id}' is assigned to '{}'; only the assignee can update its execution state and note",
+                        cur.assignee
+                    );
+                }
+            } else {
+                bail!("task '{task_id}' is assigned to '{}'; only the assignee can update it", cur.assignee);
+            }
+
+            let next_title = req_title.filter(|t| !t.is_empty()).unwrap_or(&cur.title).to_string();
+            let next_assignee = req_assignee.unwrap_or(&cur.assignee).to_string();
+            let next_state = update.state.unwrap_or(cur.state);
+            let next_note = update.note.as_deref().unwrap_or(&cur.note).to_string();
+            (next_title, next_assignee, next_state, next_note)
+        }
+    };
+
+    tx.execute(
+        "INSERT INTO board_tasks (board_id, task_id, title, assignee, state, note, last_seq, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(board_id, task_id) DO UPDATE SET
+            title = excluded.title,
+            assignee = excluded.assignee,
+            state = excluded.state,
+            note = excluded.note,
+            last_seq = excluded.last_seq,
+            updated_at = excluded.updated_at",
+        params![
+            input.board_id,
+            task_id,
+            final_title,
+            final_assignee,
+            final_state.as_str(),
+            final_note,
+            next_seq,
+            input.now
+        ],
+    )?;
+
+    Ok((task_id.to_string(), final_title, final_assignee, final_state, final_note))
+}
+
 fn event_from_row(r: &Row) -> rusqlite::Result<BoardEvent> {
     let kind_str: String = r.get(5)?;
     let kind = BoardEventKind::parse(&kind_str).unwrap_or(BoardEventKind::Post);
@@ -378,115 +492,8 @@ impl Store {
                 let Some(update) = input.task else {
                     bail!("task_upsert event requires task payload");
                 };
-                let task_id = update.task_id.trim();
-                if task_id.is_empty() {
-                    bail!("task_id cannot be empty");
-                }
-                let existing: Option<BoardTask> = tx
-                    .query_row(
-                        "SELECT board_id, task_id, title, assignee, state, note, last_seq, updated_at
-                         FROM board_tasks WHERE board_id = ?1 AND task_id = ?2",
-                        params![input.board_id, task_id],
-                        task_from_row,
-                    )
-                    .optional()?;
-
-                let (final_title, final_assignee, final_state, final_note) = match existing {
-                    None => {
-                        if !is_creator {
-                            bail!("only the board creator can create task '{task_id}'");
-                        }
-                        let title =
-                            update.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-                                anyhow::anyhow!("creating task '{task_id}' requires a non-empty title")
-                            })?;
-                        let assignee = update.assignee.as_deref().map(str::trim).unwrap_or("");
-                        let state = update.state.unwrap_or(BoardTaskState::Queued);
-                        let note = update.note.as_deref().unwrap_or("");
-                        (title.to_string(), assignee.to_string(), state, note.to_string())
-                    }
-                    Some(cur) => {
-                        let req_title = update.title.as_deref().map(str::trim);
-                        let req_assignee = update.assignee.as_deref().map(str::trim);
-                        let title_changed = req_title.is_some_and(|t| !t.is_empty() && t != cur.title);
-                        let assignee_changed = req_assignee.is_some_and(|a| a != cur.assignee);
-                        let state_changed = update.state.is_some_and(|s| s != cur.state);
-                        let note_changed = update.note.as_deref().is_some_and(|n| n != cur.note);
-                        let is_assignee = !cur.assignee.is_empty()
-                            && matches_caller(&cur.assignee, input.author_addr, input.caller_aliases);
-
-                        if cur.assignee.is_empty() {
-                            // Unassigned task: any caller may claim it (setting assignee to themselves);
-                            // only creator may edit title or assign it to someone else.
-                            if !is_creator {
-                                if title_changed {
-                                    bail!("only the board creator can rename task '{task_id}'");
-                                }
-                                match req_assignee {
-                                    Some(a)
-                                        if !a.is_empty()
-                                            && matches_caller(a, input.author_addr, input.caller_aliases) => {}
-                                    Some(_) => {
-                                        bail!("only the board creator can assign task '{task_id}' to another session");
-                                    }
-                                    None => {
-                                        bail!(
-                                            "unassigned task '{task_id}' must be claimed by setting assignee to yourself"
-                                        );
-                                    }
-                                }
-                            }
-                        } else if is_assignee {
-                            if (assignee_changed || title_changed) && !is_creator {
-                                bail!("only the board creator can reassign or rename task '{task_id}'");
-                            }
-                        } else if is_creator {
-                            let is_review_decision = cur.state == BoardTaskState::Review
-                                && matches!(update.state, Some(BoardTaskState::Done | BoardTaskState::Active));
-                            let title_only = title_changed && !state_changed && !note_changed;
-                            if !assignee_changed && !is_review_decision && !title_only {
-                                bail!(
-                                    "task '{task_id}' is assigned to '{}'; only the assignee can update its execution state and note",
-                                    cur.assignee
-                                );
-                            }
-                        } else {
-                            bail!(
-                                "task '{task_id}' is assigned to '{}'; only the assignee can update it",
-                                cur.assignee
-                            );
-                        }
-
-                        let next_title = req_title.filter(|t| !t.is_empty()).unwrap_or(&cur.title).to_string();
-                        let next_assignee = req_assignee.unwrap_or(&cur.assignee).to_string();
-                        let next_state = update.state.unwrap_or(cur.state);
-                        let next_note = update.note.as_deref().unwrap_or(&cur.note).to_string();
-                        (next_title, next_assignee, next_state, next_note)
-                    }
-                };
-
-                tx.execute(
-                    "INSERT INTO board_tasks (board_id, task_id, title, assignee, state, note, last_seq, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                     ON CONFLICT(board_id, task_id) DO UPDATE SET
-                        title = excluded.title,
-                        assignee = excluded.assignee,
-                        state = excluded.state,
-                        note = excluded.note,
-                        last_seq = excluded.last_seq,
-                        updated_at = excluded.updated_at",
-                    params![
-                        input.board_id,
-                        task_id,
-                        final_title,
-                        final_assignee,
-                        final_state.as_str(),
-                        final_note,
-                        next_seq,
-                        input.now
-                    ],
-                )?;
-
+                let (task_id, final_title, final_assignee, final_state, final_note) =
+                    apply_task_upsert(&tx, input, update, is_creator, next_seq)?;
                 Some(serde_json::json!({
                     "task_id": task_id,
                     "title": final_title,
@@ -498,6 +505,21 @@ impl Store {
             BoardEventKind::Decision => {
                 let Some(raw) = input.decision else {
                     bail!("decision event requires decision payload");
+                };
+                let applied_task_id = if let Some(update) = input.task {
+                    if update.state != Some(BoardTaskState::Blocked) {
+                        bail!("combining 'task' and 'decision' requires task.state to be 'blocked'");
+                    }
+                    let req_tid = update.task_id.trim();
+                    if let Some(dt) = raw.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                        && dt != req_tid
+                    {
+                        bail!("decision.task_id ('{dt}') must match task.task_id ('{req_tid}')");
+                    }
+                    let (tid, _, _, _, _) = apply_task_upsert(&tx, input, update, is_creator, next_seq)?;
+                    Some(tid)
+                } else {
+                    None
                 };
                 let normalize_opts = |opts: &[crate::proto::BoardDecisionOption],
                                       prefix: &str|
@@ -573,7 +595,9 @@ impl Store {
                     items,
                     options: Vec::new(),
                     ref_seq: raw.ref_seq.filter(|&s| s > 0),
-                    task_id: raw.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                    task_id: applied_task_id.or_else(|| {
+                        raw.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+                    }),
                 };
                 Some(serde_json::to_value(normalized)?)
             }
@@ -1315,6 +1339,149 @@ mod tests {
             store.forget_sessions(1_000, &HashSet::new(), "alex", Some("alpha"), |_, _| Some("api".into())).unwrap();
         assert!(forgotten.is_empty());
         assert_eq!(store.record_by_id("01UNREAD").unwrap().unwrap().status, "ignored");
+        let _ = std::fs::remove_dir_all(inbox);
+    }
+
+    #[test]
+    fn decision_with_blocked_task_updates_task_atomically_and_enforces_ownership() {
+        let (store, inbox) = open_store();
+        let initial_tasks = vec![BoardTaskUpdate {
+            task_id: "stage-2".into(),
+            title: Some("Review".into()),
+            assignee: Some("bob/reviewer".into()),
+            state: Some(BoardTaskState::Active),
+            note: None,
+        }];
+        store
+            .create_board(&NewBoard {
+                board_id: "b-rev-dec",
+                team: "alpha",
+                orderer_key: "key-ord",
+                title: "Review convergence",
+                goal: "",
+                author_addr: "alex/lead",
+                author_key: "key-alex",
+                op_id: "op-init",
+                tasks: &initial_tasks,
+                now: 100,
+            })
+            .unwrap();
+
+        let sample_decision = BoardDecision {
+            question: String::new(),
+            items: vec![crate::proto::BoardDecisionItem {
+                id: "q-1".into(),
+                title: "Route ambiguity".into(),
+                context: "Two valid paths exist in board.rs".into(),
+                options: vec![
+                    crate::proto::BoardDecisionOption {
+                        id: "opt-1".into(),
+                        label: "Path A".into(),
+                        description: "Reuse existing helper".into(),
+                        recommended: true,
+                    },
+                    crate::proto::BoardDecisionOption {
+                        id: "opt-2".into(),
+                        label: "Path B".into(),
+                        description: "Direct dispatch".into(),
+                        recommended: false,
+                    },
+                ],
+            }],
+            options: Vec::new(),
+            ref_seq: None,
+            task_id: None,
+        };
+
+        // Non-blocked state combined with decision is rejected.
+        let done_task = BoardTaskUpdate {
+            task_id: "stage-2".into(),
+            title: None,
+            assignee: None,
+            state: Some(BoardTaskState::Done),
+            note: None,
+        };
+        assert!(
+            store
+                .append_board_event(&BoardEventInput {
+                    board_id: "b-rev-dec",
+                    op_id: "op-bad-state",
+                    author_addr: "bob/reviewer",
+                    author_key: "key-bob",
+                    caller_aliases: &[],
+                    is_local_owner: false,
+                    kind: BoardEventKind::Decision,
+                    body: "cannot mark done while asking owner",
+                    task: Some(&done_task),
+                    meta: None,
+                    decision: Some(&sample_decision),
+                    decision_reply: None,
+                    archived: None,
+                    files: &[],
+                    now: 110,
+                })
+                .is_err()
+        );
+
+        // Unrelated session cannot block another session's assigned task via a combined decision post.
+        let blocked_task = BoardTaskUpdate {
+            task_id: "stage-2".into(),
+            title: None,
+            assignee: None,
+            state: Some(BoardTaskState::Blocked),
+            note: Some("awaiting owner choice".into()),
+        };
+        assert!(
+            store
+                .append_board_event(&BoardEventInput {
+                    board_id: "b-rev-dec",
+                    op_id: "op-wrong-caller",
+                    author_addr: "carol/other",
+                    author_key: "key-carol",
+                    caller_aliases: &[],
+                    is_local_owner: false,
+                    kind: BoardEventKind::Decision,
+                    body: "spoof block",
+                    task: Some(&blocked_task),
+                    meta: None,
+                    decision: Some(&sample_decision),
+                    decision_reply: None,
+                    archived: None,
+                    files: &[],
+                    now: 120,
+                })
+                .is_err()
+        );
+        assert_eq!(store.board_tasks("b-rev-dec").unwrap()[0].state, BoardTaskState::Active);
+
+        // Assigned reviewer atomically marks task Blocked and posts the Decision in one #seq floor.
+        let ev = store
+            .append_board_event(&BoardEventInput {
+                board_id: "b-rev-dec",
+                op_id: "op-atomic-dec",
+                author_addr: "bob/reviewer",
+                author_key: "key-bob",
+                caller_aliases: &[],
+                is_local_owner: false,
+                kind: BoardEventKind::Decision,
+                body: " Core summary\n---\nDetailed source references",
+                task: Some(&blocked_task),
+                meta: None,
+                decision: Some(&sample_decision),
+                decision_reply: None,
+                archived: None,
+                files: &[],
+                now: 130,
+            })
+            .unwrap();
+        assert_eq!(ev.kind, BoardEventKind::Decision);
+        let stored_dec: BoardDecision = serde_json::from_value(ev.control.unwrap()).unwrap();
+        assert_eq!(stored_dec.task_id.as_deref(), Some("stage-2"));
+
+        let tasks = store.board_tasks("b-rev-dec").unwrap();
+        assert_eq!(tasks[0].state, BoardTaskState::Blocked);
+        assert_eq!(tasks[0].note, "awaiting owner choice");
+        assert_eq!(tasks[0].last_seq, ev.seq);
         let _ = std::fs::remove_dir_all(inbox);
     }
 }
