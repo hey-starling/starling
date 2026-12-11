@@ -603,6 +603,10 @@ impl Store {
         out
     }
 
+    pub fn inbox_dir(&self) -> &Path {
+        &self.inbox
+    }
+
     /// Where the bytes of files on their way are kept, by their hash: beside the folders of those that came.
     pub fn blobs(&self) -> PathBuf {
         self.inbox.join(files::BLOBS)
@@ -1603,7 +1607,8 @@ impl Store {
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
                     .collect::<rusqlite::Result<_>>()?
             };
-            let mut keep = HashSet::from([files::BLOBS.to_string()]);
+            let mut keep = boards::board_kept_file_dirs_on(&tx, now - files::KEEP_UNREAD_MS)?;
+            keep.insert(files::BLOBS.to_string());
             // Bytes a held message still names, one in the outbox, or any board event: kept until settled/unreferenced.
             let mut named = outbox_hashes_on(&tx)?;
             named.extend(boards::board_blob_hashes_on(&tx)?);

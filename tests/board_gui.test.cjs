@@ -145,7 +145,7 @@ test("groupBoards separates active, 24h+ inactive (UI-only), and archived boards
 const pollStart = 1_750_000_000_000;
 const settlePoll = () => new Promise(setImmediate);
 
-function mountPollingBoard(t, call, eventRows = []) {
+function mountPollingBoard(t, call, eventRows = [], options = {}) {
   const mod = loadBoardContext("en");
   let now = pollStart;
   let timer;
@@ -178,12 +178,12 @@ function mountPollingBoard(t, call, eventRows = []) {
     querySelector(selector) { return selector === "#board-content" ? pane : null; },
     addEventListener() {},
   };
-  const board = mod.mountBoard({ call });
+  const board = mod.mountBoard({ call, ...options });
   board.enter();
   t.after(() => board.leave());
   const click = closest => listeners.click({ target: { closest } });
   return {
-    board, pane, writes, click,
+    board, pane, writes, click, listeners, mod,
     resize() { mod.window.dispatchEvent(new Event("resize")); },
     async openBoard() {
       await click(s => s === "[data-board-id]" ? { dataset: { boardId: "one" } } : null);
@@ -816,6 +816,82 @@ test("task composer uses the viewport scroll limit and a single blue focus ring"
   assert.match(focus, /box-shadow:\s*0 0 0 [1-9]/);
   assert.match(rule(".board-create-bar .primary"), /background:\s*var\(--accent\);/);
   assert.match(rule(".board-create-pickers .board-dd-trigger"), /background:\s*var\(--sidebar\);/);
+});
+
+test("task composer submits only retained screenshots and keeps the draft after either request fails", async t => {
+  const uploads = [], starts = [], notices = [];
+  let failure = "upload";
+  const kept = new File(["retained screenshot"], "保留.png", { type: "image/png" });
+  const removed = new File(["removed screenshot"], "removed.gif", { type: "image/gif" });
+  const attachment = { name: kept.name, size: kept.size, hash: "b".repeat(64) };
+  const { board, pane, click, listeners, mod, writes } = mountPollingBoard(t, async (op, payload) => {
+    if (op === "boards") return [];
+    assert.equal(op, "board_start");
+    starts.push(JSON.parse(JSON.stringify(payload)));
+    if (failure === "start") throw Error("start failed");
+    return { board: { board_id: "started", title: payload.title }, tasks: [], events: [] };
+  }, [], {
+    getProjects: () => [{ name: "app" }],
+    loadWorkflows: async () => [],
+    toast: (...args) => notices.push(args),
+    async uploadBoardImage(file) {
+      uploads.push(file);
+      if (failure === "upload") throw Error("upload failed");
+      return attachment;
+    },
+  });
+  mod.FileReader = class {
+    readAsDataURL(file) {
+      this.result = "data:" + file.type + ";base64,aW1hZ2U=";
+      queueMicrotask(() => this.onload());
+    }
+  };
+  const input = {
+    dataset: { createField: "title" }, style: {}, scrollHeight: 120,
+    selectionStart: 2, selectionEnd: 3, selectionDirection: "forward",
+    closest: s => s === "[data-board-create]",
+    focus() {}, setSelectionRange(...range) { assert.deepEqual(range, [2, 3, "forward"]); },
+  };
+  const thumb = {};
+  pane.querySelector = s => s === ".board-create-input" ? input : s === '[data-create-image="0"]' ? thumb : null;
+  const action = (boardAction, index) => click(s =>
+    s === "[data-board-action]" ? { dataset: { boardAction, imageIndex: index } } : null);
+  function transfer(type, data) {
+    let prevented = false;
+    listeners[type]({ target: input, [type === "paste" ? "clipboardData" : "dataTransfer"]: data,
+      preventDefault() { prevented = true; } });
+    return prevented;
+  }
+  await action("toggle-create");
+  input.value = "文字";
+  listeners.input({ target: input });
+  assert.equal(transfer("paste", { files: [], items: [{ kind: "string", type: "text/plain" }] }), false);
+  assert.equal(transfer("dragover", { types: ["Files"] }), true);
+  assert.equal(transfer("paste", { items: [{ kind: "file", getAsFile: () => removed }] }), true);
+  assert.equal(transfer("drop", { files: [kept] }), true);
+  await action("create-remove-image", 1);
+  await action("create-remove-image", 0);
+  assert.doesNotMatch(writes.at(-1), /board-create-images|board-create-thumb/);
+  assert.equal(transfer("paste", { files: [removed, kept] }), true);
+  await action("create-remove-image", 0);
+  assert.deepEqual(uploads, []);
+  for (failure of ["upload", "start", null]) {
+    const submit = action("submit-create");
+    assert.match(writes.at(-1), /data-board-action="submit-create" disabled/);
+    await action("submit-create");
+    await submit;
+    if (failure) {
+      const html = writes.at(-1);
+      assert.match(thumb.src, /^data:image\/png;/);
+      assert.match(html, /board-create-images[\s\S]*<textarea[^>]*>\s*文字<\/textarea>/);
+      assert.match(rule(".board-create-images"), /border-bottom:\s*1px solid/);
+      assert.doesNotMatch(html, /removed.gif|data-board-action="submit-create" disabled/);
+      assert.deepEqual(notices.at(-1), [failure + " failed", true]);
+    }
+  }
+  assert.deepEqual(uploads, [kept, kept, kept]);
+  assert.deepEqual(starts, Array(2).fill({ project: "app", workflow_id: null, title: "文字", goal: "", stages: null, files: [attachment] }));
+  assert.equal(board.view().selectedId, "started");
 });
 
 test("task composer grows, remeasures a redrawn draft and shrinks after resize or deletion", async (t) => {

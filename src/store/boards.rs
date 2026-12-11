@@ -70,6 +70,7 @@ pub struct NewBoard<'a> {
     pub author_key: &'a str,
     pub op_id: &'a str,
     pub tasks: &'a [BoardTaskUpdate],
+    pub files: &'a [Attachment],
     pub now: i64,
 }
 
@@ -289,6 +290,12 @@ pub(super) fn board_blob_hashes_on(db: &Connection) -> Result<HashSet<String>> {
     Ok(hashes)
 }
 
+pub(super) fn board_kept_file_dirs_on(db: &Connection, cutoff: i64) -> Result<HashSet<String>> {
+    let mut st =
+        db.prepare("SELECT board_id FROM board_events WHERE seq = 1 AND files IS NOT NULL AND created_at > ?1")?;
+    Ok(st.query_map([cutoff], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
 impl Store {
     /// Creates a new board, records its initial `board_meta` event at `#1` (identifying the board creator),
     /// and appends any initial tasks as sequential `task_upsert` events.
@@ -310,11 +317,21 @@ impl Store {
         let mut seq = 1_i64;
         let meta_control = serde_json::json!({ "title": title, "goal": goal });
         let meta_control_str = serde_json::to_string(&meta_control)?;
+        let files = (!input.files.is_empty()).then(|| serde_json::to_string(input.files)).transpose()?;
         tx.execute(
             "INSERT INTO board_events
                 (board_id, seq, op_id, author_addr, author_key, kind, body, control, files, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'board_meta', '', ?6, NULL, ?7)",
-            params![input.board_id, seq, input.op_id, input.author_addr, input.author_key, meta_control_str, input.now],
+             VALUES (?1, ?2, ?3, ?4, ?5, 'board_meta', '', ?6, ?7, ?8)",
+            params![
+                input.board_id,
+                seq,
+                input.op_id,
+                input.author_addr,
+                input.author_key,
+                meta_control_str,
+                files,
+                input.now
+            ],
         )?;
         let mut events = vec![BoardEvent {
             board_id: input.board_id.to_string(),
@@ -325,7 +342,7 @@ impl Store {
             kind: BoardEventKind::BoardMeta,
             body: String::new(),
             control: Some(meta_control),
-            files: Vec::new(),
+            files: input.files.to_vec(),
             created_at: input.now,
         }];
 
@@ -887,6 +904,7 @@ mod tests {
         }];
         let (summary, created) = store
             .create_board(&NewBoard {
+                files: &[],
                 board_id: "b1",
                 team: "alpha",
                 orderer_key: "key-ord",
@@ -975,6 +993,7 @@ mod tests {
         let (store, inbox) = open_store();
         store
             .create_board(&NewBoard {
+                files: &[],
                 board_id: "b-idem",
                 team: "alpha",
                 orderer_key: "key-ord",
@@ -1001,6 +1020,7 @@ mod tests {
         let (store, inbox) = open_store();
         store
             .create_board(&NewBoard {
+                files: &[],
                 board_id: "b-own",
                 team: "alpha",
                 orderer_key: "key-ord",
@@ -1210,6 +1230,7 @@ mod tests {
 
         store
             .create_board(&NewBoard {
+                files: &[],
                 board_id: "b-blob",
                 team: "alpha",
                 orderer_key: "key-ord",
@@ -1252,6 +1273,7 @@ mod tests {
         let (store, inbox) = open_store();
         store
             .create_board(&NewBoard {
+                files: &[],
                 board_id: "b-arch",
                 team: "alpha",
                 orderer_key: "key-ord",
@@ -1354,6 +1376,7 @@ mod tests {
         }];
         store
             .create_board(&NewBoard {
+                files: &[],
                 board_id: "b-rev-dec",
                 team: "alpha",
                 orderer_key: "key-ord",

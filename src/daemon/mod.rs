@@ -1143,8 +1143,8 @@ impl Daemon {
             },
             Request::Boards { include_archived } => json!(self.boards(include_archived)?),
             Request::BoardDetail { board_id } => json!(self.board_detail(&board_id)?),
-            Request::BoardStart { project, workflow_id, title, goal, stages } => {
-                json!(self.board_start(project, workflow_id, title, goal, stages).await?)
+            Request::BoardStart { project, workflow_id, title, goal, stages, files } => {
+                json!(self.board_start(project, workflow_id, title, goal, stages, files).await?)
             }
             Request::BoardAdvance { board_id, action } => json!(self.board_advance(board_id, action)?),
             Request::BoardDecide {

@@ -489,9 +489,18 @@ function renderBoardCreatePanelHtml(createForm, projects, esc) {
 
   const prompt = boardT("描述你想交给 Agent 完成的任务…", "Describe the task for agents…");
 
+  const images = (createForm.images || []).map(({ file }, index) => {
+    const label = boardT(`移除 ${file.name || "截图"}`, `Remove ${file.name || "screenshot"}`);
+    return `<div class="board-create-thumb">
+      <img data-create-image="${index}" alt="${esc(file.name)}">
+      <button type="button" class="board-create-thumb-remove" data-board-action="create-remove-image"
+        data-image-index="${index}" aria-label="${esc(label)}"${createForm.busy ? " disabled" : ""}>×</button>
+    </div>`;
+  });
   return `
     <div class="board-create-card" data-board-create="1">
-      <textarea class="board-create-input" data-create-field="title" rows="5" aria-label="${esc(boardT("任务", "Task"))}" placeholder="${esc(prompt)}">
+      ${images.length ? `<div class="board-create-images">${images.join("")}</div>` : ""}
+      <textarea class="board-create-input" data-create-field="title" rows="5"${createForm.busy ? " readonly" : ""} aria-label="${esc(boardT("任务", "Task"))}" placeholder="${esc(prompt)}">
 ${esc(createForm.title || "")}</textarea>
       <div class="board-create-bar">
         <div class="board-create-pickers">
@@ -1537,12 +1546,13 @@ function createBoardClient({ call, onUpdate }) {
     emit();
   }
 
-  async function startBoard({ project, workflowId, title, goal, stages }) {
+  async function startBoard({ project, workflowId, title, goal, stages, files }) {
     const res = await call("board_start", {
       project,
       workflow_id: workflowId || null,
       title,
       goal: goal || "",
+      ...(files?.length ? { files } : {}),
       stages: Array.isArray(stages) && stages.length ? stages : null,
     });
     const bid = res?.board?.board_id;
@@ -1642,6 +1652,7 @@ function boardRenderFingerprint(html) {
 
 function mountBoard({
   call,
+  uploadBoardImage,
   esc = boardDefaultEsc,
   toast,
   nativeBridge,
@@ -1921,6 +1932,7 @@ function mountBoard({
     if (key !== lastRenderedKey) {
       pane.innerHTML = html;
       lastRenderedKey = key;
+      if (creating && !view.selectedId) createForm?.images.forEach(showCreateImage);
     } else {
       syncRelativeTimes(now);
     }
@@ -1948,6 +1960,72 @@ function mountBoard({
   });
 
   nav?.addEventListener("click", () => enter());
+
+  function showCreateImage(image, index) {
+    if (!image.dataUrl) return;
+    const thumb = pane.querySelector(`[data-create-image="${index}"]`);
+    if (thumb) thumb.src = image.dataUrl;
+  }
+
+  function redrawCreateImages() {
+    const input = pane.querySelector(".board-create-input");
+    if (!input) return;
+    const { selectionStart, selectionEnd, selectionDirection } = input;
+    renderPane(current || client.view());
+    const next = pane.querySelector(".board-create-input");
+    next?.focus();
+    next?.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  }
+
+  function addCreateImages(event) {
+    if (!creating || !event.target.closest("[data-board-create]")) return;
+    const transfer = event.clipboardData || event.dataTransfer;
+    if (!transfer) return;
+    const files = Array.from(transfer.files || []);
+    if (!files.length) {
+      for (const item of Array.from(transfer.items || [])) {
+        const file = item.kind === "file" && item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    const images = files.filter(file => /^image\/(png|jpeg|gif|webp)$/i.test(file.type) ||
+      (!file.type && /\.(png|jpe?g|gif|webp)$/i.test(file.name)));
+    if (files.length > images.length) toast?.(boardT("仅支持 PNG、JPEG、GIF 和 WebP 图片", "Use PNG, JPEG, GIF or WebP images"), true);
+    if (!images.length) return;
+    event.preventDefault();
+    const form = createForm;
+    if (!form || form.busy || !pane.querySelector(".board-create-input")) return;
+    if (form.images.length + images.length > 10) {
+      toast?.(boardT("最多可添加 10 张图片", "Add up to 10 images"), true);
+      return;
+    }
+    if (images.some(file => file.size > 20 * 1024 * 1024)) {
+      toast?.(boardT("单张图片不能超过 20 MiB", "Each image must be at most 20 MiB"), true);
+      return;
+    }
+    for (const file of images) {
+      // Add the File synchronously so an immediate Start includes it even while its preview is loading.
+      const image = { file, dataUrl: "" };
+      form.images.push(image);
+      const reader = new FileReader();
+      reader.onload = () => {
+        image.dataUrl = reader.result;
+        const index = form.images.indexOf(image);
+        if (createForm !== form || index < 0) return;
+        showCreateImage(image, index);
+      };
+      reader.onerror = () => toast?.(boardT("无法读取图片预览", "Could not read image preview"), true);
+      reader.readAsDataURL(file);
+    }
+    redrawCreateImages();
+  }
+  pane?.addEventListener("paste", addCreateImages);
+  pane?.addEventListener("drop", addCreateImages);
+  pane?.addEventListener("dragover", event => {
+    if (creating && event.target.closest("[data-board-create]") && Array.from(event.dataTransfer?.types || []).includes("Files")) {
+      event.preventDefault();
+    }
+  });
 
   pane?.addEventListener("input", (event) => {
     if (event.target.dataset?.decisionInput === "custom") {
@@ -2079,7 +2157,7 @@ function mountBoard({
       } else if (action === "toggle-create") {
         creating = !creating;
         if (creating) {
-          createForm ??= { project: "", workflowId: "", title: "", workflows: [] };
+          createForm ??= { project: "", workflowId: "", title: "", workflows: [], images: [] };
           createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
           createForm.openDd = null;
           renderPane(current || client.view());
@@ -2087,6 +2165,10 @@ function mountBoard({
           return;
         }
         renderPane(current || client.view());
+      } else if (action === "create-remove-image") {
+        if (!createForm || createForm.busy) return;
+        createForm.images.splice(Number(actionBtn.dataset.imageIndex), 1);
+        redrawCreateImages();
       } else if (action === "submit-create") {
         if (!createForm || createForm.busy) return;
         const prevProject = createForm.project;
@@ -2117,9 +2199,13 @@ function mountBoard({
         createForm.busy = true;
         renderPane(current || client.view());
         try {
+          const { project, workflowId } = form;
+          const files = [];
+          for (const image of form.images) files.push(await uploadBoardImage(image.file));
           await client.startBoard({
-            project: createForm.project,
-            workflowId: createForm.workflowId,
+            project,
+            workflowId,
+            files,
             title,
             goal: "",
             stages: null,
