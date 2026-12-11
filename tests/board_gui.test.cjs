@@ -183,7 +183,8 @@ function mountPollingBoard(t, call, eventRows = []) {
   t.after(() => board.leave());
   const click = closest => listeners.click({ target: { closest } });
   return {
-    board, pane, writes, click,
+    mod, board, pane, writes, click,
+    now: () => now,
     resize() { mod.window.dispatchEvent(new Event("resize")); },
     async openBoard() {
       await click(s => s === "[data-board-id]" ? { dataset: { boardId: "one" } } : null);
@@ -199,18 +200,20 @@ function mountPollingBoard(t, call, eventRows = []) {
 
 test("list polling updates staggered minute labels in place and renders changed board data", async (t) => {
   const items = Array.from({ length: 12 }, (_, i) => ({ board_id: String(i), updated_at: pollStart - i * 5000 }));
-  const { pane, poll, writes } = mountPollingBoard(t, () => items);
+  const { mod, now, pane, poll, writes } = mountPollingBoard(t, () => items);
   await settlePoll();
   const before = writes.length;
   const nodes = pane.timeNodes;
+  const initialTexts = nodes.map(node => node.textContent);
   assert.equal(nodes.length, items.length);
   for (let tick = 1; tick <= 12; tick++) {
     await poll();
     assert.equal(writes.length, before);
     nodes.forEach((node, i) => {
       const crossedMinute = tick + i >= 12;
-      assert.equal(node.textContent, crossedMinute ? "1m ago" : "Just now");
+      assert.equal(node.textContent, mod.formatBoardRelativeTime(items[i].updated_at, now()));
       assert.equal(node.updates, crossedMinute ? 1 : 0);
+      if (crossedMinute) assert.notEqual(node.textContent, initialTexts[i]);
     });
   }
   // The timestamp changes while its displayed age and its position stay the same.
@@ -241,9 +244,12 @@ test("list polling preserves initial errors and loaded empty lists until a respo
     return result;
   });
   assert.equal(board.view().loading, true);
-  assert.match(writes.at(-1), /Loading boards/);
+  assert.match(writes.at(-1), /class="board-empty"/);
+  assert.doesNotMatch(writes.at(-1), /class="board-empty-sub"|data-board-id=/);
   await settlePoll();
-  assert.match(writes.at(-1), /offline/);
+  assert.equal(board.view().loaded, false);
+  assert.equal(board.view().error, "offline");
+  assert.match(writes.at(-1), /class="board-banner[^"]*"[\s\S]*offline/);
   const failed = writes.length;
   await poll();
   assert.equal(writes.length, failed);
@@ -251,33 +257,39 @@ test("list polling preserves initial errors and loaded empty lists until a respo
   await poll();
   assert.equal(writes.length, failed + 1);
   assert.equal(board.view().loaded, true);
-  assert.match(writes.at(-1), /No boards yet/);
-  assert.doesNotMatch(writes.at(-1), /offline|Loading boards/);
+  assert.equal(board.view().loading, false);
+  assert.equal(board.view().error, "");
+  assert.match(writes.at(-1), /class="board-empty-sub"/);
+  assert.doesNotMatch(writes.at(-1), /offline|class="board-banner/);
   await poll();
   assert.equal(writes.length, failed + 1);
   result = new Error("disconnected");
   await poll();
-  assert.match(writes.at(-1), /disconnected/);
+  assert.equal(board.view().error, "disconnected");
+  assert.match(writes.at(-1), /class="board-banner[^"]*"[\s\S]*disconnected/);
   const retrying = writes.length;
   await poll();
   assert.equal(writes.length, retrying);
   result = [{ board_id: "back" }];
   await poll();
   assert.equal(writes.length, retrying + 1);
+  assert.equal(board.view().error, "");
   assert.match(writes.at(-1), /data-board-id="back"/);
-  assert.doesNotMatch(writes.at(-1), /disconnected|Loading boards/);
+  assert.doesNotMatch(writes.at(-1), /disconnected|class="board-banner|class="board-empty/);
 });
 
 test("detail polling updates stall duration in place and renders a new floor", async (t) => {
   const detail = { board: { board_id: "one" }, stalled: true, stall_since: pollStart, events: [] };
-  const { openBoard, pane, poll, writes } = mountPollingBoard(t, op => op === "boards" ? [detail.board] : detail);
+  const { mod, now, openBoard, pane, poll, writes } = mountPollingBoard(t, op => op === "boards" ? [detail.board] : detail);
   await openBoard();
   const before = writes.length;
   const node = pane.timeNodes[0];
-  assert.equal(node.textContent, "No progress since Just now");
+  const initialDetailText = node.textContent;
+  assert.equal(initialDetailText, mod.formatBoardStallDetail(pollStart, now()));
   for (let i = 0; i < 12; i++) await poll();
   assert.equal(writes.length, before);
-  assert.equal(node.textContent, "No progress since 1m ago");
+  assert.notEqual(node.textContent, initialDetailText);
+  assert.equal(node.textContent, mod.formatBoardStallDetail(pollStart, now()));
   assert.equal(node.updates, 1);
   detail.events.push({ seq: 1, body: "New floor" });
   await poll();
