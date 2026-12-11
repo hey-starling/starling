@@ -1856,7 +1856,10 @@ const actions = {
   "edit-description": editDescription,
   "read-description": readDescription,
   "toggle-reception": toggleReception,
-  "open-workflows": openWorkflows,
+  "open-workflows": () => {
+    pendingPane = null;
+    return openWorkflows();
+  },
   "wf-new": () => {
     editingWorkflow = {
       selectedStage: 0,
@@ -2312,6 +2315,7 @@ async function initialize() {
   try {
     await authenticate(token);
     clearTimeout(autoReconnectTimer);
+    $("#workflows-nav").disabled = false;
     try {
       const langInfo = await call("language", {});
       if (langInfo?.effective && globalThis.peerlyI18n) {
@@ -2331,14 +2335,13 @@ async function initialize() {
     } catch {
       // Older daemons omit `execution_mode`; keep default `auto`.
     }
+    void refreshHostAgents();
     await Promise.all([
       refreshProjects(),
       room.refresh(),
-      refreshHostAgents(),
       typeof boards !== "undefined" ? boards?.refresh?.().catch(() => {}) : Promise.resolve(),
     ]);
     $("#grok-connection-open").disabled = false;
-    $("#workflows-nav").disabled = false;
     void grokProjects.refresh();
     if (pendingPane === "room") {
       pendingPane = null;
@@ -2347,8 +2350,8 @@ async function initialize() {
       pendingPane = null;
       boards.enter();
     } else if (
-      (room.view().loaded && !room.hasTeam()) ||
-      (room.hasTeam() && !projects.length)
+      (typeof workflowsPane === "undefined" || workflowsPane.hidden) &&
+      ((room.view().loaded && !room.hasTeam()) || (room.hasTeam() && !projects.length))
     ) {
       room.enter();
     }
