@@ -3754,6 +3754,10 @@ mod tests {
     }
 
     fn reg(d: &Arc<Daemon>, key: &str, name: &str, cwd: &str, agent: &str) {
+        reg_with_tier(d, key, name, cwd, agent, Tier::Push);
+    }
+
+    fn reg_with_tier(d: &Arc<Daemon>, key: &str, name: &str, cwd: &str, agent: &str, tier: Tier) {
         let session = SessionReg {
             key: key.into(),
             agent: agent.into(),
@@ -3761,7 +3765,7 @@ mod tests {
             name: Some(name.into()),
             pid: Some(std::process::id()),
             agent_session_id: Some(format!("01934f56-7890-7000-8000-{:012}", key.len())),
-            tier: Tier::Push,
+            tier,
         };
         d.register(
             Some(1),
@@ -4497,12 +4501,13 @@ mod tests {
     impl ReleaseBoard {
         fn new(d: Daemon, groups: &[&str], assigned: usize) -> Self {
             let d = Arc::new(d);
-            reg(&d, "codex:lead", "lead", "/tmp", "codex");
+            // Pull sessions record deliveries without spawning external `codex queue` retries or 60s backoff timers.
+            reg_with_tier(&d, "codex:lead", "lead", "/tmp", "codex", Tier::Pull);
             let mut stages = Vec::new();
             let mut tasks = Vec::new();
             for (i, &group) in groups.iter().enumerate() {
                 let id = format!("stage-{}", i + 1);
-                reg(&d, &format!("codex:{id}"), &id, "/tmp", "codex");
+                reg_with_tier(&d, &format!("codex:{id}"), &id, "/tmp", "codex", Tier::Pull);
                 let mut stage = review_stage(&id);
                 stage.parallel_group = (!group.is_empty()).then(|| group.to_owned());
                 stages.push(stage);
@@ -4827,7 +4832,13 @@ mod tests {
                 b.post(5, Done, false, "pull-request").unwrap();
             }
             b.assert_complete();
-            tokio::task::yield_now().await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while Arc::strong_count(&b.d) > 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
             assert_eq!(wake(), 1);
             drop(db);
             drop(b);
