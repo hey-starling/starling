@@ -3372,6 +3372,42 @@ dialog::backdrop {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(53, 103, 176, 0.12), 0 6px 18px rgba(32, 33, 36, 0.06);
 }
+.board-create-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.board-create-thumb {
+  position: relative;
+}
+.board-create-thumb img {
+  display: block;
+  width: 84px;
+  height: 64px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: var(--sidebar);
+}
+.board-create-thumb-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--text);
+  white-space: normal;
+  line-height: 1;
+}
 .board-create-input {
   min-height: 120px;
   max-height: min(48vh, 360px);

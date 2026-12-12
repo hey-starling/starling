@@ -169,7 +169,25 @@ async function authenticate(token) {
   if (!response.ok) throw Error(await response.text());
   csrf = (await response.json()).csrf;
 }
-async function call(op, args = {}, recovered = false) {
+async function postWithCsrf(path, headers, body, timeoutMs, recovered = false) {
+  const response = await request(path, {
+    method: "POST",
+    headers: { ...headers, "X-CSRF-Token": csrf },
+    body,
+  }, timeoutMs);
+  if (response.status === 403 && !recovered) {
+    await response.body?.cancel().catch(() => {});
+    await authenticate();
+    return postWithCsrf(path, headers, body, timeoutMs, true);
+  }
+  if (!response.ok) throw Error(await response.text());
+  return response.json();
+}
+function uploadBoardImage(file) {
+  const name = btoa(String.fromCharCode(...new TextEncoder().encode(file.name)));
+  return postWithCsrf("/api/board-uploads", { "X-File-Name": name }, file);
+}
+async function call(op, args = {}) {
   const timeoutMs =
     op === "setup_agents"
       ? 200000
@@ -178,22 +196,12 @@ async function call(op, args = {}, recovered = false) {
         : ["join", "create_team", "link", "invite", "leave"].includes(op)
           ? 45000
           : 20000;
-  const response = await request(
+  const reply = await postWithCsrf(
     "/api",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify({ id: sequence++, op, ...args }),
-    },
+    { "Content-Type": "application/json" },
+    JSON.stringify({ id: sequence++, op, ...args }),
     timeoutMs,
   );
-  if (response.status === 403 && !recovered) {
-    await response.body?.cancel().catch(() => {});
-    await authenticate();
-    return call(op, args, true);
-  }
-  if (!response.ok) throw Error(await response.text());
-  const reply = await response.json();
   if (!reply.ok) throw Error(reply.error || t("操作没有完成", "Action did not complete"));
   return reply.result;
 }
@@ -3286,6 +3294,7 @@ boards =
   typeof mountBoard === "function"
     ? mountBoard({
         call,
+        uploadBoardImage,
         esc,
         toast,
         nativeBridge,

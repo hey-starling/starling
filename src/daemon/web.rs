@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 const LAUNCH_TTL: Duration = Duration::from_secs(60);
 const MAX_SESSIONS: usize = 32;
 const MAX_BODY: usize = 256 * 1024;
+const MAX_UPLOAD_BODY: usize = 20 * 1024 * 1024;
 type HttpResponse = Response<Full<Bytes>>;
 
 struct Session {
@@ -232,17 +233,19 @@ impl Gui {
             }
             _ => {}
         }
-        if !post || !matches!(parts.uri.path(), "/auth" | "/api" | "/feishu") {
+        let upload = parts.uri.path() == "/api/board-uploads";
+        if !post || !(upload || matches!(parts.uri.path(), "/auth" | "/api" | "/feishu")) {
             return response(StatusCode::NOT_FOUND, "text/plain", lang.pick("找不到页面", "Page not found"));
         }
-        if parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("application/json") {
+        if !upload && parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("application/json")
+        {
             return response(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "text/plain",
                 lang.pick("需要 JSON 请求", "JSON request required"),
             );
         }
-        if matches!(parts.uri.path(), "/api" | "/feishu") {
+        if parts.uri.path() != "/auth" {
             let Some(csrf) = self.session(&parts.headers) else {
                 return response(
                     StatusCode::UNAUTHORIZED,
@@ -259,7 +262,8 @@ impl Gui {
                 );
             }
         }
-        let bytes = match tokio::time::timeout(Duration::from_secs(5), Limited::new(body, MAX_BODY).collect()).await {
+        let (limit, secs) = if upload { (MAX_UPLOAD_BODY, 15) } else { (MAX_BODY, 5) };
+        let bytes = match tokio::time::timeout(Duration::from_secs(secs), Limited::new(body, limit).collect()).await {
             Ok(Ok(b)) => b.to_bytes(),
             _ => {
                 return response(
@@ -269,6 +273,42 @@ impl Gui {
                 );
             }
         };
+        if upload {
+            // The header carries base64-encoded UTF-8 so screenshot names survive ASCII-only HTTP headers.
+            let name = match parts.headers.get("x-file-name") {
+                Some(h) => {
+                    match data_encoding::BASE64.decode(h.as_bytes()).ok().and_then(|b| String::from_utf8(b).ok()) {
+                        Some(name) => name,
+                        None => {
+                            return response(
+                                StatusCode::BAD_REQUEST,
+                                "text/plain",
+                                lang.pick("文件名无效", "Invalid filename"),
+                            );
+                        }
+                    }
+                }
+                None => String::new(),
+            };
+            let blobs = daemon.lock_inner().store.blobs();
+            return match tokio::task::spawn_blocking(move || crate::files::stage_image(&name, &bytes, &blobs)).await {
+                Ok(Ok(Some(f))) => response(
+                    StatusCode::OK,
+                    "application/json",
+                    json!({"name": f.name, "size": f.size, "hash": f.hash}).to_string(),
+                ),
+                Ok(Ok(None)) => response(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "text/plain",
+                    lang.pick("不支持此图片格式", "Unsupported image format"),
+                ),
+                _ => response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain",
+                    lang.pick("无法保存图片", "Could not save image"),
+                ),
+            };
+        }
         if parts.uri.path() == "/auth" {
             let token = serde_json::from_slice::<serde_json::Value>(&bytes)
                 .ok()
@@ -545,6 +585,52 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
         (cookie.split(';').next().unwrap().into(), body["csrf"].as_str().unwrap().into())
+    }
+
+    #[tokio::test]
+    async fn uploaded_screenshot_is_saved_with_board_meta_and_the_launch_copy_expires() {
+        let gui = Gui::new(41234);
+        let (d, dir) = super::super::test_daemon_on_disk(Default::default());
+        let mut cfg = (*d.cfg()).clone();
+        cfg.projects = vec![crate::config::Project::at(dir.display().to_string())];
+        cfg.new_session.agent = Some("fixture".into());
+        let project = cfg.projects[0].name();
+        d.set_config(cfg);
+        let d = Arc::new(d);
+        let (cookie, csrf) = login(&gui, &d).await;
+        let png = Bytes::from_static(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
+        let upload = |cookie: Option<&str>, csrf: Option<&str>, bytes: Bytes| {
+            req("POST", "/api/board-uploads", cookie, csrf, "").map(|_| Full::new(bytes))
+        };
+        assert_eq!(gui.request(&d, upload(None, None, png.clone())).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(gui.request(&d, upload(Some(&cookie), None, png.clone())).await.status(), StatusCode::FORBIDDEN);
+        let post = |bytes| gui.request(&d, upload(Some(&cookie), Some(&csrf), bytes));
+        assert_eq!(post(Bytes::from_static(b"<svg/>")).await.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let result = post(png.clone()).await;
+        assert_eq!(result.status(), StatusCode::OK);
+        let file: Attachment = serde_json::from_slice(&result.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(file.name, "screenshot.png");
+        let start = |file| d.board_start(project.clone(), None, "Task".into(), String::new(), None, vec![file]);
+        let mut missing = file.clone();
+        missing.hash = Some("0".repeat(64));
+        assert!(start(missing).await.is_err());
+        assert!(d.boards(true).unwrap().is_empty());
+        let board = start(file.clone()).await.unwrap();
+        let meta = board.events.iter().find(|e| e.seq == 1).unwrap();
+        assert_eq!(meta.kind, BoardEventKind::BoardMeta);
+        assert_eq!(meta.files.as_slice(), std::slice::from_ref(&file));
+        let copy = dir.join("inbox").join(&board.board.board_id).join(&file.name);
+        let cutoff = meta.created_at + crate::files::KEEP_UNREAD_MS;
+        d.lock_inner().store.sweep_files(cutoff - 1).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), png);
+        d.lock_inner().store.sweep_files(cutoff).unwrap();
+        assert!(!copy.exists());
+        let url = format!("/api/boards/{}/files/{}", board.board.board_id, file.hash.unwrap());
+        let res = gui.request(&d, req("GET", &url, Some(&cookie), None, "")).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), png);
+        drop(d);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

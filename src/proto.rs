@@ -569,6 +569,8 @@ pub enum Request {
         title: String,
         #[serde(default)]
         goal: String,
+        #[serde(default)]
+        files: Vec<Attachment>,
         /// Optional stage overrides (agent, model, confirm_before_next, instructions) for this run.
         #[serde(default)]
         stages: Option<Vec<crate::config::WorkflowStage>>,
