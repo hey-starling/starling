@@ -76,34 +76,40 @@ function workflowToBlocks(wf, lang) {
   const stages = Array.isArray(wf?.stages) && wf.stages.length > 0
     ? wf.stages
     : [{ name: tr("执行", "Execute"), agent: "inherit", model: "", instructions: "", confirm_before_next: false }];
-  return stages.map((s, idx) => ({
-    id: `stage-${idx + 1}`,
-    type: "agent",
-    stage: makeStage(
-      s.name || tr(`阶段 ${idx + 1}`, `Stage ${idx + 1}`),
-      s.agent || "inherit",
-      s.model || "",
-      s.instructions || "",
-      s.confirm_before_next,
-      `stage-${idx + 1}`,
-      s.skills
-    ),
-  }));
+  const blocks = [];
+  for (const [idx, s] of stages.entries()) {
+    const stage = makeStage(s.name || tr(`阶段 ${idx + 1}`, `Stage ${idx + 1}`), s.agent, s.model,
+      s.instructions, s.confirm_before_next, `stage-${idx + 1}`, s.skills);
+    if (s.parallel_group) {
+      const last = blocks.at(-1);
+      if (last?.type === "parallel" && last.id === s.parallel_group) last.stages.push(stage);
+      else blocks.push({ id: s.parallel_group, type: "parallel", stages: [stage] });
+    } else {
+      blocks.push({ id: stage.id, type: "agent", stage });
+    }
+  }
+  return blocks;
+}
+
+// Loop steps in saved layouts are either a stage or a parallel block.
+function mapWorkflowStages(blocks, transform) {
+  const mapStep = (step) => step.type === "parallel"
+    ? { ...step, stages: step.stages.map(s => transform(s, step.id)) }
+    : transform(step);
+  return blocks.map((block) => {
+    if (block.type === "loop") return { ...block, stages: (block.stages || []).map(mapStep) };
+    if (block.type === "parallel") return mapStep(block);
+    return { ...block, stage: transform(block.stage) };
+  });
 }
 
 function workflowStages(blocks) {
-  return blocks.flatMap((block) => {
-    if (block.type === "loop") return block.stages || [];
-    return block.type === "agent" || block.type === "branch" ? [block.stage] : [];
+  const stages = [];
+  mapWorkflowStages(blocks, (stage, group) => {
+    stages.push(group ? { ...stage, parallel_group: group } : stage);
+    return stage;
   });
-}
-
-function mapWorkflowStages(blocks, transform) {
-  return blocks.map((block) => {
-    if (block.type === "loop") return { ...block, stages: (block.stages || []).map(transform) };
-    if (block.type === "agent" || block.type === "branch") return { ...block, stage: transform(block.stage) };
-    return block;
-  });
+  return stages;
 }
 
 function canStartSkillMention(text, index) {
@@ -174,7 +180,7 @@ function blocksToSkillMarkdown(name, blocks, lang, legacyIds = false) {
   );
   lines.push("");
 
-  const fmtStage = (s, prefix) => {
+  const fmtStage = (s, prefix, parallel = false) => {
     const taskId = legacyIds ? s.id : `stage-${numbers.get(s.id)}`;
     const agent = s.agent || "inherit";
     const modelPart = s.model && s.model.trim() ? `, model: "${s.model.trim()}"` : "";
@@ -185,17 +191,28 @@ function blocksToSkillMarkdown(name, blocks, lang, legacyIds = false) {
     if (s.skills?.length) {
       lines.push(`   - ${tr("本地 Skill", "Local skills")}：${s.skills.map((name) => "`" + name + "`").join("、")}`);
     }
-    if (s.confirm) {
+    if (s.confirm && !parallel) {
       lines.push(
         `   - ${tr("人工确认：本阶段完成后，调用 `board(action: \"post\", ..., decision: {\"items\": [...]})` 在看板请主人确认，再继续下一步。", "Confirm: call `board(action: \"post\", ..., decision: {\"items\": [...]})` for owner approval on the board before continuing.")}`
       );
     }
   };
 
+  const fmtStep = (step, prefix) => {
+    if (step.type !== "parallel") return fmtStage(step, prefix);
+    const lead = step.stages[0];
+    const id = legacyIds ? lead.id : `stage-${numbers.get(lead.id)}`;
+    lines.push(prefix + tr(
+      `并行评审：每轮只派发 ${id} 一次。全组独立提交发现和证据（\`review\`）。收齐后由 ${id} 原会话核对一轮，提交唯一终稿，决定推进、打回或提交决策卡。`,
+      `Parallel review: dispatch ${id} once per round. Members submit findings and evidence as \`review\`. After all drafts arrive, ${id} reconciles them once in the original session. Its final review advances, returns, or requests an owner decision.`));
+    step.stages.forEach(s => fmtStage(s, "   - ", true));
+    if (step.stages.some(s => s.confirm)) lines.push(tr("   - 终稿后请主人确认。", "   - Request owner approval after the final review."));
+  };
+
   blocks.forEach((block, bIdx) => {
     const stepNo = bIdx + 1;
-    if (block.type === "agent") {
-      fmtStage(block.stage, `${stepNo}. `);
+    if (block.type === "agent" || block.type === "parallel") {
+      fmtStep(block.type === "parallel" ? block : block.stage, `${stepNo}. `);
       lines.push("");
     } else if (block.type === "loop") {
       const maxR = Math.max(1, Number(block.maxRounds || 3));
@@ -217,7 +234,7 @@ function blocksToSkillMarkdown(name, blocks, lang, legacyIds = false) {
         `- ${tr("超限处理", "On limit")}：${tr(`满 ${maxR} 轮仍未通过时，${onLimitText}。`, `after ${maxR} rounds, ${onLimitText}.`)}`
       );
       (block.stages || []).forEach((s, k) => {
-        fmtStage(s, `   ${k + 1}. `);
+        fmtStep(s, `   ${k + 1}. `);
       });
       lines.push("");
     } else if (block.type === "branch") {
@@ -257,6 +274,7 @@ function blocksToPayload(id, name, blocks, lang, customSkill) {
     instructions: (s.instructions || "").trim(),
     skills: s.skills || [],
     confirm_before_next: Boolean(s.confirm),
+    ...(s.parallel_group ? { parallel_group: s.parallel_group } : {}),
   }));
   const generated = blocksToSkillMarkdown(name, blocks, lang);
   const skill = customSkill && customSkill.trim() ? customSkill.trim() : generated;
@@ -530,6 +548,9 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
 
   const createBlockByType = useCallback(
     (type) => {
+      if (type === "parallel") {
+        return { id: uid("parallel"), type, stages: [1, 2].map(n => makeStage(tr(`评审 ${n}`, `Reviewer ${n}`))) };
+      }
       if (type === "loop") {
         const s1 = makeStage(tr("出方案", "Plan"), "claude", "opus", tr("理清改动范围与风险，把方案贴到黑板", "Write plan"));
         const s2 = makeStage(tr("方案 Review", "Plan Review"), "codex", "gpt-5.4", tr("审查方案完整性与边界", "Review plan"));
@@ -608,9 +629,22 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
     [tr, updateBlock]
   );
 
+  const addParallelToLoop = (loopId) => {
+    const group = createBlockByType("parallel");
+    updateBlock(loopId, b => ({ ...b, stages: [...b.stages, group] }));
+    setSel({ blockId: loopId, stageId: group.id });
+  };
+
   const deleteStageFromLoop = useCallback(
     (loopId, stageId) => {
       updateBlock(loopId, (b) => {
+        const group = b.type === "parallel" ? b : b.stages?.find(s => s.type === "parallel" && s.stages.some(m => m.id === stageId));
+        if (group) {
+          if (group.stages.length <= 2) return b;
+          const next = { ...group, stages: group.stages.filter(s => s.id !== stageId) };
+          setSel({ blockId: b.id, stageId: group === b ? undefined : group.id });
+          return group === b ? next : { ...b, stages: b.stages.map(s => s.id === group.id ? next : s) };
+        }
         const nextStages = (b.stages || []).filter((s) => s.id !== stageId);
         if (nextStages.length === 0) return b;
         setSel({ blockId: loopId });
@@ -750,6 +784,10 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
 
       if (hit.type === "loop" || hit.type === "loop-stage") {
         const targetLoopId = hit.loopId;
+        if (spec.kind === "palette" && spec.paletteType === "parallel") {
+          addParallelToLoop(targetLoopId);
+          return;
+        }
         if (spec.kind === "palette" && spec.paletteType === "agent") {
           addStageToLoop(targetLoopId);
           return;
@@ -757,11 +795,11 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
         if (spec.kind === "block" && spec.blockId !== targetLoopId) {
           setBlocks((prev) => {
             const src = prev.find((b) => b.id === spec.blockId);
-            if (!src || src.type !== "agent" || prev.length <= 1) return prev;
+            if (!src || !["agent", "parallel"].includes(src.type) || prev.length <= 1) return prev;
             const next = prev
               .filter((b) => b.id !== src.id)
-              .map((b) => (b.id === targetLoopId ? { ...b, stages: [...(b.stages || []), src.stage] } : b));
-            setSel({ blockId: targetLoopId, stageId: src.stage.id });
+              .map((b) => (b.id === targetLoopId ? { ...b, stages: [...(b.stages || []), (src.stage || src)] } : b));
+            setSel({ blockId: targetLoopId, stageId: (src.stage || src).id });
             return next;
           });
           return;
@@ -789,7 +827,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
             const updated = prev.map((b) =>
               b.id === srcLoop.id ? { ...b, stages: b.stages.filter((s) => s.id !== moving.id) } : b
             );
-            const newBlock = { id: moving.id, type: "agent", stage: moving };
+            const newBlock = moving.type === "parallel" ? moving : { id: moving.id, type: "agent", stage: moving };
             updated.splice(hit.index, 0, newBlock);
             setSel({ blockId: newBlock.id });
             return updated;
@@ -823,10 +861,35 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
   const effectiveSkill = customSkill || generatedSkill;
 
   const selectedBlock = sel ? blocks.find((b) => b.id === sel.blockId) || null : null;
-  const selectedLoopStage =
-    selectedBlock?.type === "loop" && sel?.stageId
-      ? (selectedBlock.stages || []).find((s) => s.id === sel.stageId) || null
-      : null;
+  const selectedGroup = selectedBlock?.type === "parallel" ? selectedBlock :
+    selectedBlock?.stages?.find(s => s.type === "parallel" && (s.id === sel.stageId || s.stages.some(m => m.id === sel.stageId)));
+  const selectedLoopStage = (selectedGroup || selectedBlock)?.stages?.find(s => s.id === sel.stageId && s.type !== "parallel");
+  const updateGroup = (change) => updateBlock(selectedBlock.id, b => b.type === "parallel" ? change(b) : {
+    ...b, stages: b.stages.map(step => step.id === selectedGroup.id ? change(step) : step),
+  });
+
+  const renderParallel = (group, parent, index) => {
+    const nested = parent.type === "loop";
+    const select = (stageId) => setSel({ blockId: parent.id, stageId });
+    return (
+      <div className="pwf-parallel" data-drop-loop-id={nested ? parent.id : undefined}
+        data-drop-loop-stage={nested ? group.id : undefined} data-drop-stage-index={index}>
+        <button type="button" className="pwf-btn pwf-btn-sm"
+          onMouseDown={e => beginPointerDrag(e, nested
+            ? { kind: "loop-stage", blockId: parent.id, stageId: group.id, label: tr("并行评审", "Parallel review") }
+            : { kind: "block", blockId: group.id, label: tr("并行评审", "Parallel review") })}
+          onClick={e => { e.stopPropagation(); if (!suppressClickRef.current) select(nested ? group.id : undefined); }}>
+          {tr("并行评审", "Parallel review")}
+        </button>
+        {group.stages.map((s, i) => (
+          <button key={s.id} type="button" className={selectedLoopStage?.id === s.id ? "selected" : ""}
+            onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); select(s.id); }}>
+            {stageNumberMap.get(s.id)} · {s.name} · {HOST_SHORT[s.agent]}{i === 0 && tr(" · 主笔", " · Lead reviewer")}
+          </button>
+        ))}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -946,6 +1009,13 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
               </div>
             </div>
 
+            <button type="button" className="pwf-palette-item"
+              onClick={() => { if (!suppressClickRef.current) insertPaletteBlock("parallel"); }}
+              onMouseDown={e => beginPointerDrag(e, { kind: "palette", paletteType: "parallel", label: tr("并行节点", "Parallel group") })}>
+              <span className="pwf-palette-ico">∥</span>
+              <span className="pwf-palette-name">{tr("并行节点", "Parallel group")}</span>
+            </button>
+
             <div className="pwf-palette-tip">
               {tr("点击或拖拽到画布；选中后按 ", "Click or drag; press ")}
               <span className="pwf-kbd">⌫</span>
@@ -994,6 +1064,8 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
                         </div>
                       )}
 
+                      {block.type === "parallel" && renderParallel(block, block)}
+
                       {block.type === "loop" && (
                         <div
                           className={`pwf-loop-box${sel?.blockId === block.id && !sel?.stageId ? " selected" : ""}${dropHit?.type === "loop" && dropHit.loopId === block.id ? " is-drop-inside" : ""}`}
@@ -1019,7 +1091,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
                             {(block.stages || []).map((s, sIdx) => (
                               <React.Fragment key={s.id}>
                                 {sIdx > 0 && <div className="pwf-conn" />}
-                                <div
+                                {s.type === "parallel" ? renderParallel(s, block, sIdx) : <div
                                   className={`pwf-agent-node${sel?.blockId === block.id && sel?.stageId === s.id ? " selected" : ""}`}
                                   data-drop-loop-id={block.id}
                                   data-drop-loop-stage={s.id}
@@ -1047,7 +1119,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
                                   <div className="pwf-model" title={s.model || ""}>
                                     {s.model || tr("默认模型", "default")}
                                   </div>
-                                </div>
+                                </div>}
                               </React.Fragment>
                             ))}
                             <button
@@ -1168,7 +1240,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
               </>
             )}
 
-            {selectedBlock?.type === "loop" && !selectedLoopStage && (
+            {selectedBlock?.type === "loop" && !selectedLoopStage && !selectedGroup && (
               <>
                 <div className="pwf-insp-head">
                   <span className="pwf-insp-title">↻ {selectedBlock.name}</span>
@@ -1226,10 +1298,30 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
                 <button type="button" className="pwf-btn" onClick={() => addStageToLoop(selectedBlock.id)}>
                   {tr("+ 在循环框内添加阶段", "+ Add stage in loop")}
                 </button>
+                <button type="button" className="pwf-btn" onClick={() => addParallelToLoop(selectedBlock.id)}>
+                  {tr("+ 并行节点", "+ Parallel group")}
+                </button>
               </>
             )}
 
-            {selectedBlock?.type === "loop" && selectedLoopStage && (
+            {selectedGroup && (
+              <>
+                <p>{tr("汇总主笔", "Lead reviewer")} · {selectedGroup.stages[0].name}
+                  <br />{tr("每轮收齐初稿后，主笔在原会话核对并提交一份终稿。", "After all drafts arrive, the lead reviewer submits one final review in the original session.")}</p>
+                <button type="button" className="pwf-btn" onClick={() => {
+                  const stage = makeStage(tr("评审", "Reviewer"));
+                  updateGroup(group => ({ ...group, stages: [...group.stages, stage] }));
+                  setSel({ blockId: selectedBlock.id, stageId: stage.id });
+                }}>{tr("+ 并行 Agent", "+ Parallel agent")}</button>
+                {!selectedLoopStage && (selectedBlock === selectedGroup ? blocks : selectedBlock.stages).length > 1 && (
+                  <button type="button" className="pwf-btn pwf-btn-danger" onClick={() =>
+                    selectedBlock === selectedGroup ? deleteBlock(selectedBlock.id) : deleteStageFromLoop(selectedBlock.id, selectedGroup.id)
+                  }>{tr("删除并行组", "Remove group")}</button>
+                )}
+              </>
+            )}
+
+            {selectedLoopStage && (
               <>
                 <div className="pwf-insp-head">
                   <span className="pwf-insp-title">
@@ -1237,9 +1329,9 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
                   </span>
                   <div className="pwf-insp-actions">
                     <button type="button" className="pwf-btn pwf-btn-sm" onClick={() => setSel({ blockId: selectedBlock.id })}>
-                      {tr("循环设置", "Loop")}
+                      {selectedBlock.type === "parallel" ? tr("并行组", "Group") : tr("循环设置", "Loop")}
                     </button>
-                    {(selectedBlock.stages || []).length > 1 && (
+                    {(selectedGroup ? selectedGroup.stages.length > 2 : selectedBlock.stages.length > 1) && (
                       <button
                         type="button"
                         className="pwf-btn pwf-btn-sm pwf-btn-danger"
@@ -1257,10 +1349,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
                   hostModels={hostModels}
                   lang={lang}
                   onChange={(patch) =>
-                    updateBlock(selectedBlock.id, (b) => ({
-                      ...b,
-                      stages: (b.stages || []).map((s) => (s.id === selectedLoopStage.id ? { ...s, ...patch } : s)),
-                    }))
+                    updateBlock(selectedBlock.id, b => mapWorkflowStages([b], s => s.id === selectedLoopStage.id ? { ...s, ...patch } : s)[0])
                   }
                 />
               </>

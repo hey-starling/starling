@@ -342,6 +342,7 @@ pub(super) fn normalize_workflow(wf: config::Workflow, lang: crate::i18n::Lang) 
             agent,
             model,
             instructions: s.instructions.trim().to_string(),
+            parallel_group: s.parallel_group.as_deref().map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned),
             confirm_before_next: s.confirm_before_next,
         });
     }
