@@ -733,6 +733,7 @@ impl Daemon {
                     let board_id = Ulid::generate().to_string();
                     let op_id = op_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Ulid::generate().to_string());
                     let (summary, _) = g.store.create_board(&NewBoard {
+                        files: &[],
                         board_id: &board_id,
                         team: &team,
                         orderer_key: &caller.author_key,
@@ -1192,6 +1193,7 @@ impl Daemon {
         title: String,
         goal: String,
         stages_override: Option<Vec<crate::config::WorkflowStage>>,
+        files: Vec<Attachment>,
     ) -> Result<BoardDetail> {
         let lang = self.lang();
         let title = title.trim().to_string();
@@ -1256,6 +1258,8 @@ impl Daemon {
         let now = util::now_ms();
         let board_id = Ulid::generate().to_string();
         let op_id = Ulid::generate().to_string();
+        let blobs = self.lock_inner().store.blobs();
+        let files = files::check_board_images(files, &blobs)?;
         // Prepare one shared git worktree for this board before acquiring the daemon lock so every stage works on the
         // exact same baseline and branch.
         let shared_wt = super::spawn::prepare_board_worktree(p.working_directory(), &board_id);
@@ -1287,7 +1291,14 @@ impl Daemon {
             let mut g = self.lock_inner();
             let caller = self.board_caller(&g, "desktop:ui", None)?;
             let team = team_key(&g);
-            g.store.create_board(&NewBoard {
+            let dir = g.store.inbox_dir().join(&board_id);
+            let located = if files.is_empty() {
+                Vec::new()
+            } else {
+                let saved = files::save(&dir, &files, &blobs)?;
+                files::located(&dir, &saved)
+            };
+            if let Err(error) = g.store.create_board(&NewBoard {
                 board_id: &board_id,
                 team: &team,
                 orderer_key: &caller.author_key,
@@ -1297,8 +1308,15 @@ impl Daemon {
                 author_key: &caller.author_key,
                 op_id: &op_id,
                 tasks: &tasks,
+                files: &files,
                 now,
-            })?;
+            }) {
+                if !located.is_empty() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                return Err(error);
+            }
+
             self.save_workflow_run(&g, &board_id, &run)?;
             if let Some(stage) = first_stage {
                 self.dispatch_first_stage(
@@ -1313,6 +1331,7 @@ impl Daemon {
                     &skills,
                     worktree.as_deref(),
                     branch.as_deref(),
+                    located,
                     now,
                 )?;
             } else {
@@ -1326,6 +1345,7 @@ impl Daemon {
                     worktree.as_deref(),
                     branch.as_deref(),
                     None,
+                    located,
                 )?;
             }
         }
@@ -1355,6 +1375,7 @@ impl Daemon {
         skills: &[(String, Option<String>)],
         worktree: Option<&str>,
         branch: Option<&str>,
+        files: Vec<Attachment>,
         now: i64,
     ) -> Result<()> {
         let lang = self.lang();
@@ -1440,7 +1461,7 @@ impl Daemon {
             notify: false,
             sent_at: now,
             approval: None,
-            files: Vec::new(),
+            files,
             from_started: false,
             desk: None,
             board_id: Some(board_id.to_string()),
@@ -1552,6 +1573,7 @@ impl Daemon {
         worktree: Option<&str>,
         branch: Option<&str>,
         initial_update: Option<&str>,
+        files: Vec<Attachment>,
     ) -> Result<()> {
         let mut launch = self.launch_for_board(p, "inherit", None, None)?;
         if launch.agent == super::spawn::Agent::Codex && launch.model.is_none() {
@@ -1574,7 +1596,7 @@ impl Daemon {
             notify: false,
             sent_at: util::now_ms(),
             approval: None,
-            files: Vec::new(),
+            files,
             from_started: false,
             desk: None,
             board_id: Some(board_id.to_string()),
@@ -1890,6 +1912,7 @@ impl Daemon {
             run.worktree.as_deref(),
             run.branch.as_deref(),
             Some(&wake_body),
+            Vec::new(),
         ) {
             let reason = format!("{e:#}");
             super::log(&format!("board lazy lead launch failed for {board_id}: {reason}"));
@@ -2887,6 +2910,81 @@ mod tests {
         (d, dir)
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn first_stage_and_initial_lead_receive_a_readable_screenshot_path() {
+        let (d, dir) = test_workflow_daemon(Config::default());
+        let fake = dir.join("capture-claude");
+        let script = "#!/bin/sh\ncat > \"$0.tmp\" && mv \"$0.tmp\" \"$0.prompt\"\n";
+        assert!(
+            std::process::Command::new("sh")
+                .args(["-c", "printf '%s' \"$2\" > \"$1\" && chmod 700 \"$1\"", "sh"])
+                .arg(&fake)
+                .arg(script)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut cfg = (*d.cfg()).clone();
+        let project = crate::config::Project::at(dir.display().to_string());
+        cfg.projects = vec![project.clone()];
+        cfg.new_session.agent = Some("claude".into());
+        cfg.new_session.claude = Some(fake.display().to_string());
+        d.set_config(cfg);
+        let d = Arc::new(d);
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let file = files::stage_image("kept.png", png, &d.lock_inner().store.blobs()).unwrap().unwrap();
+        let detail = d
+            .board_start(project.name(), None, "Inspect screenshot".into(), String::new(), None, vec![file])
+            .await
+            .unwrap();
+        let board_id = &detail.board.board_id;
+        let saved_dir = d.lock_inner().store.inbox_dir().join(board_id);
+        let check_prompt = || async {
+            let capture = fake.with_extension("prompt");
+            let prompt = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    if let Ok(prompt) = std::fs::read_to_string(&capture) {
+                        break prompt;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let paths: Vec<_> =
+                prompt.lines().filter_map(|l| l.strip_prefix("- ")).filter(|p| p.contains("/inbox/")).collect();
+            assert_eq!(paths, [saved_dir.join("kept.png").to_str().unwrap()]);
+            assert_eq!(std::fs::read(paths[0]).unwrap(), png);
+            std::fs::remove_file(capture).unwrap();
+        };
+        check_prompt().await;
+        // Normalized workflows have a first stage. Exercise the initial Lead launcher separately.
+        let located = files::located(&saved_dir, &detail.events.iter().find(|e| e.seq == 1).unwrap().files);
+        d.launch_board_lead(
+            &mut d.lock_inner(),
+            &project,
+            board_id,
+            "Inspect screenshot",
+            "",
+            "Run",
+            None,
+            None,
+            None,
+            located,
+        )
+        .unwrap();
+        check_prompt().await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !d.spawned.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn workflow_lookup_uses_the_validated_disk_list_before_creating_a_board() {
         use crate::config::{Project, WorkflowStage};
@@ -2918,6 +3016,7 @@ mod tests {
                     "check".into(),
                     String::new(),
                     Some(vec![explicit.clone()]),
+                    vec![],
                 )
                 .await;
             assert!(result.unwrap_err().to_string().contains(id));
@@ -2949,7 +3048,7 @@ mod tests {
                 std::fs::write(&file, &conflict).unwrap();
             }
             let detail = d
-                .board_start(project.into(), id.map(str::to_owned), "Run".into(), String::new(), stages)
+                .board_start(project.into(), id.map(str::to_owned), "Run".into(), String::new(), stages, vec![])
                 .await
                 .unwrap();
             assert!(detail.tasks[0].error.as_deref().unwrap().contains(&format!("fixture-{project}")));
@@ -3535,6 +3634,7 @@ mod tests {
                 "测试 Skill 调度".into(),
                 "验证隐藏主 Agent 派发与自动唤醒".into(),
                 None,
+                vec![],
             )
             .await
             .unwrap();
@@ -3807,7 +3907,7 @@ mod tests {
         reg(&d, "codex:worker", "worker", &dir.display().to_string(), "codex");
 
         let started = d
-            .board_start("reason".into(), Some("dev-review".into()), "居中单输入框".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev-review".into()), "居中单输入框".into(), String::new(), None, vec![])
             .await
             .unwrap();
         let bid = started.board.board_id.clone();
@@ -3929,7 +4029,7 @@ mod tests {
         reg(&d, "codex:worker", "worker", &dir.display().to_string(), "codex");
 
         let started = d
-            .board_start("reason".into(), Some("dev-review".into()), "精简调度".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev-review".into()), "精简调度".into(), String::new(), None, vec![])
             .await
             .unwrap();
         let bid = started.board.board_id.clone();
@@ -4215,7 +4315,7 @@ mod tests {
             test_workflow_daemon(Config { projects: vec![p_sync], workflows, ..Default::default() });
         let d_sync = Arc::new(d_sync);
         let sync_started = d_sync
-            .board_start("reason".into(), Some("dev".into()), "同步报错测试".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev".into()), "同步报错测试".into(), String::new(), None, vec![])
             .await
             .unwrap();
         assert_eq!(sync_started.tasks.len(), 1);
@@ -4252,7 +4352,7 @@ mod tests {
         let (d_async, state_async) = test_workflow_daemon(cfg_async);
         let d_async = Arc::new(d_async);
         let async_started = d_async
-            .board_start("reason".into(), Some("dev".into()), "异步报错测试".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev".into()), "异步报错测试".into(), String::new(), None, vec![])
             .await
             .unwrap();
         let bid = async_started.board.board_id.clone();

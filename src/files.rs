@@ -236,6 +236,38 @@ pub(crate) fn image_mime(name: &str, bytes: &[u8]) -> Option<&'static str> {
     extensions.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)).then_some(mime)
 }
 
+/// Stages an uploaded raster image. A missing clipboard filename is inferred from its signature.
+pub(crate) fn stage_image(name: &str, bytes: &[u8], blobs: &Path) -> Result<Option<Attachment>> {
+    let name = if name.is_empty() {
+        let Some(kind) = infer::get(bytes) else { return Ok(None) };
+        format!("screenshot.{}", kind.extension())
+    } else {
+        safe_name(name)
+    };
+    if image_mime(&name, bytes).is_none() {
+        return Ok(None);
+    }
+    let (size, hash) = stage(&name, &name, bytes, blobs, MAX_TOTAL)?;
+    Ok(Some(Attachment { name, size: Some(size), hash: Some(hash), ..Default::default() }))
+}
+
+/// Only blob references with matching sizes and raster signatures can become board screenshots.
+pub(crate) fn check_board_images(files: Vec<Attachment>, blobs: &Path) -> Result<Vec<Attachment>> {
+    let files = check(files)?;
+    if let Some(file) = missing(&files, blobs).first() {
+        bail!("missing image: {}", file.name);
+    }
+    for file in &files {
+        let hash = file.hash.as_ref().context("board images require an uploaded file")?;
+        let mut head = Vec::with_capacity(HEAD);
+        std::fs::File::open(blob(blobs, hash))?.take(HEAD as u64).read_to_end(&mut head)?;
+        if image_mime(&file.name, &head).is_none() {
+            bail!("unsupported board image: {}", file.name);
+        }
+    }
+    Ok(files)
+}
+
 /// What a file that isn't text is, by how it begins (`infer` knows the signatures), and the extensions such a file
 /// goes by: a name that says otherwise isn't sent (a program named `notes.pdf`). Anything else `infer` knows (a
 /// program, a video) isn't one of these, and isn't text either.
