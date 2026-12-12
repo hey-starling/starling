@@ -1974,3 +1974,85 @@ test("stalled workflow board renders advance-next recovery action unless archive
   const decisionStallBanner = withDecisionHtml.match(/<div[^>]*data-board-banner="stall"[\s\S]*?<\/div>/)?.[0] || "";
   assert.doesNotMatch(decisionStallBanner, /data-board-action="advance-next"/);
 });
+
+test("savedCustomSkill recognizes legacy pre-decision generated loop skill so canvas edits regenerate skill on save", () => {
+  const bundleSource = fs.readFileSync(path.join(guiDir, "workflow-canvas.js"), "utf8");
+  const ctx = vm.createContext({
+    window: {},
+    console,
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    WeakMap,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Symbol,
+    Error,
+    Promise,
+    setTimeout,
+    clearTimeout,
+  });
+  vm.runInContext(bundleSource, ctx, { filename: "workflow-canvas.js" });
+  const api = ctx.window.PeerlyWorkflowCanvas || ctx.PeerlyWorkflowCanvas;
+  assert.equal(typeof api?.savedCustomSkill, "function");
+  assert.equal(typeof api?.blocksToPayload, "function");
+
+  const initialBlocks = [
+    {
+      id: "loop-dev",
+      type: "loop",
+      name: "研发与 Review",
+      exitCondition: "code review 通过，无问题",
+      maxRounds: 3,
+      onLimit: "pause",
+      stages: [
+        { id: "stage-1", name: "研发", agent: "codex", model: "gpt-6.2-astra", instructions: "按方案实现", confirm: false },
+        { id: "stage-2", name: "code review", agent: "agy", model: "gemini-4-neon-medium", instructions: "评审 diff", confirm: false },
+      ],
+    },
+    {
+      id: "stage-3",
+      type: "agent",
+      stage: { id: "stage-3", name: "提交pr", agent: "codex", model: "gpt-6.2-sol", instructions: "创建 PR", confirm: false },
+    },
+  ];
+
+  const legacySkill = [
+    "# 工作流：常规开发流程",
+    "",
+    '请按以下流程，通过 `board(action: "dispatch", ...)` 依次派发各阶段执行：',
+    "",
+    "### 1. 循环：研发与 Review（最多 3 轮）",
+    "- 退出条件：仅当完全满足「code review 通过，无问题」且无需修改时才标 `done` 跳出循环；只要评审/检查发现任何需修改、收窄或补充的问题，必须标 `blocked` 并列出修改清单，由调度者再次 `board(dispatch)` 循环第一步把意见发回**原会话**修改后再审。",
+    "- 超限处理：满 3 轮仍未通过时，调用 `ask_user` 停下等主人人工决定。",
+    '   1. **研发** (`task_id: "stage-1"`, `agent: "codex"`, model: "gpt-6.2-astra")',
+    "   - 职责：按方案实现",
+    '   2. **code review** (`task_id: "stage-2"`, `agent: "agy"`, model: "gemini-4-neon-medium")',
+    "   - 职责：评审 diff",
+    "",
+    '2. **提交pr** (`task_id: "stage-3"`, `agent: "codex"`, model: "gpt-6.2-sol")',
+    "   - 职责：创建 PR",
+  ].join("\n");
+
+  const workflow = {
+    id: "wf-default-dev",
+    name: "常规开发流程",
+    skill: legacySkill,
+    layout: JSON.stringify({ blocks: initialBlocks }),
+  };
+
+  const detectedCustom = api.savedCustomSkill(workflow, initialBlocks);
+  assert.equal(detectedCustom, "", "legacy auto-generated workflow skill must not be misclassified as hand-edited customSkill");
+
+  const editedBlocks = JSON.parse(JSON.stringify(initialBlocks));
+  editedBlocks[1].stage.instructions = "创建 PR 并调用 pr_checks 等待 CI 全绿";
+  const payload = api.blocksToPayload("wf-default-dev", "常规开发流程", editedBlocks, "zh", detectedCustom);
+  assert.match(payload.skill, /pr_checks 等待 CI 全绿/);
+  assert.doesNotMatch(payload.skill, /ask_user/);
+});

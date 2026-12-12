@@ -18,9 +18,10 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use ulid::Ulid;
 
@@ -643,6 +644,7 @@ fn build_board_worker_prompt(
     }
     worker_body.push_str(&format!(
         "提交与建 PR：需要提交改动、推送分支并创建 PR 时，直接调用 `board(action: \"publish_pr\", board_id: \"{board_id}\", commit_message: \"<提交说明>\", title: \"<PR 标题>\", body: \"<PR 正文>\")`（由宿主机在当前任务分支代为执行 `git commit`、`git push` 与 `gh pr create`，不受宿主沙箱 `.git` 只读限制；不要在沙箱内直接执行 `git commit`/`git push`/`gh pr create`）。\n\
+        检查与等待 PR CI：若本阶段要求检查或等待 PR 的 GitHub Actions CI 全绿，在 `publish_pr` 后调用 `board(action: \"pr_checks\", board_id: \"{board_id}\")`（由宿主机在沙箱外查询并等待当前分支最新提交的 PR checks；若返回 `CI_STATE: PENDING` 则继续再次调用，直到返回 `CI_STATE: PASSED` 才可标 `\"done\"`，若返回 `CI_STATE: FAILED` 则按下方评审规则标 `\"blocked\"` 并附上失败检查与报错位置）。\n\
         完成后调用 `board(action: \"post\", board_id: \"{board_id}\", body: \"<结论与产物>\", task: {{\"task_id\": \"{task_id}\", \"state\": \"done\"}})` 提交结论。\n\
         若阶段职责要求交互图或示意图，在同一次完成阶段的发帖中加上 files: [\"ui-preview-1.png\", ...]，并说明每张图对应的交互状态。使用工作目录内非隐藏路径的 PNG、JPEG、GIF 或 WebP。发帖成功后可删除临时图片。\n\
         输出格式要求：黑板 `body` 用一行 `---` 分成上下两段：\n\
@@ -650,7 +652,7 @@ fn build_board_worker_prompt(
         - `---` 下方（按需展开的详细依据）：放逐文件分析、代码行号与完整测试输出。\n\
         范围、验证与评审规则：\n\
         - 所有阶段都以「原始需求」为准，只做需求里写明的事，不自行新增需求之外的状态、交互流程或顺手重构。\n\
-        - 验证只跑与本次改动直接相关的测试和检查，不要在沙箱里重复跑无关的全量测试；提交 PR 阶段直接引用前面已通过的验证，把全量测试留给 CI。\n\
+        - 验证只跑与本次改动直接相关的测试和检查，不要在沙箱里重复跑无关的本地全量测试；提交 PR 阶段直接引用前面已通过的本地验证，全量测试由 GitHub Actions CI 执行（若阶段职责要求等待 CI 全绿，通过 `board(action: \"pr_checks\", board_id: \"{board_id}\")` 跟踪确认）。\n\
         - 若本阶段是评审/检查节点，先对照真实源码将问题分成两类：\n\
           1. 必须修（本次改动引入的 bug、未满足原始需求、多余状态/流程需删减，或存在需拍板的分叉）：若是多余扩展，要求删掉而不是补全。处理时由读了源码的你直接给出方案：\n\
              - 无分叉的客观硬伤（代码库只有唯一正确做法且未达自动打回上限）：只设为 `\"blocked\"`（不带 `decision`），并在 `body` 中**直接指明你在源码中核实过的可复用函数、结构或正确代码路径**，交后台自动打回原会话一次改对，不要弹卡打扰主人；\n\
@@ -1315,6 +1317,9 @@ impl Daemon {
                 let event =
                     self.board_publish_pr_blocking(&key, &board_id, commit_message, title, body, base, files)?;
                 Ok(serde_json::json!(event))
+            }
+            BoardRequestAction::PrChecks { .. } => {
+                bail!("board pr_checks must be dispatched via async Request::Board")
             }
             BoardRequestAction::Archive { board_id, archived, op_id } => {
                 let op_id = op_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Ulid::generate().to_string());
@@ -3238,6 +3243,56 @@ impl Daemon {
         .context("board publish_pr worker panicked")?
     }
 
+    fn resolve_board_worktree(
+        &self,
+        key: &str,
+        board_id: &str,
+    ) -> Result<(CallerIdentity, String, Option<String>, String)> {
+        let g = self.lock_inner();
+        let caller = self.board_caller(&g, key, Some(board_id))?;
+        let summary = g.store.board_summary(board_id)?.ok_or_else(|| anyhow!("board '{board_id}' not found"))?;
+        let run = self
+            .load_workflow_run(&g, board_id)
+            .ok_or_else(|| anyhow!("board '{board_id}' has no local workflow worktree"))?;
+        let worktree = run
+            .worktree
+            .filter(|w| !w.trim().is_empty() && Path::new(w).is_dir())
+            .ok_or_else(|| anyhow!("board '{board_id}' has no active shared worktree directory"))?;
+        let project = self
+            .resolve_project(&run.project)
+            .ok_or_else(|| anyhow!("board project '{}' is not registered locally", run.project))?;
+        anyhow::ensure!(
+            self.holds_project(&project, &worktree),
+            "board worktree '{worktree}' does not belong to project '{}'",
+            project.name()
+        );
+        Ok((caller, worktree, run.branch, summary.title))
+    }
+
+    pub(super) async fn board_pr_checks(
+        self: &Arc<Self>,
+        key: &str,
+        board_id: &str,
+        wait_secs: Option<u64>,
+    ) -> Result<String> {
+        let (_caller, worktree, expected_branch, _board_title) = self.resolve_board_worktree(key, board_id)?;
+        let wt_for_git = PathBuf::from(&worktree);
+        let target =
+            tokio::task::spawn_blocking(move || inspect_board_worktree_for_ci(&wt_for_git, expected_branch.as_deref()))
+                .await
+                .context("board pr_checks git inspect panicked")??;
+        await_board_pr_checks(
+            PathBuf::from(worktree),
+            board_id.to_string(),
+            target,
+            "gh".to_string(),
+            wait_secs,
+            Duration::from_secs(5),
+            Duration::from_secs(15),
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn board_publish_pr_blocking(
         self: &Arc<Self>,
@@ -3253,27 +3308,7 @@ impl Daemon {
         if commit_message.is_empty() {
             bail!("publish_pr requires a non-empty commit_message");
         }
-        let (caller, worktree, expected_branch, board_title) = {
-            let g = self.lock_inner();
-            let caller = self.board_caller(&g, key, Some(board_id))?;
-            let summary = g.store.board_summary(board_id)?.ok_or_else(|| anyhow!("board '{board_id}' not found"))?;
-            let run = self
-                .load_workflow_run(&g, board_id)
-                .ok_or_else(|| anyhow!("board '{board_id}' has no local workflow worktree to publish"))?;
-            let worktree = run
-                .worktree
-                .filter(|w| !w.trim().is_empty() && Path::new(w).is_dir())
-                .ok_or_else(|| anyhow!("board '{board_id}' has no active shared worktree directory"))?;
-            let project = self
-                .resolve_project(&run.project)
-                .ok_or_else(|| anyhow!("board project '{}' is not registered locally", run.project))?;
-            anyhow::ensure!(
-                self.holds_project(&project, &worktree),
-                "board worktree '{worktree}' does not belong to project '{}'",
-                project.name()
-            );
-            (caller, worktree, run.branch, summary.title)
-        };
+        let (caller, worktree, expected_branch, board_title) = self.resolve_board_worktree(key, board_id)?;
         let pr_title = title
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
@@ -3577,6 +3612,372 @@ fn publish_board_worktree_pr(
         pr_url,
         pr_created,
     })
+}
+
+const DEFAULT_PR_CHECKS_WAIT_SECS: u64 = 45;
+const MAX_PR_CHECKS_WAIT_SECS: u64 = 300;
+const MAX_FAILED_CHECK_LOG_CHARS: usize = 3000;
+const MAX_FAILED_CHECK_LOGS: usize = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorktreeCiTarget {
+    branch: String,
+    head_sha: String,
+    has_workflow_files: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckBucket {
+    Pass,
+    Fail,
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrCheckEntry {
+    workflow: String,
+    name: String,
+    bucket: CheckBucket,
+    detail: String,
+    url: String,
+    started_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrChecksSnapshot {
+    HeadSyncing { number: u64, url: String, pr_head_oid: String, expected_head_sha: String },
+    Ready { number: u64, url: String, head_oid: String, checks: Vec<PrCheckEntry> },
+}
+
+fn short_git_sha(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+fn tail_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    let total = trimmed.chars().count();
+    if total <= max_chars {
+        return trimmed.to_string();
+    }
+    format!("…{}", trimmed.chars().skip(total - max_chars).collect::<String>())
+}
+
+fn has_github_workflow_files(worktree: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(worktree.join(".github").join("workflows")) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.path()
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"))
+    })
+}
+
+fn inspect_board_worktree_for_ci(worktree: &Path, expected_branch: Option<&str>) -> Result<WorktreeCiTarget> {
+    let base = detect_default_base_branch(worktree);
+    let br_out = run_host_cmd("git", worktree, &["branch", "--show-current"])?;
+    if !br_out.status.success() {
+        bail!("git branch --show-current failed: {}", String::from_utf8_lossy(&br_out.stderr).trim());
+    }
+    let branch = String::from_utf8_lossy(&br_out.stdout).trim().to_string();
+    validate_publish_branch(&branch, expected_branch, &base)?;
+
+    let status_out = run_host_cmd("git", worktree, &["status", "--porcelain", "-z"])?;
+    if !status_out.status.success() {
+        bail!("git status failed: {}", String::from_utf8_lossy(&status_out.stderr).trim());
+    }
+    let dirty_paths = parse_porcelain_z_paths(&status_out.stdout);
+    if !dirty_paths.is_empty() {
+        bail!(
+            "board worktree has uncommitted changes ({}); call `board(action: \"publish_pr\", ...)` to commit and push before checking PR CI",
+            dirty_paths.join(", ")
+        );
+    }
+
+    let sha_out = run_host_cmd("git", worktree, &["rev-parse", "HEAD"])?;
+    if !sha_out.status.success() {
+        bail!("git rev-parse HEAD failed: {}", String::from_utf8_lossy(&sha_out.stderr).trim());
+    }
+    let head_sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_string();
+
+    let remote_ref = format!("refs/remotes/origin/{branch}");
+    if let Ok(rem_out) = run_host_cmd("git", worktree, &["rev-parse", "--verify", "--quiet", &remote_ref])
+        && rem_out.status.success()
+    {
+        let remote_sha = String::from_utf8_lossy(&rem_out.stdout).trim().to_string();
+        if !remote_sha.is_empty() && !remote_sha.eq_ignore_ascii_case(&head_sha) {
+            bail!(
+                "local HEAD ({}) on branch '{branch}' is not pushed to origin/{branch} ({}); call `board(action: \"publish_pr\", ...)` first",
+                short_git_sha(&head_sha),
+                short_git_sha(&remote_sha)
+            );
+        }
+    }
+
+    Ok(WorktreeCiTarget { branch, head_sha, has_workflow_files: has_github_workflow_files(worktree) })
+}
+
+fn parse_github_actions_run_job(url: &str) -> Option<(String, Option<String>)> {
+    let (_, after_runs) = url.split_once("/actions/runs/")?;
+    let mut segs = after_runs.split(['/', '?', '#']);
+    let run_id = segs.next()?.trim();
+    if run_id.is_empty() || !run_id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let job_id = match segs.next() {
+        Some("job" | "jobs") => segs
+            .next()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_string),
+        _ => None,
+    };
+    Some((run_id.to_string(), job_id))
+}
+
+fn parse_status_check_rollup(raw: &Value) -> Vec<PrCheckEntry> {
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    let mut deduped: BTreeMap<(String, String), PrCheckEntry> = BTreeMap::new();
+    for item in items {
+        let typename = item["__typename"].as_str().unwrap_or("");
+        let is_status_context = typename.eq_ignore_ascii_case("StatusContext")
+            || (item.get("context").is_some() && item.get("status").is_none());
+        let entry = if is_status_context {
+            let name = item["context"].as_str().unwrap_or("status").trim().to_string();
+            let state = item["state"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+            let bucket = match state.as_str() {
+                "SUCCESS" => CheckBucket::Pass,
+                "PENDING" | "EXPECTED" | "" => CheckBucket::Pending,
+                _ => CheckBucket::Fail,
+            };
+            let detail = if state.is_empty() { "PENDING".into() } else { state };
+            let url = item["targetUrl"].as_str().unwrap_or("").trim().to_string();
+            let started_at = item["startedAt"].as_str().unwrap_or("").trim().to_string();
+            PrCheckEntry { workflow: String::new(), name, bucket, detail, url, started_at }
+        } else {
+            let name = item["name"].as_str().unwrap_or("check").trim().to_string();
+            let workflow = item["workflowName"].as_str().unwrap_or("").trim().to_string();
+            let status = item["status"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+            let conclusion = item["conclusion"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+            let bucket = if status != "COMPLETED" {
+                CheckBucket::Pending
+            } else if matches!(conclusion.as_str(), "SUCCESS" | "SKIPPED" | "NEUTRAL") {
+                CheckBucket::Pass
+            } else {
+                CheckBucket::Fail
+            };
+            let detail = if status != "COMPLETED" {
+                if status.is_empty() { "PENDING".into() } else { status }
+            } else if conclusion.is_empty() {
+                "COMPLETED_WITHOUT_CONCLUSION".into()
+            } else {
+                conclusion
+            };
+            let url = item["detailsUrl"].as_str().or_else(|| item["url"].as_str()).unwrap_or("").trim().to_string();
+            let started_at =
+                item["startedAt"].as_str().or_else(|| item["completedAt"].as_str()).unwrap_or("").trim().to_string();
+            PrCheckEntry { workflow, name, bucket, detail, url, started_at }
+        };
+        let key = (entry.workflow.clone(), entry.name.clone());
+        let replace = deduped.get(&key).is_none_or(|prev| {
+            entry.started_at.is_empty() || prev.started_at.is_empty() || entry.started_at >= prev.started_at
+        });
+        if replace {
+            deduped.insert(key, entry);
+        }
+    }
+    deduped.into_values().collect()
+}
+
+fn query_github_pr_checks_once(
+    worktree: &Path,
+    gh_bin: &str,
+    branch: &str,
+    expected_head_sha: &str,
+) -> Result<PrChecksSnapshot> {
+    let out = run_host_cmd(
+        gh_bin,
+        worktree,
+        &["pr", "view", branch, "--json", "number,url,state,headRefOid,statusCheckRollup"],
+    )?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        bail!(
+            "no open GitHub PR found for branch '{branch}' (call `board(action: \"publish_pr\", ...)` first): {detail}"
+        );
+    }
+    let val: Value = serde_json::from_slice(&out.stdout).context("invalid JSON returned by `gh pr view`")?;
+    let number = val["number"].as_u64().unwrap_or(0);
+    let url = val["url"].as_str().unwrap_or("").trim().to_string();
+    let state = val["state"].as_str().unwrap_or("").trim().to_string();
+    let pr_head_oid = val["headRefOid"].as_str().unwrap_or("").trim().to_string();
+    if !state.eq_ignore_ascii_case("OPEN") {
+        bail!("PR #{number} ({url}) for branch '{branch}' is {state}, not OPEN");
+    }
+    if !pr_head_oid.eq_ignore_ascii_case(expected_head_sha) {
+        return Ok(PrChecksSnapshot::HeadSyncing {
+            number,
+            url,
+            pr_head_oid,
+            expected_head_sha: expected_head_sha.to_string(),
+        });
+    }
+    let checks = parse_status_check_rollup(&val["statusCheckRollup"]);
+    Ok(PrChecksSnapshot::Ready { number, url, head_oid: pr_head_oid, checks })
+}
+
+fn format_check_display_name(c: &PrCheckEntry) -> String {
+    if c.workflow.is_empty() { c.name.clone() } else { format!("{} / {}", c.workflow, c.name) }
+}
+
+fn fetch_failed_check_logs(worktree: &Path, gh_bin: &str, checks: &[PrCheckEntry]) -> Vec<(String, String)> {
+    let mut logs = Vec::new();
+    for check in checks.iter().filter(|c| c.bucket == CheckBucket::Fail) {
+        if logs.len() >= MAX_FAILED_CHECK_LOGS {
+            break;
+        }
+        let Some((run_id, job_id)) = parse_github_actions_run_job(&check.url) else {
+            continue;
+        };
+        let mut args = vec!["run", "view", run_id.as_str()];
+        if let Some(ref jid) = job_id {
+            args.push("--job");
+            args.push(jid.as_str());
+        }
+        args.push("--log-failed");
+        if let Ok(out) = run_host_cmd(gh_bin, worktree, &args) {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let raw = if !stdout.trim().is_empty() { stdout.as_ref() } else { stderr.as_ref() };
+            let snippet = tail_chars(raw, MAX_FAILED_CHECK_LOG_CHARS);
+            if !snippet.is_empty() {
+                logs.push((format_check_display_name(check), snippet));
+            }
+        }
+    }
+    logs
+}
+
+fn format_pr_checks_list(checks: &[PrCheckEntry]) -> String {
+    let mut lines = Vec::with_capacity(checks.len());
+    for c in checks {
+        let tag = match c.bucket {
+            CheckBucket::Pass => "PASS",
+            CheckBucket::Fail => "FAIL",
+            CheckBucket::Pending => "PENDING",
+        };
+        let name = format_check_display_name(c);
+        if c.url.is_empty() {
+            lines.push(format!("- [{tag}] {name} ({})", c.detail));
+        } else {
+            lines.push(format!("- [{tag}] {name} ({}) — {}", c.detail, c.url));
+        }
+    }
+    lines.join("\n")
+}
+
+async fn await_board_pr_checks(
+    worktree: PathBuf,
+    board_id: String,
+    target: WorktreeCiTarget,
+    gh_bin: String,
+    wait_secs: Option<u64>,
+    poll_interval: Duration,
+    register_grace: Duration,
+) -> Result<String> {
+    let effective_wait = wait_secs.unwrap_or(DEFAULT_PR_CHECKS_WAIT_SECS).min(MAX_PR_CHECKS_WAIT_SECS);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(effective_wait);
+
+    loop {
+        let wt = worktree.clone();
+        let gh = gh_bin.clone();
+        let br = target.branch.clone();
+        let sha = target.head_sha.clone();
+        let snapshot = tokio::task::spawn_blocking(move || query_github_pr_checks_once(&wt, &gh, &br, &sha))
+            .await
+            .context("board pr_checks gh query panicked")??;
+
+        match snapshot {
+            PrChecksSnapshot::HeadSyncing { number, url, pr_head_oid, expected_head_sha } => {
+                let now = Instant::now();
+                if now < deadline {
+                    tokio::time::sleep(poll_interval.min(deadline - now)).await;
+                    continue;
+                }
+                return Ok(format!(
+                    "CI_STATE: PENDING\nPR #{number} ({url}) remote head ({}) is still syncing to pushed commit ({}).\nCall `board(action: \"pr_checks\", board_id: \"{board_id}\")` again to keep waiting.",
+                    short_git_sha(&pr_head_oid),
+                    short_git_sha(&expected_head_sha)
+                ));
+            }
+            PrChecksSnapshot::Ready { number, url, head_oid, checks } => {
+                let short_head = short_git_sha(&head_oid);
+                if checks.is_empty() {
+                    let now = Instant::now();
+                    if target.has_workflow_files && now < deadline && start.elapsed() < register_grace {
+                        tokio::time::sleep(poll_interval.min(deadline - now)).await;
+                        continue;
+                    }
+                    if target.has_workflow_files {
+                        return Ok(format!(
+                            "CI_STATE: NO_CHECKS\nPR #{number} ({url}) at head `{short_head}` currently has 0 registered check runs (repository has `.github/workflows`). If this commit was just pushed, call `board(action: \"pr_checks\", board_id: \"{board_id}\")` once more to confirm."
+                        ));
+                    }
+                    return Ok(format!(
+                        "CI_STATE: PASSED\nPR #{number} ({url}) at head `{short_head}` has no configured CI checks (0 checks)."
+                    ));
+                }
+
+                let pass_count = checks.iter().filter(|c| c.bucket == CheckBucket::Pass).count();
+                let fail_count = checks.iter().filter(|c| c.bucket == CheckBucket::Fail).count();
+                let pending_count = checks.iter().filter(|c| c.bucket == CheckBucket::Pending).count();
+
+                if fail_count > 0 {
+                    let wt_logs = worktree.clone();
+                    let gh_logs = gh_bin.clone();
+                    let checks_for_logs = checks.clone();
+                    let failed_logs = tokio::task::spawn_blocking(move || {
+                        fetch_failed_check_logs(&wt_logs, &gh_logs, &checks_for_logs)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let mut out = format!(
+                        "CI_STATE: FAILED\nPR #{number} ({url}) · head `{short_head}` · {pass_count} passed, {fail_count} failed, {pending_count} pending\n{}",
+                        format_pr_checks_list(&checks)
+                    );
+                    for (check_name, snippet) in failed_logs {
+                        out.push_str(&format!("\n\n--- Failed log tail: {check_name} ---\n{snippet}"));
+                    }
+                    return Ok(out);
+                }
+
+                if pending_count > 0 {
+                    let now = Instant::now();
+                    if now < deadline {
+                        tokio::time::sleep(poll_interval.min(deadline - now)).await;
+                        continue;
+                    }
+                    return Ok(format!(
+                        "CI_STATE: PENDING\nPR #{number} ({url}) · head `{short_head}` · {pass_count}/{} checks completed, {pending_count} still running\n{}\nCall `board(action: \"pr_checks\", board_id: \"{board_id}\")` again to continue waiting until all checks finish.",
+                        checks.len(),
+                        format_pr_checks_list(&checks)
+                    ));
+                }
+
+                return Ok(format!(
+                    "CI_STATE: PASSED\nPR #{number} ({url}) · head `{short_head}` · all {pass_count}/{} checks green\n{}",
+                    checks.len(),
+                    format_pr_checks_list(&checks)
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -6576,5 +6977,196 @@ mod tests {
         assert!(closed.work_complete);
         assert_eq!(closed.steps.len(), 2);
         assert!(closed.steps.iter().all(|s| s.state == BoardTaskState::Done && !s.current));
+    }
+
+    #[test]
+    fn parse_status_check_rollup_dedupes_reruns_and_treats_cancelled_as_failure() {
+        let rollup = serde_json::json!([
+            {
+                "__typename": "CheckRun",
+                "workflowName": "ci",
+                "name": "test (ubuntu-24.04)",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "startedAt": "2026-12-12T14:00:00Z",
+                "detailsUrl": "https://github.com/org/repo/actions/runs/100/job/200"
+            },
+            {
+                "__typename": "CheckRun",
+                "workflowName": "ci",
+                "name": "test (ubuntu-24.04)",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-12-12T14:10:00Z",
+                "detailsUrl": "https://github.com/org/repo/actions/runs/100/job/201"
+            },
+            {
+                "__typename": "CheckRun",
+                "workflowName": "ci",
+                "name": "lint (macos-15)",
+                "status": "COMPLETED",
+                "conclusion": "CANCELLED",
+                "startedAt": "2026-12-12T14:05:00Z",
+                "detailsUrl": "https://github.com/org/repo/actions/runs/100/job/202"
+            },
+            {
+                "__typename": "StatusContext",
+                "context": "cla/check",
+                "state": "PENDING",
+                "targetUrl": "https://cla.example.com/1"
+            }
+        ]);
+
+        let parsed = parse_status_check_rollup(&rollup);
+        assert_eq!(parsed.len(), 3);
+        let cla = parsed.iter().find(|c| c.name == "cla/check").unwrap();
+        assert_eq!(cla.bucket, CheckBucket::Pending);
+        let ubuntu = parsed.iter().find(|c| c.name == "test (ubuntu-24.04)").unwrap();
+        assert_eq!(ubuntu.bucket, CheckBucket::Pass, "newer rerun attempt must override earlier failed attempt");
+        let macos = parsed.iter().find(|c| c.name == "lint (macos-15)").unwrap();
+        assert_eq!(macos.bucket, CheckBucket::Fail, "CANCELLED check must be treated as failure, never green");
+
+        assert_eq!(
+            parse_github_actions_run_job(
+                "https://github.com/hey-starling/starling/actions/runs/48987582589/job/150674517405"
+            ),
+            Some(("48987582589".into(), Some("150674517405".into())))
+        );
+        assert_eq!(
+            parse_github_actions_run_job("https://github.com/hey-starling/starling/actions/runs/48987582589"),
+            Some(("48987582589".into(), None))
+        );
+        assert_eq!(
+            parse_github_actions_run_job("https://github.com/hey-starling/starling/actions/runs/not-digits"),
+            None
+        );
+    }
+
+    #[test]
+    fn inspect_board_worktree_for_ci_rejects_dirty_or_unpushed_commits() {
+        let dir = std::env::temp_dir().join(format!("rn-board-ci-git-{}", Ulid::generate()));
+        let origin = dir.join("origin.git");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&origin).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let git_in = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        };
+
+        git_in(&origin, &["init", "--bare", "-b", "main"]);
+        git_in(&repo, &["init", "-b", "main"]);
+        git_in(&repo, &["config", "user.name", "test"]);
+        git_in(&repo, &["config", "user.email", "test@example.com"]);
+        std::fs::create_dir_all(repo.join(".github").join("workflows")).unwrap();
+        std::fs::write(repo.join(".github").join("workflows").join("ci.yml"), "name: ci\n").unwrap();
+        git_in(&repo, &["add", "."]);
+        git_in(&repo, &["commit", "-m", "init"]);
+        git_in(&repo, &["remote", "add", "origin", &origin.display().to_string()]);
+        git_in(&repo, &["push", "-u", "origin", "main"]);
+
+        let branch = "starling/ci123456";
+        let wt = dir.join("wt-ci");
+        git_in(&repo, &["worktree", "add", "-b", branch, &wt.display().to_string(), "main"]);
+
+        // Dirty uncommitted change must be rejected before polling CI.
+        std::fs::write(wt.join("lib.rs"), "pub fn v1() {}\n").unwrap();
+        let dirty_err = inspect_board_worktree_for_ci(&wt, Some(branch)).unwrap_err().to_string();
+        assert!(dirty_err.contains("uncommitted"), "unexpected error: {dirty_err}");
+
+        // Push initial commit on branch.
+        let pub1 = publish_board_worktree_git(&wt, Some(branch), "feat: v1", Some("main"), &[]).unwrap();
+        let ok1 = inspect_board_worktree_for_ci(&wt, Some(branch)).unwrap();
+        assert_eq!(ok1.branch, branch);
+        assert_eq!(ok1.head_sha, pub1.commit_sha);
+        assert!(ok1.has_workflow_files);
+
+        // Local commit ahead of origin/<branch> must be rejected so we never inspect stale remote PR checks.
+        std::fs::write(wt.join("lib.rs"), "pub fn v2() {}\n").unwrap();
+        git_in(&wt, &["add", "lib.rs"]);
+        git_in(&wt, &["commit", "-m", "feat: unpushed v2"]);
+        let unpushed_err = inspect_board_worktree_for_ci(&wt, Some(branch)).unwrap_err().to_string();
+        assert!(unpushed_err.contains("not pushed"), "unexpected error: {unpushed_err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn await_board_pr_checks_waits_for_head_sync_and_reports_green_or_failed_logs() {
+        let dir = std::env::temp_dir().join(format!("rn-board-ci-gh-{}", Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let count_file = dir.join("call-count");
+        let mode_file = dir.join("mode");
+        let gh = dir.join("fake-gh");
+        let target_sha = "83bfd91237228ade2d8444fb1343bf0bcda6a167";
+        let script = format!(
+            "#!/bin/sh\nCOUNT_FILE=\"{}\"\nMODE_FILE=\"{}\"\nMODE=$(cat \"$MODE_FILE\" 2>/dev/null || echo green)\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then\n  N=$(cat \"$COUNT_FILE\" 2>/dev/null || echo 0)\n  N=$((N + 1))\n  echo \"$N\" > \"$COUNT_FILE\"\n  if [ \"$MODE\" = \"fail\" ]; then\n    printf '{{\"number\":76,\"url\":\"https://github.com/org/repo/pull/76\",\"state\":\"OPEN\",\"headRefOid\":\"{target_sha}\",\"statusCheckRollup\":[{{\"__typename\":\"CheckRun\",\"workflowName\":\"ci\",\"name\":\"test (windows-latest)\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\",\"detailsUrl\":\"https://github.com/org/repo/actions/runs/48987582589/job/150674517405\"}}]}}\\n'\n    exit 0\n  fi\n  if [ \"$N\" -eq 1 ]; then\n    printf '{{\"number\":76,\"url\":\"https://github.com/org/repo/pull/76\",\"state\":\"OPEN\",\"headRefOid\":\"0000000000000000000000000000000000000000\",\"statusCheckRollup\":[{{\"__typename\":\"CheckRun\",\"workflowName\":\"ci\",\"name\":\"lint\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}}]}}\\n'\n    exit 0\n  fi\n  if [ \"$N\" -eq 2 ]; then\n    printf '{{\"number\":76,\"url\":\"https://github.com/org/repo/pull/76\",\"state\":\"OPEN\",\"headRefOid\":\"{target_sha}\",\"statusCheckRollup\":[{{\"__typename\":\"CheckRun\",\"workflowName\":\"ci\",\"name\":\"test (ubuntu-24.04)\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"}}]}}\\n'\n    exit 0\n  fi\n  printf '{{\"number\":76,\"url\":\"https://github.com/org/repo/pull/76\",\"state\":\"OPEN\",\"headRefOid\":\"{target_sha}\",\"statusCheckRollup\":[{{\"__typename\":\"CheckRun\",\"workflowName\":\"ci\",\"name\":\"test (ubuntu-24.04)\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}}]}}\\n'\n  exit 0\nfi\nif [ \"$1\" = \"run\" ] && [ \"$2\" = \"view\" ] && [ \"$3\" = \"48987582589\" ]; then\n  echo 'thread board::tests::panicked at assertion failed: left == right'\n  exit 0\nfi\nexit 1\n",
+            count_file.display(),
+            mode_file.display()
+        );
+        // Write executable fake script via child process to avoid Linux ETXTBSY.
+        let write_ok = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh", &gh.display().to_string()])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(script.as_bytes())?;
+                c.wait()
+            })
+            .unwrap();
+        assert!(write_ok.success());
+
+        let target = WorktreeCiTarget {
+            branch: "starling/n4wkm9fb".into(),
+            head_sha: target_sha.into(),
+            has_workflow_files: true,
+        };
+
+        // Case 1: waits past stale headRefOid (call 1) and IN_PROGRESS (call 2) until all checks turn green (call 3).
+        let passed = await_board_pr_checks(
+            dir.clone(),
+            "01BOARD".into(),
+            target.clone(),
+            gh.display().to_string(),
+            Some(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert!(passed.starts_with("CI_STATE: PASSED\n"), "expected PASSED report, got:\n{passed}");
+        assert!(passed.contains("all 1/1 checks green"), "got:\n{passed}");
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap().trim(), "3");
+
+        // Case 2: failed check returns CI_STATE: FAILED immediately with failed job log tail.
+        std::fs::write(&mode_file, "fail").unwrap();
+        let failed = await_board_pr_checks(
+            dir.clone(),
+            "01BOARD".into(),
+            target,
+            gh.display().to_string(),
+            Some(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert!(failed.starts_with("CI_STATE: FAILED\n"), "expected FAILED report, got:\n{failed}");
+        assert!(failed.contains("test (windows-latest) (FAILURE)"), "got:\n{failed}");
+        assert!(failed.contains("assertion failed: left == right"), "expected failed log tail, got:\n{failed}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

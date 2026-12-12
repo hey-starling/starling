@@ -1813,6 +1813,12 @@ pub enum BoardRequestAction {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
     },
+    /// Query and optionally wait for GitHub PR CI checks on the board's dedicated branch from the host daemon.
+    PrChecks {
+        board_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_secs: Option<u64>,
+    },
     Archive {
         board_id: String,
         #[serde(default = "yes")]

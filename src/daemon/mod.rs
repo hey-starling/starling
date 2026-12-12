@@ -1152,6 +1152,9 @@ impl Daemon {
                 crate::proto::BoardRequestAction::PublishPr { board_id, commit_message, title, body, base, files } => {
                     json!(self.board_publish_pr(&key, &board_id, commit_message, title, body, base, files).await?)
                 }
+                crate::proto::BoardRequestAction::PrChecks { board_id, wait_secs } => {
+                    json!(self.board_pr_checks(&key, &board_id, wait_secs).await?)
+                }
                 other => self.board_action(key, other)?,
             },
             Request::Boards { include_archived } => json!(self.boards(include_archived)?),
