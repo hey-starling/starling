@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-      - run: node --test tests/board_gui.test.cjs tests/feishu_gui.test.cjs tests/grok_projects_gui.test.cjs tests/host_agents_gui.test.cjs tests/i18n_gui.test.cjs tests/peerly_projects_gui.test.cjs tests/room_projects_gui.test.cjs
+      - run: node --test tests/automation_gui.test.cjs tests/board_gui.test.cjs tests/feishu_gui.test.cjs tests/grok_projects_gui.test.cjs tests/host_agents_gui.test.cjs tests/i18n_gui.test.cjs tests/peerly_projects_gui.test.cjs tests/room_projects_gui.test.cjs
       # All external signing, keychain, notarization and publication calls are mocked.
       - run: python3 -B scripts/test-package-macos-app.py
       - run: python3 -B scripts/test-sign-peerly.py

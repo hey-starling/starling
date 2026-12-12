@@ -142,10 +142,87 @@ test("groupBoards separates active, 24h+ inactive (UI-only), and archived boards
   assert.match(expandedHtml, /aria-expanded="true"/);
 });
 
+test("an executing step keeps the active badge when its stall warning appears and clears", () => {
+  for (const [lang, active, stalled] of [["zh", "进行中", "可能停滞"], ["en", "Active", "Stalled"]]) {
+    const mod = loadBoardContext(lang);
+    const board = {
+      board_id: "work", state: "active", stalled: true,
+      steps: [
+        { id: "stage-1", title: "Plan", state: "done" },
+        { id: "stage-2", title: "Build", state: "active", current: true },
+      ],
+    };
+    const row = () => mod.renderBoardListHtml([board]).match(/<button type="button" class="board-row"[^>]*>([\s\S]*?)<\/button>/)[1];
+    const withWarning = row();
+    assert.ok(withWarning.includes(`data-board-flag="running">${active}<`));
+    assert.equal(withWarning.split(stalled).length - 1, 1);
+    board.stalled = false;
+    const withoutWarning = row();
+    assert.ok(withoutWarning.includes(`data-board-flag="running">${active}<`));
+    assert.ok(!withoutWarning.includes(stalled));
+  }
+});
+
+test("list progress and status follow queued, returned, blocked, and completed steps", () => {
+  const mod = loadBoardContext();
+  const board = {
+    board_id: "phases", goal: "Verify the result", total_tasks: 1, done_tasks: 0,
+    steps: [
+      { id: "plan", title: "Plan", state: "queued" },
+      { id: "review", title: "Review", state: "queued" },
+    ],
+  };
+  const render = () => mod.renderBoardListHtml([board]);
+  const queued = render();
+  assert.match(queued, /data-board-flag="queued">待处理</);
+  assert.match(queued, /0\/2 步[\s\S]*board-step-pipeline[\s\S]*Verify the result/);
+  board.steps[0].state = "active";
+  board.steps[0].current = true;
+  board.steps[1].state = "blocked";
+  const rework = render();
+  assert.match(rework, /data-board-flag="running">进行中</);
+  assert.match(rework, /data-step-state="active" aria-current="step"[\s\S]*?>Plan</);
+  assert.match(rework, /data-step-state="blocked"[\s\S]*?>Review</);
+  board.steps[0].state = "done";
+  board.steps[0].current = false;
+  board.stalled = true;
+  assert.match(render(), /data-board-flag="blocked">已阻塞</);
+  assert.doesNotMatch(render(), /可能停滞/);
+  board.steps[1].state = "done";
+  board.work_complete = true;
+  board.stalled = false;
+  assert.match(render(), /data-board-flag="done">已完成<[\s\S]*2\/2 步/);
+});
+
+test("folded step chains keep executing steps, their neighbors, and matched decisions", () => {
+  const mod = loadBoardContext();
+  const board = {
+    board_id: "chain", has_pending_decision: true, auth_error: true, pending_count: 3,
+    steps: Array.from({ length: 13 }, (_, i) => ({
+      id: `s${i}`, title: `Step ${i}`, state: [4, 9].includes(i) ? "active" : "queued",
+    })),
+  };
+  const render = () => mod.renderBoardListHtml([board]);
+  const html = render();
+  assert.match(html, /data-board-flag="auth-error"[\s\S]*待你决策[\s\S]*2 项待处理/);
+  for (const i of [0, 3, 4, 5, 8, 9, 10, 12]) assert.ok(html.includes(`>Step ${i}<`));
+  assert.ok(!html.includes(">Step 7<"));
+  assert.match(html, /board-step-more">\+2</);
+  assert.doesNotMatch(html, /board-step-decision/);
+  board.pending_decision_task_id = "missing";
+  assert.doesNotMatch(render(), /board-step-decision/);
+  board.pending_decision_task_id = "s7";
+  const matched = render();
+  assert.equal(matched.split('class="board-step-decision"').length - 1, 1);
+  assert.match(matched, />Step 7<\/span>\s*<span class="sr-only">[^<]*<\/span><span class="board-step-decision"/);
+  board.has_pending_decision = false;
+  assert.doesNotMatch(render(), /board-step-decision/);
+});
+
 const pollStart = 1_750_000_000_000;
 const settlePoll = () => new Promise(setImmediate);
 
-function mountPollingBoard(t, call, eventRows = []) {
+function mountPollingBoard(t, call, eventRows = [], options = {}) {
   const mod = loadBoardContext("en");
   let now = pollStart;
   let timer;
@@ -178,12 +255,12 @@ function mountPollingBoard(t, call, eventRows = []) {
     querySelector(selector) { return selector === "#board-content" ? pane : null; },
     addEventListener() {},
   };
-  const board = mod.mountBoard({ call });
+  const board = mod.mountBoard({ call, ...options });
   board.enter();
   t.after(() => board.leave());
   const click = closest => listeners.click({ target: { closest } });
   return {
-    board, pane, writes, click,
+    board, pane, writes, click, listeners, mod,
     resize() { mod.window.dispatchEvent(new Event("resize")); },
     async openBoard() {
       await click(s => s === "[data-board-id]" ? { dataset: { boardId: "one" } } : null);
@@ -318,6 +395,12 @@ test("board list rows align with group headings and retain their full-width hit 
   assert.match(row, /(?:^|;)\s*width:\s*100%;/);
   assert.match(row, /(?:^|;)\s*border-bottom:\s*1px solid var\(--line\);/);
   assert.match(row, /(?:^|;)\s*border-radius:\s*0;/);
+  assert.match(row, /white-space:\s*normal;/);
+  assert.match(row, /align-items:\s*stretch;/);
+  assert.match(row, /font-weight:\s*400;/);
+  assert.match(rule(".board-content"), /max-width:\s*780px;/);
+  assert.match(rule(".board-content:has(> .board-list-header)"), /max-width:\s*1240px;/);
+  assert.match(rule(".board-step-pipeline"), /flex-wrap:\s*wrap;/);
   assert.doesNotMatch(row, /margin-inline(?:-start|-end)?:[^;]*-\d/);
   assert.doesNotMatch(projectsCss, /\.board-row::after\b/);
 });
@@ -816,6 +899,82 @@ test("task composer uses the viewport scroll limit and a single blue focus ring"
   assert.match(focus, /box-shadow:\s*0 0 0 [1-9]/);
   assert.match(rule(".board-create-bar .primary"), /background:\s*var\(--accent\);/);
   assert.match(rule(".board-create-pickers .board-dd-trigger"), /background:\s*var\(--sidebar\);/);
+});
+
+test("task composer submits only retained screenshots and keeps the draft after either request fails", async t => {
+  const uploads = [], starts = [], notices = [];
+  let failure = "upload";
+  const kept = new File(["retained screenshot"], "保留.png", { type: "image/png" });
+  const removed = new File(["removed screenshot"], "removed.gif", { type: "image/gif" });
+  const attachment = { name: kept.name, size: kept.size, hash: "b".repeat(64) };
+  const { board, pane, click, listeners, mod, writes } = mountPollingBoard(t, async (op, payload) => {
+    if (op === "boards") return [];
+    assert.equal(op, "board_start");
+    starts.push(JSON.parse(JSON.stringify(payload)));
+    if (failure === "start") throw Error("start failed");
+    return { board: { board_id: "started", title: payload.title }, tasks: [], events: [] };
+  }, [], {
+    getProjects: () => [{ name: "app" }],
+    loadWorkflows: async () => [],
+    toast: (...args) => notices.push(args),
+    async uploadBoardImage(file) {
+      uploads.push(file);
+      if (failure === "upload") throw Error("upload failed");
+      return attachment;
+    },
+  });
+  mod.FileReader = class {
+    readAsDataURL(file) {
+      this.result = "data:" + file.type + ";base64,aW1hZ2U=";
+      queueMicrotask(() => this.onload());
+    }
+  };
+  const input = {
+    dataset: { createField: "title" }, style: {}, scrollHeight: 120,
+    selectionStart: 2, selectionEnd: 3, selectionDirection: "forward",
+    closest: s => s === "[data-board-create]",
+    focus() {}, setSelectionRange(...range) { assert.deepEqual(range, [2, 3, "forward"]); },
+  };
+  const thumb = {};
+  pane.querySelector = s => s === ".board-create-input" ? input : s === '[data-create-image="0"]' ? thumb : null;
+  const action = (boardAction, index) => click(s =>
+    s === "[data-board-action]" ? { dataset: { boardAction, imageIndex: index } } : null);
+  function transfer(type, data) {
+    let prevented = false;
+    listeners[type]({ target: input, [type === "paste" ? "clipboardData" : "dataTransfer"]: data,
+      preventDefault() { prevented = true; } });
+    return prevented;
+  }
+  await action("toggle-create");
+  input.value = "文字";
+  listeners.input({ target: input });
+  assert.equal(transfer("paste", { files: [], items: [{ kind: "string", type: "text/plain" }] }), false);
+  assert.equal(transfer("dragover", { types: ["Files"] }), true);
+  assert.equal(transfer("paste", { items: [{ kind: "file", getAsFile: () => removed }] }), true);
+  assert.equal(transfer("drop", { files: [kept] }), true);
+  await action("create-remove-image", 1);
+  await action("create-remove-image", 0);
+  assert.doesNotMatch(writes.at(-1), /board-create-images|board-create-thumb/);
+  assert.equal(transfer("paste", { files: [removed, kept] }), true);
+  await action("create-remove-image", 0);
+  assert.deepEqual(uploads, []);
+  for (failure of ["upload", "start", null]) {
+    const submit = action("submit-create");
+    assert.match(writes.at(-1), /data-board-action="submit-create" disabled/);
+    await action("submit-create");
+    await submit;
+    if (failure) {
+      const html = writes.at(-1);
+      assert.match(thumb.src, /^data:image\/png;/);
+      assert.match(html, /board-create-images[\s\S]*<textarea[^>]*>\s*文字<\/textarea>/);
+      assert.match(rule(".board-create-images"), /border-bottom:\s*1px solid/);
+      assert.doesNotMatch(html, /removed.gif|data-board-action="submit-create" disabled/);
+      assert.deepEqual(notices.at(-1), [failure + " failed", true]);
+    }
+  }
+  assert.deepEqual(uploads, [kept, kept, kept]);
+  assert.deepEqual(starts, Array(2).fill({ project: "app", workflow_id: null, title: "文字", goal: "", stages: null, files: [attachment] }));
+  assert.equal(board.view().selectedId, "started");
 });
 
 test("task composer grows, remeasures a redrawn draft and shrinks after resize or deletion", async (t) => {

@@ -375,50 +375,110 @@ function renderBoardMarkdown(text, esc = boardDefaultEsc) {
   return blocks.join("");
 }
 
+function resolveBoardStatus(board, steps) {
+  if (board.state === "archived") return ["quiet", boardT("已归档", "Archived")];
+  if (board.auth_error) return ["auth-error", boardT("认证异常 · 已暂停", "Auth error · Paused")];
+  if (board.has_pending_decision) return ["decision", boardT("待你决策", "Needs decision")];
+  const states = new Set(steps.map((step) => step.state));
+  if (states.has("active")) return ["running", formatTaskStateLabel("active")];
+  if (states.has("blocked")) return ["blocked", boardT("已阻塞", "Blocked")];
+  if (board.stalled) return ["warn", boardT("可能停滞", "Stalled")];
+  if (states.has("review")) return ["warn", formatTaskStateLabel("review")];
+  if (board.work_complete) return ["done", formatTaskStateLabel("done")];
+  if (board.inactive) return ["quiet", boardT("已沉寂", "Inactive")];
+  if (states.has("done") || (!steps.length && board.done_tasks > 0)) {
+    return ["running", formatTaskStateLabel("active")];
+  }
+  return [steps.length || board.total_tasks > 0 ? "queued" : "quiet", formatTaskStateLabel("queued")];
+}
+
+function visibleBoardStepIndexes(steps) {
+  const keep = new Set([0, steps.length - 1]);
+  function keepNeighbors(index) {
+    keep.add(index - 1);
+    keep.add(index);
+    keep.add(index + 1);
+  }
+  const executing = steps.some((step) => step.state === "active");
+  if (executing) {
+    steps.forEach((step, i) => {
+      if (step.state === "active") keepNeighbors(i);
+    });
+  } else {
+    let focus = steps.findIndex((step) => step.current);
+    if (focus < 0) focus = steps.findIndex((step) => step.state === "blocked");
+    if (focus < 0) focus = steps.findIndex((step) => step.state === "review");
+    if (focus < 0) focus = steps.map((step) => step.state).lastIndexOf("done");
+    if (focus >= 0) keepNeighbors(focus);
+  }
+  return keep;
+}
+
+function renderBoardStepPipeline(steps, decisionTaskId, esc) {
+  if (!steps.length) return "";
+  const keep = steps.length > 6 ? visibleBoardStepIndexes(steps) : null;
+  const nodes = [];
+  let hidden = 0;
+  for (const [i, step] of steps.entries()) {
+    const needsDecision = decisionTaskId && decisionTaskId === step.id;
+    if (keep && !keep.has(i) && !needsDecision) {
+      hidden++;
+      continue;
+    }
+    if (hidden) {
+      nodes.push(`<span class="board-step-node board-step-more">+${hidden}</span>`);
+      hidden = 0;
+    }
+    const name = step.title || step.id;
+    const label = `${name} · ${formatTaskStateLabel(step.state)}`;
+    const decision = needsDecision
+      ? `<span class="board-step-decision" aria-label="${esc(boardT("待你决策", "Needs decision"))}">?</span>`
+      : "";
+    nodes.push(`<span class="board-step-node" data-step-state="${esc(step.state)}"${step.current ? ' aria-current="step"' : ""}>
+      <span class="board-step-chip" title="${esc(label)}">
+        ${renderTaskStateIcon(step.state)}<span class="board-step-label">${esc(name)}</span>
+        <span class="sr-only">${esc(formatTaskStateLabel(step.state))}</span>${decision}
+      </span>
+    </span>`);
+  }
+  return `<span class="board-step-pipeline">${nodes.join("")}</span>`;
+}
+
 function renderBoardSummaryRow(board, esc, now) {
-  const { done, total } = computeBoardProgress(board);
+  const steps = Array.isArray(board.steps) ? board.steps : [];
+  const { done, total } = computeBoardProgress(board, steps.length ? steps : undefined);
   const updatedAt = Number(board.updated_at || board.created_at || 0);
-  const progressText =
-    total > 0 ? `${done}/${total}` : boardT("无任务", "No tasks");
-  const pendingCount = Number(board.pending_count || 0);
-  const flags = [];
-  if (board.auth_error) {
-    flags.push(
-      `<span class="board-row-flag is-warn" data-board-flag="auth-error">${esc(boardT("认证异常", "Auth error"))}</span>`,
-    );
+  const progressText = total > 0
+    ? boardT(`${done}/${total} 步`, `${done}/${total} steps`)
+    : boardT("无任务", "No tasks");
+  const [status, label] = resolveBoardStatus(board, steps);
+  const flags = [
+    `<span class="board-row-status board-row-flag is-${status}" data-board-flag="${status}">${esc(label)}</span>`,
+  ];
+  if (status === "auth-error" && board.has_pending_decision) {
+    flags.push(`<span class="board-row-flag is-decision">${esc(boardT("待你决策", "Needs decision"))}</span>`);
   }
-  if (board.has_pending_decision) {
-    flags.push(
-      `<span class="board-row-flag is-decision">${esc(boardT("待你决策", "Needs decision"))}</span>`,
-    );
+  if (status === "running" && board.stalled) {
+    flags.push(`<span class="board-row-flag is-warn">${esc(boardT("可能停滞", "Stalled"))}</span>`);
   }
-  if (board.stalled) {
-    flags.push(
-      `<span class="board-row-flag is-warn">${esc(boardT("可能停滞", "Stalled"))}</span>`,
-    );
-  }
-  const otherPending = board.has_pending_decision ? Math.max(0, pendingCount - 1) : pendingCount;
+  const otherPending = Number(board.pending_count || 0) - (board.has_pending_decision ? 1 : 0);
   if (otherPending > 0) {
-    flags.push(
-      `<span class="board-row-flag">${esc(boardT(`${otherPending} 项待处理`, `${otherPending} pending`))}</span>`,
-    );
+    flags.push(`<span class="board-row-flag">${esc(boardT(`${otherPending} 项待处理`, `${otherPending} pending`))}</span>`);
   }
-  const flagHtml = flags.length
-    ? `<span class="board-row-flags">${flags.join('<span class="board-dot-sep">·</span>')}</span>`
-    : "";
   return `
     <button type="button" class="board-row" data-board-id="${esc(board.board_id)}">
-      <span class="board-row-main">
+      <span class="board-row-head">
         <span class="board-row-title-line">
           <span class="board-row-title">${esc(board.title || board.board_id)}</span>
-          ${flagHtml}
+          <span class="board-row-flags">${flags.join('<span class="board-dot-sep" aria-hidden="true">·</span>')}</span>
         </span>
-        ${board.goal ? `<span class="board-row-goal">${esc(board.goal)}</span>` : ""}
+        <span class="board-row-meta">
+          <span class="board-row-progress">${esc(progressText)}</span>
+          <span data-board-rel-time="${updatedAt}">${esc(formatBoardRelativeTime(updatedAt, now))}</span>
+        </span>
       </span>
-      <span class="board-row-meta">
-        <span class="board-row-progress">${esc(progressText)}</span>
-        <span data-board-rel-time="${updatedAt}">${esc(formatBoardRelativeTime(updatedAt, now))}</span>
-      </span>
+      ${renderBoardStepPipeline(steps, board.has_pending_decision && board.pending_decision_task_id, esc)}
+      ${board.goal ? `<span class="board-row-goal">${esc(board.goal)}</span>` : ""}
     </button>
   `;
 }
@@ -489,9 +549,18 @@ function renderBoardCreatePanelHtml(createForm, projects, esc) {
 
   const prompt = boardT("描述你想交给 Agent 完成的任务…", "Describe the task for agents…");
 
+  const images = (createForm.images || []).map(({ file }, index) => {
+    const label = boardT(`移除 ${file.name || "截图"}`, `Remove ${file.name || "screenshot"}`);
+    return `<div class="board-create-thumb">
+      <img data-create-image="${index}" alt="${esc(file.name)}">
+      <button type="button" class="board-create-thumb-remove" data-board-action="create-remove-image"
+        data-image-index="${index}" aria-label="${esc(label)}"${createForm.busy ? " disabled" : ""}>×</button>
+    </div>`;
+  });
   return `
     <div class="board-create-card" data-board-create="1">
-      <textarea class="board-create-input" data-create-field="title" rows="5" aria-label="${esc(boardT("任务", "Task"))}" placeholder="${esc(prompt)}">
+      ${images.length ? `<div class="board-create-images">${images.join("")}</div>` : ""}
+      <textarea class="board-create-input" data-create-field="title" rows="5"${createForm.busy ? " readonly" : ""} aria-label="${esc(boardT("任务", "Task"))}" placeholder="${esc(prompt)}">
 ${esc(createForm.title || "")}</textarea>
       <div class="board-create-bar">
         <div class="board-create-pickers">
@@ -1481,6 +1550,8 @@ function createBoardClient({ call, onUpdate }) {
   }
 
   async function openBoard(boardId) {
+    if (state.selectedId !== boardId) state.detail = null;
+    state.error = "";
     state.selectedId = boardId;
     state.highlightSeq = null;
     state.expandedSeqs.clear();
@@ -1537,12 +1608,13 @@ function createBoardClient({ call, onUpdate }) {
     emit();
   }
 
-  async function startBoard({ project, workflowId, title, goal, stages }) {
+  async function startBoard({ project, workflowId, title, goal, stages, files }) {
     const res = await call("board_start", {
       project,
       workflow_id: workflowId || null,
       title,
       goal: goal || "",
+      ...(files?.length ? { files } : {}),
       stages: Array.isArray(stages) && stages.length ? stages : null,
     });
     const bid = res?.board?.board_id;
@@ -1642,6 +1714,7 @@ function boardRenderFingerprint(html) {
 
 function mountBoard({
   call,
+  uploadBoardImage,
   esc = boardDefaultEsc,
   toast,
   nativeBridge,
@@ -1901,7 +1974,7 @@ function mountBoard({
         now,
       );
     } else if (view.selectedId) {
-      html = `<div class="board-empty">${esc(boardT("正在读取看板详情…", "Loading board detail…"))}</div>`;
+      html = `<div class="board-empty">${esc(view.error || boardT("正在读取看板详情…", "Loading board detail…"))}</div>`;
     } else {
       html = renderBoardListHtml(
         view.boards,
@@ -1921,6 +1994,7 @@ function mountBoard({
     if (key !== lastRenderedKey) {
       pane.innerHTML = html;
       lastRenderedKey = key;
+      if (creating && !view.selectedId) createForm?.images.forEach(showCreateImage);
     } else {
       syncRelativeTimes(now);
     }
@@ -1948,6 +2022,72 @@ function mountBoard({
   });
 
   nav?.addEventListener("click", () => enter());
+
+  function showCreateImage(image, index) {
+    if (!image.dataUrl) return;
+    const thumb = pane.querySelector(`[data-create-image="${index}"]`);
+    if (thumb) thumb.src = image.dataUrl;
+  }
+
+  function redrawCreateImages() {
+    const input = pane.querySelector(".board-create-input");
+    if (!input) return;
+    const { selectionStart, selectionEnd, selectionDirection } = input;
+    renderPane(current || client.view());
+    const next = pane.querySelector(".board-create-input");
+    next?.focus();
+    next?.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  }
+
+  function addCreateImages(event) {
+    if (!creating || !event.target.closest("[data-board-create]")) return;
+    const transfer = event.clipboardData || event.dataTransfer;
+    if (!transfer) return;
+    const files = Array.from(transfer.files || []);
+    if (!files.length) {
+      for (const item of Array.from(transfer.items || [])) {
+        const file = item.kind === "file" && item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    const images = files.filter(file => /^image\/(png|jpeg|gif|webp)$/i.test(file.type) ||
+      (!file.type && /\.(png|jpe?g|gif|webp)$/i.test(file.name)));
+    if (files.length > images.length) toast?.(boardT("仅支持 PNG、JPEG、GIF 和 WebP 图片", "Use PNG, JPEG, GIF or WebP images"), true);
+    if (!images.length) return;
+    event.preventDefault();
+    const form = createForm;
+    if (!form || form.busy || !pane.querySelector(".board-create-input")) return;
+    if (form.images.length + images.length > 10) {
+      toast?.(boardT("最多可添加 10 张图片", "Add up to 10 images"), true);
+      return;
+    }
+    if (images.some(file => file.size > 20 * 1024 * 1024)) {
+      toast?.(boardT("单张图片不能超过 20 MiB", "Each image must be at most 20 MiB"), true);
+      return;
+    }
+    for (const file of images) {
+      // Add the File synchronously so an immediate Start includes it even while its preview is loading.
+      const image = { file, dataUrl: "" };
+      form.images.push(image);
+      const reader = new FileReader();
+      reader.onload = () => {
+        image.dataUrl = reader.result;
+        const index = form.images.indexOf(image);
+        if (createForm !== form || index < 0) return;
+        showCreateImage(image, index);
+      };
+      reader.onerror = () => toast?.(boardT("无法读取图片预览", "Could not read image preview"), true);
+      reader.readAsDataURL(file);
+    }
+    redrawCreateImages();
+  }
+  pane?.addEventListener("paste", addCreateImages);
+  pane?.addEventListener("drop", addCreateImages);
+  pane?.addEventListener("dragover", event => {
+    if (creating && event.target.closest("[data-board-create]") && Array.from(event.dataTransfer?.types || []).includes("Files")) {
+      event.preventDefault();
+    }
+  });
 
   pane?.addEventListener("input", (event) => {
     if (event.target.dataset?.decisionInput === "custom") {
@@ -2079,7 +2219,7 @@ function mountBoard({
       } else if (action === "toggle-create") {
         creating = !creating;
         if (creating) {
-          createForm ??= { project: "", workflowId: "", title: "", workflows: [] };
+          createForm ??= { project: "", workflowId: "", title: "", workflows: [], images: [] };
           createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
           createForm.openDd = null;
           renderPane(current || client.view());
@@ -2087,6 +2227,10 @@ function mountBoard({
           return;
         }
         renderPane(current || client.view());
+      } else if (action === "create-remove-image") {
+        if (!createForm || createForm.busy) return;
+        createForm.images.splice(Number(actionBtn.dataset.imageIndex), 1);
+        redrawCreateImages();
       } else if (action === "submit-create") {
         if (!createForm || createForm.busy) return;
         const prevProject = createForm.project;
@@ -2117,9 +2261,13 @@ function mountBoard({
         createForm.busy = true;
         renderPane(current || client.view());
         try {
+          const { project, workflowId } = form;
+          const files = [];
+          for (const image of form.images) files.push(await uploadBoardImage(image.file));
           await client.startBoard({
-            project: createForm.project,
-            workflowId: createForm.workflowId,
+            project,
+            workflowId,
+            files,
             title,
             goal: "",
             stages: null,
@@ -2332,19 +2480,20 @@ function mountBoard({
     );
   }
 
-  function enter() {
+  function enter(boardId) {
     onEnter?.();
     visible = true;
     if (pane) pane.hidden = false;
     globalThis.window?.addEventListener("resize", syncLayout);
     const view = current || client.view();
     renderSidebar(view);
-    if (creating && createForm) {
-      createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
+    if (!boardId) {
+      if (creating && createForm) {
+        createForm.project = resolveBoardCreateProject(createForm.project, getProjects()).project;
+        void refreshWorkflowChoices(createForm);
+      }
+      renderPane(view);
     }
-    renderPane(view);
-    if (creating && createForm) void refreshWorkflowChoices(createForm);
-    void client.refresh();
     clearInterval(pollTimer);
     pollTimer = setInterval(() => {
       if (
@@ -2356,6 +2505,7 @@ function mountBoard({
         void client.refresh();
       }
     }, 5000);
+    return boardId ? client.openBoard(boardId) : client.refresh();
   }
 
   function leave() {

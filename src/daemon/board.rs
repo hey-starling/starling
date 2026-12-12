@@ -169,12 +169,12 @@ pub(crate) fn compute_waiting_and_stall(
     messages: &[MessageRecord],
     events: &[BoardEvent],
     tasks: &[BoardTask],
-    workflow: Option<&BoardWorkflowRun>,
+    work_complete: bool,
     alias_groups: &HashMap<String, HashSet<String>>,
     now: i64,
 ) -> (Vec<BoardWaitingEdge>, bool, Option<i64>) {
     // Once all work on the board is complete, never flag historical edges as stalled.
-    if is_board_work_complete(tasks, events, workflow, alias_groups) {
+    if work_complete {
         return (Vec::new(), false, None);
     }
     // Track which message IDs already have a reply in `messages`.
@@ -272,11 +272,9 @@ pub(crate) fn compute_waiting_and_stall(
 fn detect_board_auth_error(
     messages: &[MessageRecord],
     events: &[BoardEvent],
-    tasks: &[BoardTask],
-    workflow: Option<&BoardWorkflowRun>,
-    alias_groups: &HashMap<String, HashSet<String>>,
+    work_complete: bool,
 ) -> Option<BoardAuthError> {
-    if is_board_work_complete(tasks, events, workflow, alias_groups) {
+    if work_complete {
         return None;
     }
     let mut latest: Option<BoardAuthError> = None;
@@ -413,11 +411,66 @@ fn stage_for_task_id<'a>(
     stages: &'a [crate::config::WorkflowStage],
     task_id: &str,
 ) -> Option<&'a crate::config::WorkflowStage> {
+    stages.get(stage_index_for_task_id(task_id)?)
+}
+
+fn stage_index_for_task_id(task_id: &str) -> Option<usize> {
     let number = task_id.strip_prefix("stage-")?;
     if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    stages.get(number.parse::<usize>().ok()?.checked_sub(1)?)
+    number.parse::<usize>().ok()?.checked_sub(1)
+}
+
+fn summarize_board_steps(
+    tasks: &[BoardTask],
+    stages: &[crate::config::WorkflowStage],
+    work_complete: bool,
+) -> Vec<BoardStepSummary> {
+    let current = tasks
+        .iter()
+        .filter_map(|task| {
+            let priority = match task.state {
+                BoardTaskState::Active => 3,
+                BoardTaskState::Review => 2,
+                BoardTaskState::Blocked => 1,
+                _ => return None,
+            };
+            Some(((priority, task.updated_at, task.last_seq), task.task_id.as_str()))
+        })
+        .max()
+        .map(|(_, id)| id);
+
+    let mut dispatched = vec![None; stages.len()];
+    let mut extra = Vec::new();
+    for task in tasks {
+        let step = BoardStepSummary {
+            id: task.task_id.clone(),
+            title: task.title.clone(),
+            state: task.state,
+            current: !work_complete && current == Some(&task.task_id),
+        };
+        if let Some(slot) = stage_index_for_task_id(&task.task_id).and_then(|i| dispatched.get_mut(i)) {
+            *slot = Some(step);
+        } else {
+            extra.push(step);
+        }
+    }
+    dispatched
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, step)| {
+            step.or_else(|| {
+                (!work_complete).then(|| BoardStepSummary {
+                    id: format!("stage-{}", i + 1),
+                    title: stages[i].name.clone(),
+                    state: BoardTaskState::Queued,
+                    current: false,
+                })
+            })
+        })
+        .chain(extra)
+        .collect()
 }
 
 enum WorkerStageMode<'a> {
@@ -923,6 +976,7 @@ impl Daemon {
                     let board_id = Ulid::generate().to_string();
                     let op_id = op_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Ulid::generate().to_string());
                     let (summary, _) = g.store.create_board(&NewBoard {
+                        files: &[],
                         board_id: &board_id,
                         team: &team,
                         orderer_key: &caller.author_key,
@@ -1141,17 +1195,19 @@ impl Daemon {
             let tasks = g.store.board_tasks(&b.board_id).unwrap_or_default();
             let workflow = self.load_workflow_run(&g, &b.board_id);
             let alias_groups = build_alias_groups(&messages, &extra_aliases);
+            b.work_complete = is_board_work_complete(&tasks, &events, workflow.as_ref(), &alias_groups);
             let (_, stalled, _) =
-                compute_waiting_and_stall(&messages, &events, &tasks, workflow.as_ref(), &alias_groups, now);
+                compute_waiting_and_stall(&messages, &events, &tasks, b.work_complete, &alias_groups, now);
             let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
-            let has_pending_decision = active_pending_decision(b.state, &events).is_some();
+            let decision = active_pending_decision(b.state, &events);
+            let has_pending_decision = decision.is_some();
             let pending_count =
                 attention.items.iter().filter(|item| attention_item_matches_board(item, &msg_ids, &asks_guard)).count()
                     as u32
                     + u32::from(has_pending_decision);
             let last_at = last_activity_at(b, &messages);
             let auth_error = if b.state == BoardState::Active {
-                detect_board_auth_error(&messages, &events, &tasks, workflow.as_ref(), &alias_groups).is_some()
+                detect_board_auth_error(&messages, &events, b.work_complete).is_some()
             } else {
                 false
             };
@@ -1159,6 +1215,13 @@ impl Daemon {
             b.auth_error = auth_error;
             b.pending_count = pending_count;
             b.has_pending_decision = has_pending_decision;
+            b.pending_decision_task_id = decision.and_then(|d| d.decision.task_id);
+            let stages = workflow.as_ref().map_or(&[][..], |run| run.stages.as_slice());
+            b.steps = summarize_board_steps(&tasks, stages, b.work_complete);
+            if let Some(run) = workflow {
+                b.project = Some(run.project);
+                b.workflow_name = Some(run.workflow_name);
+            }
             // UI-only grouping flag: never written to SQLite.
             b.inactive =
                 b.state == BoardState::Active && pending_count == 0 && now.saturating_sub(last_at) >= INACTIVE_MS;
@@ -1214,8 +1277,9 @@ impl Daemon {
         let (_, latest_stand_in) = stand_in_maps(&messages);
 
         let workflow = self.load_workflow_run(&g, board_id);
+        let work_complete = is_board_work_complete(&raw_tasks, &all_events, workflow.as_ref(), &alias_groups);
         let (waiting, stalled, stall_since) =
-            compute_waiting_and_stall(&messages, &all_events, &raw_tasks, workflow.as_ref(), &alias_groups, now);
+            compute_waiting_and_stall(&messages, &all_events, &raw_tasks, work_complete, &alias_groups, now);
 
         let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
         let pending_items: Vec<AttentionItem> = attention
@@ -1228,7 +1292,7 @@ impl Daemon {
         let pending_count = pending_items.len() as u32 + u32::from(has_pending_decision);
         let last_at = last_activity_at(&board, &messages);
         let auth_error = if board.state == BoardState::Active {
-            detect_board_auth_error(&messages, &all_events, &raw_tasks, workflow.as_ref(), &alias_groups)
+            detect_board_auth_error(&messages, &all_events, work_complete)
         } else {
             None
         };
@@ -1404,6 +1468,7 @@ impl Daemon {
         title: String,
         goal: String,
         stages_override: Option<Vec<crate::config::WorkflowStage>>,
+        files: Vec<Attachment>,
     ) -> Result<BoardDetail> {
         let lang = self.lang();
         let title = title.trim().to_string();
@@ -1469,6 +1534,8 @@ impl Daemon {
         let now = util::now_ms();
         let board_id = Ulid::generate().to_string();
         let op_id = Ulid::generate().to_string();
+        let blobs = self.lock_inner().store.blobs();
+        let files = files::check_board_images(files, &blobs)?;
         // Prepare one shared git worktree for this board before acquiring the daemon lock so every stage works on the
         // exact same baseline and branch.
         let shared_wt = super::spawn::prepare_board_worktree(p.working_directory(), &board_id);
@@ -1500,7 +1567,14 @@ impl Daemon {
             let mut g = self.lock_inner();
             let caller = self.board_caller(&g, "desktop:ui", None)?;
             let team = team_key(&g);
-            let (summary, _) = g.store.create_board(&NewBoard {
+            let dir = g.store.inbox_dir().join(&board_id);
+            let located = if files.is_empty() {
+                Vec::new()
+            } else {
+                let saved = files::save(&dir, &files, &blobs)?;
+                files::located(&dir, &saved)
+            };
+            let (summary, _) = match g.store.create_board(&NewBoard {
                 board_id: &board_id,
                 team: &team,
                 orderer_key: &caller.author_key,
@@ -1510,11 +1584,21 @@ impl Daemon {
                 author_key: &caller.author_key,
                 op_id: &op_id,
                 tasks: &tasks,
+                files: &files,
                 now,
-            })?;
+            }) {
+                Ok(created) => created,
+                Err(error) => {
+                    if !located.is_empty() {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    return Err(error);
+                }
+            };
+
             self.save_workflow_run(&g, &board_id, &run)?;
             if let Some(group) = parallel_groups(&run.stages).find(|g| g.first == 1) {
-                self.dispatch_parallel_group(&mut g, &p, &caller, &summary, &run, &group, 0, "", now)?;
+                self.dispatch_parallel_group(&mut g, &p, &caller, &summary, &run, &group, 0, "", &located, now)?;
             } else if let Some(stage) = first_stage {
                 self.dispatch_first_stage(
                     &mut g,
@@ -1528,6 +1612,7 @@ impl Daemon {
                     &skills,
                     worktree.as_deref(),
                     branch.as_deref(),
+                    located,
                     now,
                 )?;
             } else {
@@ -1541,6 +1626,7 @@ impl Daemon {
                     worktree.as_deref(),
                     branch.as_deref(),
                     None,
+                    located,
                 )?;
             }
         }
@@ -1570,6 +1656,7 @@ impl Daemon {
         skills: &[(String, Option<String>)],
         worktree: Option<&str>,
         branch: Option<&str>,
+        files: Vec<Attachment>,
         now: i64,
     ) -> Result<()> {
         let lang = self.lang();
@@ -1651,6 +1738,7 @@ impl Daemon {
             Ulid::generate().to_string(),
             None,
             Some(launch),
+            files,
             now,
         );
         Ok(())
@@ -1679,6 +1767,7 @@ impl Daemon {
         group: &ParallelGroup<'_>,
         requested: usize,
         body: &str,
+        files: &[Attachment],
         now: i64,
     ) -> Result<BoardEvent> {
         let bid = &board.board_id;
@@ -1764,7 +1853,19 @@ impl Daemon {
             )?);
         }
         for (stage, _, target, launch, msg_id, prompt) in prepared {
-            self.deliver_board_stage(g, project, bid, &stage.name, &board.title, prompt, msg_id, target, launch, now);
+            self.deliver_board_stage(
+                g,
+                project,
+                bid,
+                &stage.name,
+                &board.title,
+                prompt,
+                msg_id,
+                target,
+                launch,
+                files.to_vec(),
+                now,
+            );
         }
         Ok(starts.swap_remove(requested))
     }
@@ -1810,6 +1911,7 @@ impl Daemon {
         message_id: String,
         target: Option<String>,
         launch: Option<super::spawn::Launch>,
+        files: Vec<Attachment>,
         now: i64,
     ) {
         let summary = format!("{stage_title} · {title}");
@@ -1833,7 +1935,7 @@ impl Daemon {
             notify: false,
             sent_at: now,
             approval: None,
-            files: Vec::new(),
+            files,
             from_started: false,
             desk: None,
             board_id: Some(board_id.to_string()),
@@ -1978,6 +2080,7 @@ impl Daemon {
         worktree: Option<&str>,
         branch: Option<&str>,
         initial_update: Option<&str>,
+        files: Vec<Attachment>,
     ) -> Result<()> {
         let mut launch = self.launch_for_board(p, "inherit", None, None)?;
         if launch.agent == super::spawn::Agent::Codex && launch.model.is_none() {
@@ -2000,7 +2103,7 @@ impl Daemon {
             notify: false,
             sent_at: util::now_ms(),
             approval: None,
-            files: Vec::new(),
+            files,
             from_started: false,
             desk: None,
             board_id: Some(board_id.to_string()),
@@ -2097,7 +2200,7 @@ impl Daemon {
             parallel_groups(&run.stages).find_map(|group| group.member(&task_id).map(|i| (group, i)))
         {
             self.save_workflow_run(&g, board_id, &run)?;
-            return self.dispatch_parallel_group(&mut g, &p, &caller, &summary, &run, &group, idx, &body, now);
+            return self.dispatch_parallel_group(&mut g, &p, &caller, &summary, &run, &group, idx, &body, &[], now);
         }
         let model = model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(String::from);
         let agent = match agent.trim().to_ascii_lowercase().as_str() {
@@ -2226,6 +2329,7 @@ impl Daemon {
             Ulid::generate().to_string(),
             existing_assignee,
             launch,
+            Vec::new(),
             now,
         );
         Ok(event)
@@ -2284,6 +2388,7 @@ impl Daemon {
             run.worktree.as_deref(),
             run.branch.as_deref(),
             Some(&wake_body),
+            Vec::new(),
         ) {
             let reason = format!("{e:#}");
             super::log(&format!("board lazy lead launch failed for {board_id}: {reason}"));
@@ -3281,6 +3386,81 @@ mod tests {
         (d, dir)
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn first_stage_and_initial_lead_receive_a_readable_screenshot_path() {
+        let (d, dir) = test_workflow_daemon(Config::default());
+        let fake = dir.join("capture-claude");
+        let script = "#!/bin/sh\ncat > \"$0.tmp\" && mv \"$0.tmp\" \"$0.prompt\"\n";
+        assert!(
+            std::process::Command::new("sh")
+                .args(["-c", "printf '%s' \"$2\" > \"$1\" && chmod 700 \"$1\"", "sh"])
+                .arg(&fake)
+                .arg(script)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut cfg = (*d.cfg()).clone();
+        let project = crate::config::Project::at(dir.display().to_string());
+        cfg.projects = vec![project.clone()];
+        cfg.new_session.agent = Some("claude".into());
+        cfg.new_session.claude = Some(fake.display().to_string());
+        d.set_config(cfg);
+        let d = Arc::new(d);
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let file = files::stage_image("kept.png", png, &d.lock_inner().store.blobs()).unwrap().unwrap();
+        let detail = d
+            .board_start(project.name(), None, "Inspect screenshot".into(), String::new(), None, vec![file])
+            .await
+            .unwrap();
+        let board_id = &detail.board.board_id;
+        let saved_dir = d.lock_inner().store.inbox_dir().join(board_id);
+        let check_prompt = || async {
+            let capture = fake.with_extension("prompt");
+            let prompt = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    if let Ok(prompt) = std::fs::read_to_string(&capture) {
+                        break prompt;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let paths: Vec<_> =
+                prompt.lines().filter_map(|l| l.strip_prefix("- ")).filter(|p| p.contains("/inbox/")).collect();
+            assert_eq!(paths, [saved_dir.join("kept.png").to_str().unwrap()]);
+            assert_eq!(std::fs::read(paths[0]).unwrap(), png);
+            std::fs::remove_file(capture).unwrap();
+        };
+        check_prompt().await;
+        // Normalized workflows have a first stage. Exercise the initial Lead launcher separately.
+        let located = files::located(&saved_dir, &detail.events.iter().find(|e| e.seq == 1).unwrap().files);
+        d.launch_board_lead(
+            &mut d.lock_inner(),
+            &project,
+            board_id,
+            "Inspect screenshot",
+            "",
+            "Run",
+            None,
+            None,
+            None,
+            located,
+        )
+        .unwrap();
+        check_prompt().await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !d.spawned.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn workflow_lookup_uses_the_validated_disk_list_before_creating_a_board() {
         use crate::config::{Project, WorkflowStage};
@@ -3312,6 +3492,7 @@ mod tests {
                     "check".into(),
                     String::new(),
                     Some(vec![explicit.clone()]),
+                    vec![],
                 )
                 .await;
             assert!(result.unwrap_err().to_string().contains(id));
@@ -3343,7 +3524,7 @@ mod tests {
                 std::fs::write(&file, &conflict).unwrap();
             }
             let detail = d
-                .board_start(project.into(), id.map(str::to_owned), "Run".into(), String::new(), stages)
+                .board_start(project.into(), id.map(str::to_owned), "Run".into(), String::new(), stages, vec![])
                 .await
                 .unwrap();
             assert!(detail.tasks[0].error.as_deref().unwrap().contains(&format!("fixture-{project}")));
@@ -3775,6 +3956,11 @@ mod tests {
                 has_pending_decision: false,
                 stalled: false,
                 auth_error: false,
+                steps: Vec::new(),
+                work_complete: false,
+                pending_decision_task_id: None,
+                project: None,
+                workflow_name: None,
             },
             tasks: Vec::new(),
             events: vec![BoardEvent {
@@ -3926,6 +4112,7 @@ mod tests {
                 "测试 Skill 调度".into(),
                 "验证隐藏主 Agent 派发与自动唤醒".into(),
                 None,
+                vec![],
             )
             .await
             .unwrap();
@@ -4067,6 +4254,7 @@ mod tests {
                 "review".into(),
                 "".into(),
                 Some(vec![review_stage("A"), review_stage("B")]),
+                vec![],
             )
             .await
             .unwrap();
@@ -4436,7 +4624,7 @@ mod tests {
         reg(&d, "codex:worker", "worker", &dir.display().to_string(), "codex");
 
         let started = d
-            .board_start("reason".into(), Some("dev-review".into()), "居中单输入框".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev-review".into()), "居中单输入框".into(), String::new(), None, vec![])
             .await
             .unwrap();
         let bid = started.board.board_id.clone();
@@ -4559,7 +4747,7 @@ mod tests {
         reg(&d, "codex:worker", "worker", &dir.display().to_string(), "codex");
 
         let started = d
-            .board_start("reason".into(), Some("dev-review".into()), "精简调度".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev-review".into()), "精简调度".into(), String::new(), None, vec![])
             .await
             .unwrap();
         let bid = started.board.board_id.clone();
@@ -4846,7 +5034,7 @@ mod tests {
             test_workflow_daemon(Config { projects: vec![p_sync], workflows, ..Default::default() });
         let d_sync = Arc::new(d_sync);
         let sync_started = d_sync
-            .board_start("reason".into(), Some("dev".into()), "同步报错测试".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev".into()), "同步报错测试".into(), String::new(), None, vec![])
             .await
             .unwrap();
         assert_eq!(sync_started.tasks.len(), 1);
@@ -4884,7 +5072,7 @@ mod tests {
         let (d_async, state_async) = test_workflow_daemon(cfg_async);
         let d_async = Arc::new(d_async);
         let async_started = d_async
-            .board_start("reason".into(), Some("dev".into()), "异步报错测试".into(), String::new(), None)
+            .board_start("reason".into(), Some("dev".into()), "异步报错测试".into(), String::new(), None, vec![])
             .await
             .unwrap();
         let bid = async_started.board.board_id.clone();
@@ -5173,6 +5361,7 @@ mod tests {
         let list = d.boards(false).unwrap();
         let row = list.iter().find(|b| b.board_id == bid).unwrap();
         assert!(row.has_pending_decision);
+        assert_eq!(row.pending_decision_task_id.as_deref(), Some("stage-2"));
         assert_eq!(row.pending_count, 1);
 
         // Submitting per-issue answers records DecisionReply and clears pending_decision.
@@ -5204,6 +5393,7 @@ mod tests {
             .unwrap();
         assert!(!after.board.has_pending_decision);
         assert!(after.pending_decision.is_none());
+        assert!(d.boards(false).unwrap()[0].pending_decision_task_id.is_none());
         let reply_ev = after.events.last().unwrap();
         assert_eq!(reply_ev.kind, BoardEventKind::DecisionReply);
         let reply: BoardDecisionReply = serde_json::from_value(reply_ev.control.clone().unwrap()).unwrap();
@@ -5565,6 +5755,45 @@ mod tests {
     }
 
     #[test]
+    fn board_steps_follow_dispatched_tasks_and_keep_the_blocked_review_on_rework() {
+        let stages = serde_json::from_value::<Vec<crate::config::WorkflowStage>>(serde_json::json!([
+            {"name":"Plan"}, {"name":"Review"}, {"name":"Build"}
+        ]))
+        .unwrap();
+        let task = |id: &str, state, seq| BoardTask {
+            board_id: "b".into(),
+            task_id: id.into(),
+            title: id.into(),
+            state,
+            assignee: String::new(),
+            note: String::new(),
+            last_seq: seq,
+            updated_at: seq,
+        };
+        let mut tasks = [
+            task("custom", BoardTaskState::Queued, 1),
+            task("stage-2", BoardTaskState::Active, 3),
+            task("stage-1", BoardTaskState::Done, 2),
+        ];
+        let steps = summarize_board_steps(&tasks, &stages, false);
+        assert_eq!(
+            steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["stage-1", "stage-2", "stage-3", "custom"]
+        );
+        assert!(steps[1].current);
+        assert_eq!(steps[2].title, "Build");
+        assert_eq!(steps[2].state, BoardTaskState::Queued);
+        tasks[1].state = BoardTaskState::Blocked;
+        tasks[2].state = BoardTaskState::Active;
+        let steps = summarize_board_steps(&tasks, &stages, false);
+        assert!(steps[0].current);
+        assert!(!steps[1].current);
+        assert_eq!(steps[1].state, BoardTaskState::Blocked);
+        let steps = summarize_board_steps(&tasks, &[], false);
+        assert_eq!(steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["custom", "stage-2", "stage-1"]);
+    }
+
+    #[test]
     fn multi_stage_workflow_flags_stall_and_auth_error_between_completed_early_stages_until_closed() {
         let d = Arc::new(test_daemon(Config::default()));
         reg(&d, "codex:lead", "lead", "/tmp/lead", "codex");
@@ -5695,6 +5924,11 @@ mod tests {
         let list = d.boards_at(false, wake_at + STALL_MS).unwrap();
         assert!(list[0].stalled);
         assert!(list[0].auth_error);
+        assert!(!list[0].work_complete);
+        assert_eq!(list[0].steps.len(), 5);
+        assert!(list[0].steps.iter().all(|s| !s.current));
+        assert_eq!(list[0].project.as_deref(), Some("starling"));
+        assert_eq!(list[0].workflow_name.as_deref(), Some("Dev Flow"));
 
         // Once Lead posts its closing summary after the final task update (e.g. a shorter branch finished), the board
         // is complete and historical edges/errors clear.
@@ -5724,5 +5958,9 @@ mod tests {
         assert!(!closed_detail.stalled);
         assert!(closed_detail.waiting.is_empty());
         assert!(closed_detail.auth_error.is_none());
+        let closed = &d.boards(false).unwrap()[0];
+        assert!(closed.work_complete);
+        assert_eq!(closed.steps.len(), 2);
+        assert!(closed.steps.iter().all(|s| s.state == BoardTaskState::Done && !s.current));
     }
 }
