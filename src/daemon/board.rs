@@ -1,14 +1,18 @@
 //! Collaboration boards: local `#seq` log, task ownership with dynamic session/stand-in resolution, shared
 //! waiting/stall detection, same-`cwd` conflict warnings, and local pending-item pinning.
 
-use super::{Daemon, Inner, projects::is_terminal};
+use super::{
+    Daemon, Inner,
+    attention::{OpenBlocked, Opens},
+    projects::is_terminal,
+};
 use crate::{
     config::WorkflowStage,
     files,
     hosts::doing,
     network::net::Remote,
     proto::*,
-    store::{BoardEventInput, NewBoard},
+    store::{BoardEventInput, NewBoard, StoredHostSession},
     util,
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -2558,10 +2562,11 @@ impl Daemon {
                 bail!("board not found: {board_id}");
             };
             let events = g.store.board_events(&board_id, None, None)?;
+            let pending = active_pending_decision(summary.state, &events);
             let (target_seq, ref_seq) = match (decision_seq, ref_seq.filter(|&seq| seq > 0)) {
                 (Some(seq), _) => (Some(seq), None),
                 (None, Some(seq)) => (None, Some(seq)),
-                (None, None) => (active_pending_decision(summary.state, &events).map(|p| p.seq), None),
+                (None, None) => (pending.as_ref().map(|p| p.seq), None),
             };
             let target_ev =
                 target_seq.and_then(|seq| events.iter().find(|e| e.seq == seq && e.kind == BoardEventKind::Decision));
@@ -2676,6 +2681,18 @@ impl Daemon {
             };
 
             let caller = self.board_caller(&g, "desktop:ui", Some(&board_id))?;
+            let run = self.load_workflow_run(&g, &board_id);
+            let unblock = pending
+                .filter(|p| run.is_some() && Some(p.seq) == target_seq)
+                .and_then(|p| p.decision.task_id)
+                .filter(|id| !id.trim().is_empty())
+                .map(|task_id| BoardTaskUpdate {
+                    task_id,
+                    state: Some(BoardTaskState::Active),
+                    title: None,
+                    assignee: None,
+                    note: None,
+                });
             let ev = g.store.append_board_event(&BoardEventInput {
                 board_id: &board_id,
                 op_id: &Ulid::generate().to_string(),
@@ -2685,7 +2702,7 @@ impl Daemon {
                 is_local_owner: true,
                 kind: BoardEventKind::DecisionReply,
                 body: &body,
-                task: None,
+                task: unblock.as_ref(),
                 meta: None,
                 decision: None,
                 decision_reply: Some(&reply),
@@ -2693,7 +2710,6 @@ impl Daemon {
                 files: &[],
                 now,
             })?;
-            let run = self.load_workflow_run(&g, &board_id);
             (ev, run.map(|r| (r, summary)))
         };
 
@@ -2991,11 +3007,29 @@ impl Daemon {
             if !r.cwd.is_empty() {
                 view.cwd = Some(r.cwd.clone());
             }
-            if open_msg_id.is_some() {
+            if r.agent == "codex" {
+                let opens = r
+                    .key
+                    .strip_prefix("codex:")
+                    .filter(|id| crate::hosts::codex::uuid(id))
+                    .ok_or(OpenBlocked::Gone)
+                    .and_then(|id| self.opens_in(g, &StoredHostSession { agent: r.agent, session_id: id.into() }));
+                let reason = match opens {
+                    Ok(Opens::App) => lang.pick("Codex 本轮已结束", "Codex has finished this turn"),
+                    Ok(_) => lang.pick("会话正在 Codex 中运行", "Session is running in Codex"),
+                    Err(why) => {
+                        if why == OpenBlocked::RunningHereCodex {
+                            view.session_status = Some("busy".into());
+                        }
+                        why.text(lang)
+                    }
+                };
+                view.open_unavailable_reason = Some(reason.into());
+            } else {
                 view.open_message_id = open_msg_id;
+                view.open_unavailable_reason =
+                    Some(lang.pick("原会话已离线，无法直接打开窗口", "Session is offline and cannot be opened").into());
             }
-            view.open_unavailable_reason =
-                Some(lang.pick("原会话已离线，无法直接打开窗口", "Session is offline and cannot be opened").into());
         } else {
             view.session_status = Some("offline".into());
             view.open_unavailable_reason =
@@ -3903,6 +3937,49 @@ mod tests {
         assert_eq!(t1.stand_in.as_deref(), Some(standin_addr.as_str()));
         assert_eq!(t1.agent.as_deref(), Some("codex"));
         assert!(t1.can_open);
+    }
+
+    #[test]
+    fn remembered_codex_reports_recovery_and_turn_end_without_offering_a_link() {
+        let d = Arc::new(test_daemon(Config::default()));
+        let key = "codex:01934f56-7890-7000-8000-000000000001";
+        reg(&d, key, "worker", "/tmp/worker", "codex");
+        let create = serde_json::from_value(serde_json::json!({
+            "action": "create", "title": "Worker status",
+            "tasks": [{"task_id": "stage-1", "title": "Implement", "assignee": d.addr("worker"), "state": "active"}]
+        }))
+        .unwrap();
+        let created: BoardDetail = serde_json::from_value(d.board_action(key.into(), create).unwrap()).unwrap();
+        let bid = created.board.board_id;
+        record_board_msg(&d, "outgoing", &d.addr("worker"), &d.addr("lead"), &bid, util::now_ms(), false, None);
+        d.lock_inner().live.remove(key);
+        let view = || {
+            let task = d.board_detail(&bid).unwrap().tasks.remove(0);
+            assert!(!task.can_open && task.open_message_id.is_none());
+            task
+        };
+        let gone = view();
+        assert_eq!(gone.open_unavailable_reason.as_deref(), Some(OpenBlocked::Gone.text(d.lang())));
+        let check_busy = || {
+            let task = view();
+            assert_eq!(task.session_status.as_deref(), Some("busy"));
+            assert_eq!(task.open_unavailable_reason.as_deref(), Some(OpenBlocked::RunningHereCodex.text(d.lang())));
+        };
+        d.lock_inner().waking_offline.insert(key.into());
+        check_busy();
+        {
+            let mut g = d.lock_inner();
+            g.waking_offline.remove(key);
+            super::super::spawn::remember_started(&g.store, key, "worker", "codex", "outgoing", true);
+            let started = d.started(&g, key).unwrap();
+            g.starting.insert(key.into(), started);
+        }
+        check_busy();
+        d.lock_inner().starting.remove(key);
+        let between_turns = view();
+        assert_eq!(between_turns.session_status.as_deref(), Some("offline"));
+        assert!(between_turns.open_unavailable_reason.is_some());
+        assert_ne!(between_turns.open_unavailable_reason, gone.open_unavailable_reason);
     }
 
     #[test]
@@ -5260,7 +5337,7 @@ mod tests {
                     title: "Decision flow".into(),
                     goal: "Verify board decision cards".into(),
                     tasks: vec![BoardTaskUpdate {
-                        task_id: "stage-1".into(),
+                        task_id: "stage-2".into(),
                         title: Some("A".into()),
                         assignee: None,
                         state: Some(BoardTaskState::Blocked),
@@ -5393,6 +5470,7 @@ mod tests {
             .unwrap();
         assert!(!after.board.has_pending_decision);
         assert!(after.pending_decision.is_none());
+        assert_eq!(after.tasks[0].task, created.tasks[0].task, "a board without a workflow keeps its blocked task");
         assert!(d.boards(false).unwrap()[0].pending_decision_task_id.is_none());
         let reply_ev = after.events.last().unwrap();
         assert_eq!(reply_ev.kind, BoardEventKind::DecisionReply);
@@ -5687,6 +5765,12 @@ mod tests {
             )
             .unwrap();
         assert!(resolved.pending_decision.is_none());
+        let reply = resolved.events.last().unwrap();
+        let task = &resolved.tasks[0].task;
+        assert_eq!(task.state, BoardTaskState::Active);
+        assert_eq!(task.assignee, d.addr("reviewer"));
+        assert_eq!((task.last_seq, task.updated_at), (reply.seq, reply.created_at));
+        assert_eq!(d.lock_inner().store.board_tasks(&bid).unwrap()[0], *task);
         assert_eq!(
             count_task_blocked_events(&resolved.events, "stage-2"),
             0,
@@ -5731,6 +5815,8 @@ mod tests {
         .unwrap();
         let after_fresh_block = d.board_detail(&bid).unwrap();
         assert_eq!(count_task_blocked_events(&after_fresh_block.events, "stage-2"), 1);
+        let stale = d.board_decide(bid, Some(dec_ev.seq), None, vec![], None, None, "Earlier decision".into()).unwrap();
+        assert_eq!(stale.tasks[0].task, after_fresh_block.tasks[0].task);
     }
 
     #[test]

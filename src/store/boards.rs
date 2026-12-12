@@ -669,6 +669,17 @@ impl Store {
                         bail!("decision event #{target_seq} not found on board '{}'", input.board_id);
                     }
                 }
+                if let Some(task) = input.task
+                    && task.state == Some(BoardTaskState::Active)
+                    && !task.task_id.trim().is_empty()
+                {
+                    // The owner's reply releases the worker's stage without changing its assignment or note.
+                    tx.execute(
+                        "UPDATE board_tasks SET state = 'active', last_seq = ?3, updated_at = ?4
+                         WHERE board_id = ?1 AND task_id = ?2 AND state = 'blocked'",
+                        params![input.board_id, task.task_id.trim(), next_seq, input.now],
+                    )?;
+                }
                 let normalized = BoardDecisionReply {
                     decision_seq: reply.decision_seq,
                     ref_seq: reply.ref_seq.filter(|&seq| seq > 0),
@@ -1510,6 +1521,24 @@ mod tests {
         assert_eq!(tasks[0].state, BoardTaskState::Blocked);
         assert_eq!(tasks[0].note, "awaiting owner choice");
         assert_eq!(tasks[0].last_seq, ev.seq);
+
+        let resume_task = BoardTaskUpdate { state: Some(BoardTaskState::Active), ..done_task.clone() };
+        let answer = serde_json::from_value(serde_json::json!({"decision_seq": ev.seq, "option_id": "opt-1"})).unwrap();
+        let mut reply = BoardEventInput {
+            kind: BoardEventKind::DecisionReply,
+            decision_reply: Some(&answer),
+            task: Some(&resume_task),
+            ..post_input("b-rev-dec", "reply", "alex/terminal", "", 150)
+        };
+        assert!(store.append_board_event(&reply).is_err());
+        assert_eq!(store.board_tasks("b-rev-dec").unwrap(), tasks);
+
+        // The worker can finish while a decision is pending. The owner's reply still posts.
+        store.append_board_event(&task_input("b-rev-dec", "done", "bob/reviewer", &done_task, 140)).unwrap();
+        let finished = store.board_tasks("b-rev-dec").unwrap();
+        reply.is_local_owner = true;
+        assert_eq!(store.append_board_event(&reply).unwrap().kind, BoardEventKind::DecisionReply);
+        assert_eq!(store.board_tasks("b-rev-dec").unwrap(), finished);
         let _ = std::fs::remove_dir_all(inbox);
     }
 }

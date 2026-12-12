@@ -35,7 +35,7 @@ const CREATING: (&str, &str) = ("正在创建…", "Starting session…");
 
 /// Why a session cannot be opened right now (`Daemon::opens`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum OpenBlocked {
+pub(super) enum OpenBlocked {
     CodexArchived,
     ClaudeArchived,
     AgyArchived,
@@ -54,7 +54,7 @@ impl OpenBlocked {
         matches!(self, Self::CodexArchived | Self::ClaudeArchived | Self::AgyArchived)
     }
 
-    fn text(self, lang: Lang) -> &'static str {
+    pub(super) fn text(self, lang: Lang) -> &'static str {
         match self {
             Self::CodexArchived => lang.pick(
                 "原会话已在 Codex 归档，取消归档后才能打开",
@@ -91,7 +91,7 @@ pub(crate) fn is_running_here_error(text: &str) -> bool {
 }
 
 /// Where a message's session opens now (`Daemon::opens`).
-enum Opens {
+pub(super) enum Opens {
     /// Its process here.
     Running(u32),
     /// Its agent's desktop app: a session started here, its turn over. Codex's app opens its thread; Claude's takes
@@ -1034,8 +1034,10 @@ impl Daemon {
     /// Why session `target` can't be opened now, when it is one started here whose turn runs here (`spawned`): Codex's
     /// app-server has the thread, which Codex's app can't open till it is over (`RunningHereCodex`); Claude Code's CLI
     /// hands Claude's desktop app no session a process still has (`RunningHereClaude`).
-    fn running_here(&self, target: &StoredHostSession) -> Option<OpenBlocked> {
-        let running = self.spawned.lock().unwrap().contains_key(&started_key(target));
+    fn running_here_in(&self, g: &Inner, target: &StoredHostSession, key: &str) -> Option<OpenBlocked> {
+        // Codex reserves the original session key before its resumed turn registers a live session.
+        let running = self.spawned.lock().unwrap().contains_key(key)
+            || (target.agent == "codex" && (g.waking_offline.contains(key) || g.starting.contains_key(key)));
         running.then_some(match target.agent.as_str() {
             agent::CLAUDE_CODE => OpenBlocked::RunningHereClaude,
             agent::AGY => OpenBlocked::RunningHereAgy,
@@ -1044,24 +1046,22 @@ impl Daemon {
     }
 
     /// The process of session `target`, while it runs here.
-    fn live_pid(&self, target: &StoredHostSession) -> Option<u32> {
-        self.lock_inner()
-            .live
+    fn live_pid_in(g: &Inner, target: &StoredHostSession) -> Option<u32> {
+        g.live
             .values()
             .find(|l| l.reg.agent == target.agent && l.reg.agent_session_id.as_deref() == Some(&target.session_id))
             .and_then(|l| l.reg.pid)
             .filter(|pid| *pid > 1 && util::pid_alive(*pid))
     }
 
-    /// Whether `target` is a session started here (`started`): its agent's desktop app opens it once its turn is over.
-    fn started_here(&self, target: &StoredHostSession) -> bool {
-        self.started(&self.lock_inner(), &started_key(target)).is_some()
-    }
-
     /// Where session `target` opens now, short of making sure its process here is still it (`session_window` does):
     /// that process; else Claude's desktop app, for a conversation it keeps; else its agent's desktop app, for one
     /// started here. Else why it opens nowhere.
     fn opens(&self, target: &StoredHostSession) -> Result<Opens, OpenBlocked> {
+        self.opens_in(&self.lock_inner(), target)
+    }
+
+    pub(super) fn opens_in(&self, g: &Inner, target: &StoredHostSession) -> Result<Opens, OpenBlocked> {
         if target.agent == "codex" && crate::hosts::codex::archived(&codex_root(), &target.session_id) {
             return Err(OpenBlocked::CodexArchived);
         }
@@ -1070,16 +1070,17 @@ impl Daemon {
         }
         // One started here has no window of its own unless its person went on in it in one: its agent's app opens it,
         // once its turn here is over.
-        if let Some(why) = self.running_here(target) {
+        let key = started_key(target);
+        if let Some(why) = self.running_here_in(g, target, &key) {
             return Err(why);
         }
-        if let Some(pid) = self.live_pid(target) {
+        if let Some(pid) = Self::live_pid_in(g, target) {
             return Ok(Opens::Running(pid));
         }
         match desktop_conversation(target) {
             Some(c) if c.is_archived => Err(OpenBlocked::ClaudeArchived),
             Some(c) => Ok(Opens::Desktop(c.session_id)),
-            None if self.started_here(target)
+            None if self.is_started(g, &key)
                 || (target.agent == agent::AGY && crate::hosts::agy::in_desktop_app(&target.session_id)) =>
             {
                 Ok(Opens::App)
@@ -1365,7 +1366,7 @@ impl Daemon {
         if !crate::hosts::codex::uuid(&target.session_id) {
             bail!("{}", lang.pick("原会话 ID 无法验证", "Original session ID could not be verified"));
         }
-        let started = self.started_here(&target);
+        let started = self.is_started(&self.lock_inner(), &started_key(&target));
         let in_app = || SessionWindow {
             pid: 0,
             tty: None,
@@ -2388,6 +2389,9 @@ mod tests {
             Some("starling://messages/01ARZ3NDEKTSV4RRFFQ69G5FAV")
         );
         std::fs::write(root.join("archived_sessions").join(format!("rollout-test-{SESSION}.jsonl.zst")), "").unwrap();
+        d.lock_inner().waking_offline.insert(format!("codex:{SESSION}"));
+        let target = StoredHostSession { agent: "codex".into(), session_id: SESSION.into() };
+        assert!(matches!(d.opens(&target), Err(OpenBlocked::CodexArchived)));
         assert!(
             d.session_window("01ARZ3NDEKTSV4RRFFQ69G5FAV").is_err(),
             "an archived original thread must no longer be openable"
