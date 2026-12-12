@@ -2681,12 +2681,9 @@ dialog::backdrop {
   white-space: normal;
   font-weight: 400;
 }
-.board-row:hover:not(:disabled) {
+.board-row:hover:not(:disabled),
+.board-row:focus-visible:not(:disabled) {
   background: var(--fill-hover);
-}
-.board-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 .board-row-head {
   display: flex;
