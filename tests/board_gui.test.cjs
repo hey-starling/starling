@@ -142,6 +142,83 @@ test("groupBoards separates active, 24h+ inactive (UI-only), and archived boards
   assert.match(expandedHtml, /aria-expanded="true"/);
 });
 
+test("an executing step keeps the active badge when its stall warning appears and clears", () => {
+  for (const [lang, active, stalled] of [["zh", "进行中", "可能停滞"], ["en", "Active", "Stalled"]]) {
+    const mod = loadBoardContext(lang);
+    const board = {
+      board_id: "work", state: "active", stalled: true,
+      steps: [
+        { id: "stage-1", title: "Plan", state: "done" },
+        { id: "stage-2", title: "Build", state: "active", current: true },
+      ],
+    };
+    const row = () => mod.renderBoardListHtml([board]).match(/<button type="button" class="board-row"[^>]*>([\s\S]*?)<\/button>/)[1];
+    const withWarning = row();
+    assert.ok(withWarning.includes(`data-board-flag="running">${active}<`));
+    assert.equal(withWarning.split(stalled).length - 1, 1);
+    board.stalled = false;
+    const withoutWarning = row();
+    assert.ok(withoutWarning.includes(`data-board-flag="running">${active}<`));
+    assert.ok(!withoutWarning.includes(stalled));
+  }
+});
+
+test("list progress and status follow queued, returned, blocked, and completed steps", () => {
+  const mod = loadBoardContext();
+  const board = {
+    board_id: "phases", goal: "Verify the result", total_tasks: 1, done_tasks: 0,
+    steps: [
+      { id: "plan", title: "Plan", state: "queued" },
+      { id: "review", title: "Review", state: "queued" },
+    ],
+  };
+  const render = () => mod.renderBoardListHtml([board]);
+  const queued = render();
+  assert.match(queued, /data-board-flag="queued">待处理</);
+  assert.match(queued, /0\/2 步[\s\S]*board-step-pipeline[\s\S]*Verify the result/);
+  board.steps[0].state = "active";
+  board.steps[0].current = true;
+  board.steps[1].state = "blocked";
+  const rework = render();
+  assert.match(rework, /data-board-flag="running">进行中</);
+  assert.match(rework, /data-step-state="active" aria-current="step"[\s\S]*?>Plan</);
+  assert.match(rework, /data-step-state="blocked"[\s\S]*?>Review</);
+  board.steps[0].state = "done";
+  board.steps[0].current = false;
+  board.stalled = true;
+  assert.match(render(), /data-board-flag="blocked">已阻塞</);
+  assert.doesNotMatch(render(), /可能停滞/);
+  board.steps[1].state = "done";
+  board.work_complete = true;
+  board.stalled = false;
+  assert.match(render(), /data-board-flag="done">已完成<[\s\S]*2\/2 步/);
+});
+
+test("folded step chains keep executing steps, their neighbors, and matched decisions", () => {
+  const mod = loadBoardContext();
+  const board = {
+    board_id: "chain", has_pending_decision: true, auth_error: true, pending_count: 3,
+    steps: Array.from({ length: 13 }, (_, i) => ({
+      id: `s${i}`, title: `Step ${i}`, state: [4, 9].includes(i) ? "active" : "queued",
+    })),
+  };
+  const render = () => mod.renderBoardListHtml([board]);
+  const html = render();
+  assert.match(html, /data-board-flag="auth-error"[\s\S]*待你决策[\s\S]*2 项待处理/);
+  for (const i of [0, 3, 4, 5, 8, 9, 10, 12]) assert.ok(html.includes(`>Step ${i}<`));
+  assert.ok(!html.includes(">Step 7<"));
+  assert.match(html, /board-step-more">\+2</);
+  assert.doesNotMatch(html, /board-step-decision/);
+  board.pending_decision_task_id = "missing";
+  assert.doesNotMatch(render(), /board-step-decision/);
+  board.pending_decision_task_id = "s7";
+  const matched = render();
+  assert.equal(matched.split('class="board-step-decision"').length - 1, 1);
+  assert.match(matched, />Step 7<\/span>\s*<span class="sr-only">[^<]*<\/span><span class="board-step-decision"/);
+  board.has_pending_decision = false;
+  assert.doesNotMatch(render(), /board-step-decision/);
+});
+
 const pollStart = 1_750_000_000_000;
 const settlePoll = () => new Promise(setImmediate);
 
@@ -318,6 +395,12 @@ test("board list rows align with group headings and retain their full-width hit 
   assert.match(row, /(?:^|;)\s*width:\s*100%;/);
   assert.match(row, /(?:^|;)\s*border-bottom:\s*1px solid var\(--line\);/);
   assert.match(row, /(?:^|;)\s*border-radius:\s*0;/);
+  assert.match(row, /white-space:\s*normal;/);
+  assert.match(row, /align-items:\s*stretch;/);
+  assert.match(row, /font-weight:\s*400;/);
+  assert.match(rule(".board-content"), /max-width:\s*780px;/);
+  assert.match(rule(".board-content:has(> .board-list-header)"), /max-width:\s*1240px;/);
+  assert.match(rule(".board-step-pipeline"), /flex-wrap:\s*wrap;/);
   assert.doesNotMatch(row, /margin-inline(?:-start|-end)?:[^;]*-\d/);
   assert.doesNotMatch(projectsCss, /\.board-row::after\b/);
 });

@@ -2572,6 +2572,10 @@ dialog::backdrop {
   max-width: 780px;
   padding-bottom: 56px;
 }
+.board-content:has(> .board-list-header) {
+  max-width: 1240px;
+  padding-inline: clamp(20px, 3vw, 40px);
+}
 .board-list-header,
 .board-detail-head {
   display: flex;
@@ -2662,9 +2666,9 @@ dialog::backdrop {
 }
 .board-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   width: 100%;
   min-height: 54px;
   padding: 12px 8px;
@@ -2675,25 +2679,28 @@ dialog::backdrop {
   background: transparent;
   text-align: left;
   white-space: normal;
+  font-weight: 400;
 }
-.board-row:hover:not(:disabled) {
+.board-row:hover:not(:disabled),
+.board-row:focus-visible:not(:disabled) {
   background: var(--fill-hover);
 }
-.board-row-main {
+.board-row-head {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
 }
 .board-row-title-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
 }
 .board-row-title {
-  font-size: 13.5px;
+  max-width: 100%;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -2702,18 +2709,93 @@ dialog::backdrop {
 }
 .board-row-flags {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   font-size: 12px;
   color: var(--text-3);
-  flex: none;
 }
 .board-row-flag {
   color: var(--text-3);
   font-weight: 500;
 }
-.board-row-flag.is-warn {
-  color: var(--text-2);
+.board-row-status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--fill);
+  background: color-mix(in srgb, currentColor 9%, white);
+  font-size: 11.5px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.board-row-status.is-running,
+.board-step-node[data-step-state="active"] {
+  color: var(--accent);
+}
+.board-row-status.is-done,
+.board-step-node[data-step-state="done"] .board-status-icon {
+  color: var(--ok);
+}
+.board-row-status.is-blocked,
+.board-row-status.is-auth-error,
+.board-step-node[data-step-state="blocked"] {
+  color: var(--danger);
+}
+.board-row-flag.is-warn,
+.board-step-node[data-step-state="review"] {
+  color: #91500b;
+}
+.board-row-flag.is-decision,
+.board-step-decision {
+  color: #754699;
+}
+.board-step-pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 4px;
+}
+.board-step-node {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 17px;
+}
+.board-step-node:not(:last-child)::after {
+  content: "";
+  width: 9px;
+  flex: none;
+  margin-left: 4px;
+  border-top: 1px solid var(--line-strong);
+}
+.board-step-chip {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+}
+.board-step-node[aria-current="step"] .board-step-chip {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 6%, white);
+  font-weight: 600;
+}
+.board-step-node .board-status-icon {
+  flex: none;
+}
+.board-step-label {
+  overflow-wrap: anywhere;
+}
+.board-step-decision {
+  font-weight: 700;
+}
+.board-step-more {
+  font-variant-numeric: tabular-nums;
 }
 .board-row-goal {
   font-size: 12.5px;
@@ -2729,11 +2811,36 @@ dialog::backdrop {
   flex: none;
   font-size: 12px;
   color: var(--text-3);
+  white-space: nowrap;
 }
 .board-row-progress {
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   color: var(--text-2);
+}
+@media (max-width: 720px) {
+  .board-row-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 8px;
+  }
+  .board-row-title-line {
+    display: contents;
+  }
+  .board-row-flags {
+    grid-area: 1 / 1;
+  }
+  .board-row-meta {
+    grid-area: 1 / 2;
+  }
+  .board-row-title {
+    grid-area: 2 / 1 / auto / -1;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 }
 .board-archived-toggle {
   margin-top: 20px;
@@ -3944,11 +4051,6 @@ dialog::backdrop {
   margin-top: 4px;
   font-size: 12px;
   color: var(--text-4);
-}
-
-.board-row-flag.is-decision {
-  color: var(--text);
-  font-weight: 550;
 }
 
 .board-decision-panel {

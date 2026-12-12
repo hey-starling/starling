@@ -120,7 +120,8 @@ impl Daemon {
     }
 
     async fn start_automation(self: &Arc<Self>, rule: Automation, now: i64) -> Result<()> {
-        let result = self.board_start(rule.project, rule.workflow_id, rule.prompt, String::new(), None).await;
+        let result =
+            self.board_start(rule.project, rule.workflow_id, rule.prompt, String::new(), None, Vec::new()).await;
         let (board, error) = match result {
             Ok(detail) => (Some(detail.board.board_id), None),
             Err(err) => (None, Some(format!("{err:#}"))),

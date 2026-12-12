@@ -268,6 +268,11 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<BoardSummary> {
         has_pending_decision: false,
         stalled: false,
         auth_error: false,
+        steps: Vec::new(),
+        work_complete: false,
+        pending_decision_task_id: None,
+        project: None,
+        workflow_name: None,
     })
 }
 
