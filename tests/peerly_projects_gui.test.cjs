@@ -1016,6 +1016,23 @@ test("workflow stages keep local skill names across save and use ordered dispatc
   assert.deepEqual(Array.from(linear, b => b.stage.skills[0]), ["design", "code-review", "format", "test"]);
 });
 
+test("parallel reviews round-trip inside and outside a loop with ordered members and skills", () => {
+  const model = workflowCanvasModel();
+  const reviewer = (id) => ({ id, name: id, instructions: "@lint" });
+  const group = (id) => ({ id, type: "parallel", stages: [reviewer(id + "-a"), reviewer(id + "-b")] });
+  const blocks = [group("main"), { id: "loop", type: "loop", stages: [reviewer("fix"), group("review")] }];
+  const save = (blocks) => model.blocksToPayload("wf", "Review", model.syncBlockSkills(blocks, ["lint"]), "en", "");
+  const first = save(blocks);
+  assert.deepEqual(Array.from(first.stages, s => s.parallel_group), ["main", "main", undefined, "review", "review"]);
+  assert.deepEqual(Array.from(first.stages, s => s.skills[0]), Array(5).fill("lint"));
+  assert.deepEqual([...first.skill.matchAll(/task_id: "(stage-\d+)"/g)].map(m => m[1]),
+    ["stage-1", "stage-2", "stage-3", "stage-4", "stage-5"]);
+  assert.equal((first.skill.match(/`review`/g) || []).length, 2);
+  assert.deepEqual(save(model.workflowToBlocks(first, "en")), first);
+  const fromStages = save(model.workflowToBlocks({ stages: first.stages }, "en"));
+  assert.deepEqual(fromStages.stages, first.stages);
+});
+
 test("missing references are restored before editing and survive save and reopen with an empty scan", () => {
   const model = workflowCanvasModel();
   const stage = (id) => ({ id, name: id, instructions: "Review @CODE-review", skills: ["missing", "code-review"] });

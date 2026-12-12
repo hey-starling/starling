@@ -917,3 +917,23 @@
   text-align: left;
 }
 .pwf-modal button.pwf-skill-match.is-selected { background: #eef2ff; }
+
+.pwf-parallel {
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+  align-self: center;
+}
+.pwf-parallel > button {
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.pwf-parallel > button.selected, .pwf-parallel > button:hover {
+  border-color: currentColor;
+}

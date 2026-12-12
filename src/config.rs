@@ -156,6 +156,9 @@ pub struct WorkflowStage {
     /// Names of the local skills selected for this stage. Resolve their paths at dispatch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
+    /// Adjacent stages with the same group run together. The first member submits the final review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_group: Option<String>,
     /// When true, pause after this stage completes and wait for the user to confirm before starting the next stage.
     #[serde(default, skip_serializing_if = "is_false")]
     pub confirm_before_next: bool,
