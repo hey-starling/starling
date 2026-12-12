@@ -169,7 +169,25 @@ async function authenticate(token) {
   if (!response.ok) throw Error(await response.text());
   csrf = (await response.json()).csrf;
 }
-async function call(op, args = {}, recovered = false) {
+async function postWithCsrf(path, headers, body, timeoutMs, recovered = false) {
+  const response = await request(path, {
+    method: "POST",
+    headers: { ...headers, "X-CSRF-Token": csrf },
+    body,
+  }, timeoutMs);
+  if (response.status === 403 && !recovered) {
+    await response.body?.cancel().catch(() => {});
+    await authenticate();
+    return postWithCsrf(path, headers, body, timeoutMs, true);
+  }
+  if (!response.ok) throw Error(await response.text());
+  return response.json();
+}
+function uploadBoardImage(file) {
+  const name = btoa(String.fromCharCode(...new TextEncoder().encode(file.name)));
+  return postWithCsrf("/api/board-uploads", { "X-File-Name": name }, file);
+}
+async function call(op, args = {}) {
   const timeoutMs =
     op === "setup_agents"
       ? 200000
@@ -178,22 +196,12 @@ async function call(op, args = {}, recovered = false) {
         : ["join", "create_team", "link", "invite", "leave"].includes(op)
           ? 45000
           : 20000;
-  const response = await request(
+  const reply = await postWithCsrf(
     "/api",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify({ id: sequence++, op, ...args }),
-    },
+    { "Content-Type": "application/json" },
+    JSON.stringify({ id: sequence++, op, ...args }),
     timeoutMs,
   );
-  if (response.status === 403 && !recovered) {
-    await response.body?.cancel().catch(() => {});
-    await authenticate();
-    return call(op, args, true);
-  }
-  if (!response.ok) throw Error(await response.text());
-  const reply = await response.json();
   if (!reply.ok) throw Error(reply.error || t("操作没有完成", "Action did not complete"));
   return reply.result;
 }
@@ -1145,7 +1153,20 @@ function leaveWorkflows() {
   mountWorkflowCanvas();
 }
 
+function setAutomationsPane(pane) {
+  const section = $("#automations-content");
+  if (!section) return;
+  section.hidden = section !== pane;
+  if (section.hidden) {
+    $("#automations-nav").removeAttribute("aria-current");
+    section.replaceChildren();
+  } else {
+    $("#automations-nav").setAttribute("aria-current", "page");
+  }
+}
+
 function hideLocalPanes() {
+  setAutomationsPane(null);
   leaveWorkflows();
   projectPane.hidden = true;
   settingsPane.hidden = true;
@@ -1185,6 +1206,7 @@ function showPane(pane) {
   if (grokProjects?.active()) grokProjects.leave();
   if (room?.active()) room.leave();
   if (typeof boards !== "undefined" && boards?.active()) boards.leave();
+  setAutomationsPane(pane);
   if (pane === workflowsPane) {
     workflowsPane.hidden = false;
     workflowsNav.setAttribute("aria-current", "page");
@@ -1858,6 +1880,13 @@ const actions = {
   "edit-description": editDescription,
   "read-description": readDescription,
   "toggle-reception": toggleReception,
+  "open-automations": () => {
+    pendingPane = null;
+    if (!$("#automations-content").hidden && $("#automations-content form")) return;
+    readForm();
+    showPane($("#automations-content"));
+    return automations.open();
+  },
   "open-workflows": () => {
     pendingPane = null;
     return openWorkflows();
@@ -2319,6 +2348,10 @@ async function initialize() {
     await authenticate(token);
     clearTimeout(autoReconnectTimer);
     $("#workflows-nav").disabled = false;
+    if ($("#automations-nav")) {
+      $("#automations-nav").disabled = false;
+      void automations.refreshCount();
+    }
     try {
       const langInfo = await call("language", {});
       if (langInfo?.effective && globalThis.peerlyI18n) {
@@ -2353,6 +2386,7 @@ async function initialize() {
       pendingPane = null;
       boards.enter();
     } else if (
+      $("#automations-content")?.hidden !== false &&
       (typeof workflowsPane === "undefined" || workflowsPane.hidden) &&
       ((room.view().loaded && !room.hasTeam()) || (room.hasTeam() && !projects.length))
     ) {
@@ -3202,6 +3236,12 @@ grokProjects = mountGrokProjects({
     room?.sync?.();
   },
 });
+const automations = mountAutomations({
+  pane: $("#automations-content"),
+  count: $("#automations-nav-sub"),
+  openBoard: id => boards.enter(id),
+  call, loadWorkflows, esc, t, toast,
+});
 let lastRoomHasTeam = false;
 room = mountRoom({
   call,
@@ -3254,6 +3294,7 @@ boards =
   typeof mountBoard === "function"
     ? mountBoard({
         call,
+        uploadBoardImage,
         esc,
         toast,
         nativeBridge,
