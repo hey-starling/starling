@@ -45,6 +45,12 @@ struct CallerIdentity {
     is_local_owner: bool,
 }
 
+impl CallerIdentity {
+    fn matches(&self, addr: &str) -> bool {
+        self.author_addr == addr || self.aliases.iter().any(|a| a == addr)
+    }
+}
+
 fn team_key(g: &Inner) -> String {
     g.team.as_ref().map(|t| t.id.clone()).unwrap_or_default()
 }
@@ -528,10 +534,9 @@ impl ParallelGroup<'_> {
             .iter()
             .rposition(|ev| ev.op_id.starts_with(&prefix) && event_field(ev, "task_id") == Some(&first_id))?;
         let starts = events.get(pos..pos + self.stages.len())?;
-        let batch = starts[0].op_id.split_once(":start:")?.0;
+        let batch = dispatch_batch(&starts[0])?;
         if !starts.iter().enumerate().all(|(i, ev)| {
-            ev.op_id.split_once(":start:").is_some_and(|(key, _)| key == batch)
-                && event_field(ev, "task_id").and_then(|id| self.member(id)) == Some(i)
+            dispatch_batch(ev) == Some(batch) && event_field(ev, "task_id").and_then(|id| self.member(id)) == Some(i)
         }) {
             return None;
         }
@@ -556,6 +561,20 @@ impl ParallelGroup<'_> {
             }
         }
         Some(round)
+    }
+}
+
+/// All member starts share the dispatch batch. A single-stage dispatch is its own batch.
+fn dispatch_batch(ev: &BoardEvent) -> Option<&str> {
+    if ev.kind != BoardEventKind::TaskUpsert {
+        return None;
+    }
+    if ev.op_id.starts_with("stage-dispatch:") {
+        Some(&ev.op_id)
+    } else if ev.op_id.starts_with("parallel-round:") {
+        ev.op_id.split_once(":start:").map(|(batch, _)| batch)
+    } else {
+        None
     }
 }
 
@@ -848,8 +867,8 @@ impl Daemon {
             };
             let role = round.starts.iter().enumerate().position(|(i, start)| {
                 let addr =
-                    round.drafts[i].map(|ev| ev.author_addr.clone()).or_else(|| self.parallel_assignee(g, start));
-                addr.is_some_and(|a| a == caller.author_addr || caller.aliases.contains(&a))
+                    round.drafts[i].map(|ev| ev.author_addr.clone()).or_else(|| self.dispatched_assignee(g, start));
+                addr.is_some_and(|a| caller.matches(&a))
             });
             if role.is_none() && target.is_none() && card_target.is_none() {
                 continue;
@@ -888,7 +907,7 @@ impl Daemon {
         Ok(None)
     }
 
-    /// Called under the same lock as the worker post. Only the writer of the convergence marker sends the wake.
+    /// Called under the same lock as the worker post. The last draft and its retries share one convergence delivery key.
     fn finish_parallel_post<'a>(
         &self,
         g: &Inner,
@@ -903,7 +922,7 @@ impl Daemon {
             if task.state == Some(BoardTaskState::Done) {
                 for start in round.starts.iter().skip(1) {
                     let id = event_field(start, "task_id").context("missing parallel task")?;
-                    self.parallel_task_event(
+                    self.workflow_task_event(
                         g,
                         bid,
                         &format!("parallel-done:{}:{id}", round.starts[0].seq),
@@ -914,6 +933,7 @@ impl Daemon {
                             assignee: None,
                             note: None,
                         },
+                        &[],
                         &format!("同组主笔已提交合并终稿 #{}", ev.seq),
                         now,
                     )?;
@@ -932,7 +952,7 @@ impl Daemon {
             .context("missing lead review task")?;
         let target = drafts[0].author_addr.clone();
         let seqs = drafts.iter().map(|ev| ev.seq).collect::<Vec<_>>();
-        let marker = self.parallel_task_event(
+        let marker = self.workflow_task_event(
             g,
             bid,
             &round.converge_id,
@@ -943,6 +963,7 @@ impl Daemon {
                 title: None,
                 note: None,
             },
+            std::slice::from_ref(&target),
             &format!("收齐本轮初稿 {seqs:?}，由主笔核对并提交合并终稿"),
             now,
         )?;
@@ -966,6 +987,114 @@ impl Daemon {
             WorkerStageMode::ParallelConverge(&seqs),
         );
         Ok(Some((target, prompt, round.converge_id)))
+    }
+
+    /// Close only the review released by the owner's reply. Dispatch and receipt are separate events:
+    /// a failed launch, an edit, or a late post after a bounce cannot advance an earlier review.
+    #[allow(clippy::too_many_arguments)]
+    fn complete_released_prior_stage(
+        &self,
+        g: &Inner,
+        run: &BoardWorkflowRun,
+        before: &[BoardEvent],
+        caller: &CallerIdentity,
+        task: &BoardTaskUpdate,
+        parallel_starts: Option<&[BoardEvent]>,
+        receipt: &BoardEvent,
+    ) -> Result<()> {
+        if !matches!(task.state, Some(BoardTaskState::Done | BoardTaskState::Blocked | BoardTaskState::Review)) {
+            return Ok(());
+        }
+        if !before.iter().any(|ev| ev.kind == BoardEventKind::DecisionReply) {
+            return Ok(());
+        }
+        let tasks = g.store.board_tasks(&receipt.board_id)?;
+        // A later reply to an old card or to a plain post may have changed no task at all.
+        let Some(reply_pos) = before.iter().rposition(|ev| {
+            ev.kind == BoardEventKind::DecisionReply
+                && tasks.iter().any(|t| t.state == BoardTaskState::Active && t.last_seq == ev.seq)
+        }) else {
+            return Ok(());
+        };
+        let reply = &before[reply_pos];
+        let since_reply = &before[reply_pos + 1..];
+        let Some(latest) = since_reply.iter().rev().find(|ev| dispatch_batch(ev).is_some()) else {
+            return Ok(());
+        };
+        let stage_idx = |ev: &BoardEvent| event_field(ev, "task_id").and_then(stage_index_for_task_id);
+        let (first, last) = if let Some(starts) = parallel_starts {
+            if starts[0].seq <= reply.seq || dispatch_batch(latest) != dispatch_batch(&starts[0]) {
+                return Ok(());
+            }
+            (stage_idx(&starts[0]), stage_idx(&starts[starts.len() - 1]))
+        } else {
+            if !latest.op_id.starts_with("stage-dispatch:")
+                || event_field(latest, "task_id") != Some(task.task_id.trim())
+                || !self.dispatched_assignee(g, latest).is_some_and(|a| caller.matches(&a))
+            {
+                return Ok(());
+            }
+            (stage_idx(latest), stage_idx(latest))
+        };
+        let (Some(first), Some(last)) = (first, last) else { return Ok(()) };
+        if last >= run.stages.len()
+            || since_reply.iter().any(|ev| {
+                let idx = stage_idx(ev);
+                idx.is_some_and(|i| i > last)
+                    || (dispatch_batch(ev).is_some() && !idx.is_some_and(|i| (first..=last).contains(&i)))
+            })
+        {
+            return Ok(());
+        }
+
+        let decision_seq = reply.control.as_ref().and_then(|c| c["decision_seq"].as_i64());
+        let Some(decision) = before[..reply_pos]
+            .iter()
+            .rev()
+            .find(|ev| ev.kind == BoardEventKind::Decision && Some(ev.seq) == decision_seq)
+        else {
+            return Ok(());
+        };
+        let Some(source_id) = event_field(decision, "task_id") else { return Ok(()) };
+        let Some(source) = stage_index_for_task_id(source_id) else { return Ok(()) };
+        let group = parallel_groups(&run.stages).find(|group| group.member(source_id).is_some());
+        let count = group.as_ref().map_or(1, |g| g.stages.len());
+        if source >= first || count > first - source {
+            return Ok(());
+        }
+        if let Some(group) = group
+            && !(group.member(source_id) == Some(0)
+                && group.round(before).is_some_and(|r| r.converging && r.starts[0].seq < decision.seq))
+        {
+            return Ok(());
+        }
+        if !tasks.iter().any(|t| t.task_id == source_id && t.state == BoardTaskState::Active && t.last_seq == reply.seq)
+        {
+            return Ok(());
+        }
+        // Keep the released lead's last_seq intact until every member write succeeds.
+        for idx in (source + 1..source + count).chain(std::iter::once(source)) {
+            let id = format!("stage-{}", idx + 1);
+            let prior = tasks.iter().find(|t| t.task_id == id).context("missing released review task")?;
+            if prior.state != BoardTaskState::Done {
+                self.workflow_task_event(
+                    g,
+                    &receipt.board_id,
+                    &format!("release-done:{}:{id}", reply.seq),
+                    &BoardTaskUpdate {
+                        task_id: id,
+                        state: Some(BoardTaskState::Done),
+                        title: None,
+                        assignee: None,
+                        note: None,
+                    },
+                    std::slice::from_ref(&prior.assignee),
+                    &format!("主人在 #{} 放行，后续阶段已于 #{} 接手", reply.seq, receipt.seq),
+                    util::now_ms(),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Handles `Request::Board` (`create`, `read`, `post`, `archive`).
@@ -1046,32 +1175,67 @@ impl Daemon {
                     bail!("board post body cannot be empty");
                 }
                 let op_id = op_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Ulid::generate().to_string());
-                if ["parallel-round:", "parallel-converge:", "parallel-done:"].iter().any(|p| op_id.starts_with(p)) {
+                if ["stage-dispatch:", "parallel-round:", "parallel-converge:", "parallel-done:", "release-done:"]
+                    .iter()
+                    .any(|p| op_id.starts_with(p))
+                {
                     bail!("reserved workflow operation id");
                 }
-                let (event, caller_addr, convergence) = {
+                let (event, caller_addr, convergence, fresh, release) = {
                     let g = self.lock_inner();
                     let blobs = g.store.blobs();
                     if let Some(lost) = files::missing(&files, &blobs).first() {
                         bail!("the copy of {} to attach is gone; attach it again", lost.name);
                     }
                     let caller = self.board_caller(&g, &key, Some(&board_id))?;
-                    let run = self.load_workflow_run(&g, &board_id).filter(|r| {
-                        (task.is_some() || decision.is_some()) && r.stages.iter().any(|s| s.parallel_group.is_some())
-                    });
+                    let run =
+                        (task.is_some() || decision.is_some()).then(|| self.load_workflow_run(&g, &board_id)).flatten();
                     let events = if run.is_some() { g.store.board_events(&board_id, None, None)? } else { Vec::new() };
-                    if let Some(existing) = events.iter().find(|ev| ev.op_id == op_id) {
-                        return Ok(serde_json::json!(existing));
-                    }
-                    let parallel = run
-                        .as_ref()
-                        .map(|run| {
-                            self.parallel_submission(&g, run, &events, &caller, task.as_mut(), decision.as_deref())
-                        })
-                        .transpose()?
-                        .flatten();
+                    let existing = events.iter().position(|ev| ev.op_id == op_id);
+                    let before = &events[..existing.unwrap_or(events.len())];
+                    let parallel = if let Some(i) = existing {
+                        let ev = &events[i];
+                        // A retry can resume the effects of this worker's original receipt only.
+                        let Some(t) = task.as_mut().filter(|t| {
+                            ev.kind == kind
+                                && caller.matches(&ev.author_addr)
+                                && event_field(ev, "task_id") == Some(t.task_id.trim())
+                                && matches!(
+                                    t.state,
+                                    Some(BoardTaskState::Done | BoardTaskState::Blocked | BoardTaskState::Review)
+                                )
+                        }) else {
+                            return Ok(serde_json::json!(ev));
+                        };
+                        let group = run
+                            .as_ref()
+                            .and_then(|r| parallel_groups(&r.stages).find(|g| g.member(t.task_id.trim()).is_some()));
+                        if let Some(group) = group {
+                            // Only the draft that completed this batch may repeat its idempotent delivery.
+                            let current = group.round(&events);
+                            if !current.is_some_and(|r| {
+                                r.converging && r.drafts.iter().flatten().map(|e| e.seq).max() == Some(ev.seq)
+                            }) {
+                                return Ok(serde_json::json!(ev));
+                            }
+                            t.state = Some(BoardTaskState::Review);
+                            group.round(before)
+                        } else {
+                            if kind == BoardEventKind::TaskUpsert
+                                && event_field(ev, "state") != t.state.map(|s| s.as_str())
+                            {
+                                return Ok(serde_json::json!(ev));
+                            }
+                            None
+                        }
+                    } else if let Some(run) = &run {
+                        self.parallel_submission(&g, run, before, &caller, task.as_mut(), decision.as_deref())?
+                    } else {
+                        None
+                    };
                     // Auto-fill assignee when a stage worker omitted `assignee` on a task explicitly dispatched to it.
-                    if !caller.is_local_owner
+                    if existing.is_none()
+                        && !caller.is_local_owner
                         && let Some(ref mut tu) = task
                         && tu.assignee.as_deref().map(str::trim).unwrap_or("").is_empty()
                     {
@@ -1093,9 +1257,7 @@ impl Daemon {
                                         .find(|r| r.message.body.contains(&needle))
                                         .and_then(|r| r.delivered_session)
                                 })
-                                .is_some_and(|sess| {
-                                    sess == caller.author_addr || caller.aliases.iter().any(|a| a == &sess)
-                                });
+                                .is_some_and(|sess| caller.matches(&sess));
                             if dispatched_to_caller {
                                 tu.assignee = Some(caller.author_addr.clone());
                             }
@@ -1118,20 +1280,31 @@ impl Daemon {
                         files: &files,
                         now,
                     })?;
+                    let starts = parallel.as_ref().map(|r| r.starts);
                     let convergence = match (run.as_ref(), parallel, task.as_ref()) {
                         (Some(run), Some(round), Some(t)) => self.finish_parallel_post(&g, run, round, &ev, t, now)?,
                         _ => None,
                     };
-                    (ev, caller.author_addr, convergence)
+                    let release = match (&run, &task) {
+                        (Some(run), Some(t))
+                            if !caller.is_local_owner && (starts.is_none() || convergence.is_some()) =>
+                        {
+                            self.complete_released_prior_stage(&g, run, before, &caller, t, starts, &ev)
+                        }
+                        _ => Ok(()),
+                    };
+                    (ev, caller.author_addr, convergence, existing.is_none(), release)
                 };
                 if let Some((target, prompt, op)) = convergence {
                     self.send_board_stage(&board_id, target, prompt, "合并本轮评审终稿".into(), op);
                 }
-                if decision.is_none()
+                if fresh
+                    && decision.is_none()
                     && let Some(ref tu) = task
                 {
                     self.maybe_wake_lead_on_post(&board_id, &key, &caller_addr, tu, event.seq, &event.body);
                 }
+                release?;
                 Ok(serde_json::json!(event))
             }
             BoardRequestAction::Dispatch { board_id, task_id, title, agent, model, body } => {
@@ -1750,7 +1923,7 @@ impl Daemon {
 
     // A first dispatch may have started a host session before the worker has claimed its task.
     // Use the actual launch message, never an address or task id supplied by the poster.
-    fn parallel_assignee(&self, g: &Inner, start: &BoardEvent) -> Option<String> {
+    fn dispatched_assignee(&self, g: &Inner, start: &BoardEvent) -> Option<String> {
         if let Some(addr) = event_field(start, "assignee").filter(|s| !s.is_empty()) {
             return Some(addr.to_owned());
         }
@@ -1797,7 +1970,7 @@ impl Daemon {
                 .iter()
                 .find(|t| t.task_id == id && !t.assignee.is_empty())
                 .map(|t| t.assignee.clone())
-                .or_else(|| previous.as_ref().and_then(|r| self.parallel_assignee(g, &r.starts[i])));
+                .or_else(|| previous.as_ref().and_then(|r| self.dispatched_assignee(g, &r.starts[i])));
             let launch = if target.is_none() {
                 match self.launch_for_board(project, &stage.agent, stage.model.clone(), run.worktree.as_deref()) {
                     Ok(launch) => Some(launch),
@@ -1841,7 +2014,7 @@ impl Daemon {
 
         let mut starts = Vec::new();
         for (stage, id, target, _, msg_id, _) in &prepared {
-            starts.push(self.parallel_task_event(
+            starts.push(self.workflow_task_event(
                 g,
                 bid,
                 &format!("{batch}:start:{id}:{msg_id}"),
@@ -1852,6 +2025,7 @@ impl Daemon {
                     state: Some(BoardTaskState::Active),
                     note: Some(stage_label(&project.name(), stage)),
                 },
+                target.as_slice(),
                 &format!("派发并行评审 · {}", stage.name),
                 now,
             )?);
@@ -1874,12 +2048,14 @@ impl Daemon {
         Ok(starts.swap_remove(requested))
     }
 
-    fn parallel_task_event(
+    #[allow(clippy::too_many_arguments)]
+    fn workflow_task_event(
         &self,
         g: &Inner,
         bid: &str,
         op_id: &str,
         task: &BoardTaskUpdate,
+        aliases: &[String],
         body: &str,
         now: i64,
     ) -> Result<BoardEvent> {
@@ -1889,7 +2065,7 @@ impl Daemon {
             op_id,
             author_addr: &terminal,
             author_key: &self.own_key(),
-            caller_aliases: task.assignee.as_slice(),
+            caller_aliases: aliases,
             is_local_owner: true,
             kind: BoardEventKind::TaskUpsert,
             body,
@@ -2280,9 +2456,10 @@ impl Daemon {
         } else {
             None
         };
+        let message_id = Ulid::generate().to_string();
         let event = g.store.append_board_event(&BoardEventInput {
             board_id,
-            op_id: &Ulid::generate().to_string(),
+            op_id: &format!("stage-dispatch:{task_id}:{message_id}"),
             author_addr: &caller.author_addr,
             author_key: &caller.author_key,
             caller_aliases: &dispatch_aliases,
@@ -2330,7 +2507,7 @@ impl Daemon {
             &stage_view.name,
             &summary.title,
             worker_body,
-            Ulid::generate().to_string(),
+            message_id,
             existing_assignee,
             launch,
             Vec::new(),
@@ -4312,6 +4489,352 @@ mod tests {
         }
     }
 
+    struct ReleaseBoard {
+        d: Arc<Daemon>,
+        id: String,
+    }
+
+    impl ReleaseBoard {
+        fn new(d: Daemon, groups: &[&str], assigned: usize) -> Self {
+            let d = Arc::new(d);
+            reg(&d, "codex:lead", "lead", "/tmp", "codex");
+            let mut stages = Vec::new();
+            let mut tasks = Vec::new();
+            for (i, &group) in groups.iter().enumerate() {
+                let id = format!("stage-{}", i + 1);
+                reg(&d, &format!("codex:{id}"), &id, "/tmp", "codex");
+                let mut stage = review_stage(&id);
+                stage.parallel_group = (!group.is_empty()).then(|| group.to_owned());
+                stages.push(stage);
+                if i < assigned {
+                    tasks.push(BoardTaskUpdate {
+                        task_id: id.clone(),
+                        title: Some(format!("Title {id}")),
+                        assignee: Some(d.addr(&id)),
+                        state: Some(BoardTaskState::Queued),
+                        note: Some(format!("Note {id}")),
+                    });
+                }
+            }
+            let created: BoardDetail = serde_json::from_value(
+                d.board_action(
+                    "cli:terminal".into(),
+                    BoardRequestAction::Create {
+                        title: "Owner release".into(),
+                        goal: String::new(),
+                        tasks,
+                        op_id: None,
+                    },
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let id = created.board.board_id;
+            let run = serde_json::from_value(serde_json::json!({
+                "project":"all","workflow_name":"release","stages":stages,"worktree":std::env::temp_dir(),"lead_session":d.addr("lead")
+            })).unwrap();
+            d.save_workflow_run(&d.lock_inner(), &id, &run).unwrap();
+            Self { d, id }
+        }
+
+        fn dispatch(&self, n: usize) -> BoardEvent {
+            let id = format!("stage-{n}");
+            self.d
+                .board_dispatch(
+                    "codex:lead",
+                    &self.id,
+                    id.clone(),
+                    Some(id),
+                    "codex".into(),
+                    None,
+                    String::new(),
+                    util::now_ms(),
+                )
+                .unwrap()
+        }
+
+        fn post(&self, n: usize, state: BoardTaskState, card: bool, op: &str) -> Result<Value> {
+            let id = format!("stage-{n}");
+            self.d.board_action(format!("codex:{id}"), review_post(&self.id, Some(&id), state, card, op))
+        }
+
+        fn release(&self, n: usize) -> BoardTask {
+            let seq = self.post(n, BoardTaskState::Blocked, true, "request-decision").unwrap()["seq"].as_i64().unwrap();
+            self.d.board_decide(self.id.clone(), Some(seq), None, vec![], None, None, "Proceed".into()).unwrap();
+            let task = self.task(n);
+            assert_eq!(task.state, BoardTaskState::Active);
+            task
+        }
+
+        fn task(&self, n: usize) -> BoardTask {
+            self.d
+                .lock_inner()
+                .store
+                .board_tasks(&self.id)
+                .unwrap()
+                .into_iter()
+                .find(|t| t.task_id == format!("stage-{n}"))
+                .unwrap()
+        }
+
+        fn assert_complete(&self) {
+            let summary = self.d.boards(false).unwrap().pop().unwrap();
+            assert_eq!((summary.done_tasks, summary.total_tasks), (5, 5));
+            assert!(summary.work_complete);
+        }
+    }
+
+    #[tokio::test]
+    async fn single_stage_receipt_requires_dispatch_explicit_state_and_dispatched_worker() {
+        use BoardTaskState::{Active, Blocked, Done, Queued, Review};
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &[""; 5], 5);
+        b.post(1, Done, false, "plan").unwrap();
+        let review = b.release(2);
+        assert!(b.post(3, Active, false, "stage-dispatch:stage-3:fake").is_err());
+        b.post(3, Active, false, "manual-start").unwrap();
+        b.post(3, Done, false, "no-dispatch").unwrap();
+        assert_eq!(b.task(2), review);
+
+        b.dispatch(3);
+        b.post(3, Queued, false, "queued").unwrap();
+        b.post(3, Active, false, "active").unwrap();
+        assert_eq!(b.task(2), review);
+
+        // Even a permitted update by a newly assigned worker is not a receipt for this dispatch.
+        let reassign = |name: &str, state, op| {
+            let mut action = review_post(&b.id, Some("stage-3"), state, false, op);
+            if let BoardRequestAction::Post { task: Some(t), .. } = &mut action {
+                t.assignee = Some(b.d.addr(name));
+            }
+            b.d.board_action("cli:terminal".into(), action).unwrap();
+        };
+        reassign("stage-1", Review, "owner-review");
+        b.d.board_action("codex:stage-1".into(), review_post(&b.id, Some("stage-3"), Blocked, false, "wrong-worker"))
+            .unwrap();
+        reassign("stage-3", Review, "restore-assignee");
+        assert_eq!(b.task(2), review);
+        let mut edit = review_post(&b.id, Some("stage-3"), Done, false, "note-only");
+        if let BoardRequestAction::Post { task: Some(t), .. } = &mut edit {
+            t.state = None;
+            t.note = Some("investigating".into());
+        }
+        b.d.board_action("codex:stage-3".into(), edit).unwrap();
+        assert_eq!(b.task(2), review);
+        b.post(3, Done, false, "implementation").unwrap();
+        let completed = b.task(2);
+        assert_eq!(completed.state, Done);
+        assert_eq!((completed.title, completed.assignee, completed.note), (review.title, review.assignee, review.note));
+        b.post(4, Done, false, "code-review").unwrap();
+        b.post(5, Done, false, "pull-request").unwrap();
+        b.assert_complete();
+    }
+
+    // Stand in for the host's launch receipt while the current-thread runtime still holds the worker job.
+    fn note_worker_started(d: &Daemon, g: &mut Inner, dispatch: &BoardEvent, name: &str) {
+        let id = dispatch.op_id.rsplit_once(':').unwrap().1;
+        let key = format!("codex:{name}");
+        let mut started = g.starting.get(&format!("starting:{id}")).unwrap().clone();
+        started.name = name.into();
+        started.key = key.clone();
+        g.starting.insert(key.clone(), started);
+        d.note_started(g, id, &key);
+    }
+
+    #[tokio::test]
+    async fn newly_launched_single_worker_can_accept_with_review_or_a_blocking_decision() {
+        use BoardTaskState::{Blocked, Done, Review};
+        let mut cfg = Config::default();
+        cfg.new_session.codex = Some(std::env::current_exe().unwrap().display().to_string());
+        for state in [Review, Blocked] {
+            let b = ReleaseBoard::new(test_daemon(cfg.clone()), &[""; 5], 2);
+            b.release(2);
+            let dispatch = b.dispatch(3);
+            assert!(dispatch.op_id.starts_with("stage-dispatch:stage-3:"));
+            assert_eq!(event_field(&dispatch, "assignee"), Some(""));
+            note_worker_started(&b.d, &mut b.d.lock_inner(), &dispatch, "stage-3");
+            let mut post = review_post(&b.id, Some("stage-3"), state, state == Blocked, "claim-and-report");
+            if let BoardRequestAction::Post { task: Some(t), .. } = &mut post {
+                t.assignee = Some(b.d.addr("stage-3"));
+            }
+            b.d.board_action("codex:stage-3".into(), post).unwrap();
+            assert_eq!(b.task(2).state, Done);
+            assert_eq!(b.task(3).state, state);
+        }
+    }
+
+    #[tokio::test]
+    async fn either_parallel_draft_order_closes_the_released_review_only_at_convergence() {
+        use BoardTaskState::{Active, Done, Review};
+        for [first, last] in [[3, 4], [4, 3]] {
+            let b = ReleaseBoard::new(test_daemon(Config::default()), &["", "", "review", "review", ""], 5);
+            b.post(1, Done, false, "plan").unwrap();
+            b.release(2);
+            b.dispatch(3);
+            b.post(first, Review, false, "first-draft").unwrap();
+            assert_eq!(b.task(2).state, Active);
+            b.post(last, Review, false, "last-draft").unwrap();
+            assert_eq!(b.task(2).state, Done);
+            b.post(3, Done, false, "merged").unwrap();
+            b.post(5, Done, false, "pull-request").unwrap();
+            b.assert_complete();
+        }
+    }
+
+    #[tokio::test]
+    async fn bounced_dispatch_or_changed_release_floor_does_not_complete_review() {
+        use BoardTaskState::{Active, Done, Review};
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &[""; 5], 5);
+        let released = b.release(2);
+        b.dispatch(3);
+        b.dispatch(1);
+        b.post(3, Done, false, "late").unwrap();
+        assert_eq!(b.task(2), released);
+
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &["", "", "review", "review", ""], 5);
+        let released = b.release(2);
+        b.dispatch(3);
+        b.post(4, Review, false, "first-draft").unwrap();
+        b.dispatch(1);
+        b.post(3, Review, false, "late-last-draft").unwrap();
+        assert_eq!(b.task(2), released);
+
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &[""; 5], 5);
+        b.release(4);
+        b.dispatch(3);
+        b.post(3, Done, false, "back-to-implementation").unwrap();
+        assert_eq!(b.task(4).state, Active);
+
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &[""; 5], 5);
+        let released = b.release(2);
+        b.dispatch(2);
+        b.dispatch(3);
+        b.post(3, Review, false, "after-redispatch").unwrap();
+        assert_eq!(b.task(2).state, Active);
+        assert_ne!(b.task(2).last_seq, released.last_seq);
+    }
+
+    #[tokio::test]
+    async fn failed_dispatch_and_partial_parallel_launch_keep_the_released_review_open() {
+        use BoardTaskState::{Active, Blocked, Review};
+        let mut cfg = Config::default();
+        cfg.new_session.codex = Some(std::env::current_exe().unwrap().display().to_string());
+        // Stay on the current thread. Control the host launch outcome before a real process runs.
+        let b = ReleaseBoard::new(test_daemon(cfg.clone()), &[""; 5], 2);
+        let released = b.release(2);
+        let error =
+            b.d.board_dispatch(
+                "codex:lead",
+                &b.id,
+                "stage-3".into(),
+                None,
+                "codex".into(),
+                None,
+                String::new(),
+                util::now_ms(),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("non-empty title"));
+        assert_eq!(b.task(2), released);
+        let dispatch = b.dispatch(3);
+        assert_eq!(event_field(&dispatch, "assignee"), Some(""));
+        let fail = |b: &ReleaseBoard, n| {
+            let msg = Message::plain(b.d.addr("terminal"), b.d.addr("all"), format!(r#""task_id": "stage-{n}""#));
+            b.d.on_board_stage_launch_failed(&b.id, &msg, "host launch failed");
+            assert_eq!(b.task(n).state, Blocked);
+        };
+        fail(&b, 3);
+        assert_eq!(b.task(2), released);
+
+        let b = ReleaseBoard::new(test_daemon(cfg), &["", "", "review", "review", ""], 3);
+        b.release(2);
+        b.dispatch(3);
+        b.post(3, Review, false, "only-draft").unwrap();
+        fail(&b, 4);
+        assert!(b.post(4, Review, false, "late-draft").is_err());
+        assert_eq!(b.task(2).state, Active);
+    }
+
+    #[tokio::test]
+    async fn retry_after_partial_release_preserves_convergence_delivery_and_lead_wakeup() {
+        use BoardTaskState::{Active, Done, Review};
+        for parallel_target in [false, true] {
+            let (daemon, dir) = test_daemon_on_disk(Config::default());
+            let mut groups = ["", "prior", "prior", "", ""];
+            if parallel_target {
+                groups[3..].fill("next");
+            }
+            let b = ReleaseBoard::new(daemon, &groups, 5);
+            b.post(1, Done, false, "plan").unwrap();
+            b.dispatch(2);
+            b.post(3, Review, false, "prior-member").unwrap();
+            b.post(2, Review, false, "prior-lead").unwrap();
+            let released = b.release(2);
+            b.dispatch(4);
+            let (worker, state) = if parallel_target {
+                b.post(4, Review, false, "next-lead").unwrap();
+                (5, Review)
+            } else {
+                (4, Done)
+            };
+            // Fail the second release write after the non-lead member has committed.
+            let db = rusqlite::Connection::open(dir.join("network.db")).unwrap();
+            db.execute_batch("CREATE TRIGGER fail_release BEFORE INSERT ON board_events
+                WHEN NEW.op_id LIKE 'release-done:%:stage-2' BEGIN SELECT RAISE(ABORT,'injected release failure'); END;").unwrap();
+            let receipt = || b.post(worker, state, false, "target-receipt");
+            assert!(format!("{:#}", receipt().unwrap_err()).contains("injected release failure"));
+            assert_eq!(b.task(3).state, Done);
+            assert_eq!(b.task(2), released);
+            let recipient = b.d.addr(if parallel_target { "stage-4" } else { "lead" });
+            let wake = || {
+                b.d.lock_inner()
+                    .store
+                    .board_messages(&b.id)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|r| {
+                        r.message.to == recipient
+                            && if parallel_target {
+                                r.message.body.contains("你是本轮主笔")
+                            } else {
+                                r.message.body.contains("target-receipt")
+                            }
+                    })
+                    .count()
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while wake() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+
+            db.execute_batch("DROP TRIGGER fail_release").unwrap();
+            let saved = receipt().unwrap();
+            assert_eq!(receipt().unwrap(), saved);
+            assert_eq!(b.task(2).state, Done);
+            let events = b.d.lock_inner().store.board_events(&b.id, None, None).unwrap();
+            let done: Vec<_> = events
+                .iter()
+                .filter(|e| e.op_id.starts_with("release-done:"))
+                .map(|e| event_field(e, "task_id"))
+                .collect();
+            assert_eq!(done, [Some("stage-3"), Some("stage-2")]);
+            if parallel_target {
+                assert_eq!(b.task(4).state, Active);
+                b.post(4, Done, false, "merged").unwrap();
+            } else {
+                b.post(5, Done, false, "pull-request").unwrap();
+            }
+            b.assert_complete();
+            tokio::task::yield_now().await;
+            assert_eq!(wake(), 1);
+            drop(db);
+            drop(b);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn parallel_first_dispatch_binds_decision_permissions_to_the_launched_sessions_before_claim() {
         let dir = std::env::temp_dir().join(format!("board-parallel-{}", Ulid::generate()));
@@ -4353,13 +4876,7 @@ mod tests {
             assert_eq!(starts.len(), 2);
             // Supply just the host's delivery receipt, exactly as took() does when a new session starts.
             for (ev, name) in starts.iter().zip(["a", "b"]) {
-                let id = ev.op_id.rsplit_once(':').unwrap().1;
-                let key = format!("codex:{name}");
-                let mut started = g.starting.get(&format!("starting:{id}")).unwrap().clone();
-                started.name = name.into();
-                started.key = key.clone();
-                g.starting.insert(key.clone(), started);
-                d.note_started(&g, id, &key);
+                note_worker_started(&d, &mut g, ev, name);
             }
             starts.last().unwrap().seq
         };
