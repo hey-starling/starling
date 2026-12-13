@@ -215,9 +215,9 @@ pub struct BoardDecisionArg {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardArgs {
-    /// Action to perform: "create", "read", "post", "dispatch", "publish_pr", or "archive".
+    /// Action to perform: "create", "read", "post", "dispatch", "publish_pr", "pr_checks", or "archive".
     pub action: String,
-    /// Board id (required for "read", "post", "dispatch", "publish_pr", and "archive").
+    /// Board id (required for "read", "post", "dispatch", "publish_pr", "pr_checks", and "archive").
     #[serde(default)]
     pub board_id: Option<String>,
     /// Board title (required for "create"), stage title (for "dispatch"), or PR title (optional for "publish_pr";
@@ -280,6 +280,10 @@ pub struct BoardArgs {
     /// Optional target base branch for "publish_pr" (defaults to the repository's default branch, e.g. "main").
     #[serde(default)]
     pub base: Option<String>,
+    /// For "pr_checks": maximum seconds to wait in this call until PR CI checks finish or any check fails (default 45,
+    /// max 300; pass 0 to inspect current check status without waiting).
+    #[serde(default)]
+    pub wait_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -532,11 +536,13 @@ impl ReasonNetworkMcp {
         .await
     }
 
-    #[tool(description = "Create, read, post to, dispatch, publish a PR from, or archive a collaboration board \
-                          (`action`: \"create\", \"read\", \"post\", \"dispatch\", \"publish_pr\", or \"archive\"). \
-                          Use \"publish_pr\" to commit the board's shared worktree, push its dedicated branch, and \
-                          create/reuse a GitHub PR from the host daemon (outside host CLI sandboxes). Boards hold \
-                          shared goals, tasks \
+    #[tool(description = "Create, read, post to, dispatch, publish a PR from, check PR CI on, or archive a \
+                          collaboration board (`action`: \"create\", \"read\", \"post\", \"dispatch\", \"publish_pr\", \
+                          \"pr_checks\", or \"archive\"). Use \"publish_pr\" to commit the board's shared worktree, \
+                          push its dedicated branch, and create/reuse a GitHub PR from the host daemon (outside host \
+                          CLI sandboxes). Use \"pr_checks\" to query and wait for GitHub PR CI checks on the board's \
+                          current HEAD commit from the host daemon (call again while `CI_STATE: PENDING` until all \
+                          checks finish). Boards hold shared goals, tasks \
                           (`queued`/`active`/`review`/`blocked`/`done`), and sequential `#seq` notes. Posting to a \
                           board does not wake other agents; use send_message with board_id to wake a teammate.")]
     async fn board(
@@ -544,6 +550,25 @@ impl ReasonNetworkMcp {
         Parameters(a): Parameters<BoardArgs>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        if a.action.trim().eq_ignore_ascii_case("pr_checks") {
+            let key = match self.session_for(&ctx).await {
+                Ok(k) => k,
+                Err(e) => return Ok(failure(e)),
+            };
+            let Some(board_id) = a.board_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                let err = Err(anyhow::anyhow!("board action 'pr_checks' requires 'board_id'"));
+                return Ok(self.finish(&key, err, false, None).await);
+            };
+            let req = Request::Board {
+                key: key.clone(),
+                action: BoardRequestAction::PrChecks { board_id, wait_secs: a.wait_secs },
+            };
+            let got = tokio::select! {
+                r = self.link.call::<String>(req) => r,
+                _ = ctx.ct.cancelled() => return Ok(failure(anyhow::anyhow!("cancelled"))),
+            };
+            return Ok(self.finish(&key, got.map(|t| render::defang(&t)), true, None).await);
+        }
         self.tool_call("board", async {
             let key = self.session_for(&ctx).await?;
             let convert_task = |t: BoardTaskArg| -> Result<BoardTaskUpdate> {
@@ -675,7 +700,7 @@ impl ReasonNetworkMcp {
                     BoardRequestAction::Archive { board_id, archived: a.archived.unwrap_or(true), op_id: a.op_id }
                 }
                 other => anyhow::bail!(
-                    "unsupported board action '{other}': use create, read, post, dispatch, publish_pr, or archive"
+                    "unsupported board action '{other}': use create, read, post, dispatch, publish_pr, pr_checks, or archive"
                 ),
             };
             let (returns_detail, full_bodies) = match &action {

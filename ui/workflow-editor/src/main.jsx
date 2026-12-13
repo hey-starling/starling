@@ -256,14 +256,54 @@ function blocksToSkillMarkdown(name, blocks, lang, legacyIds = false) {
   return lines.join("\n").trim();
 }
 
+function upgradeLegacyGeneratedSkill(raw) {
+  const zhHead = "- 退出条件：仅当完全满足「";
+  const zhTail =
+    "」且无需修改时才标 `done` 跳出循环；只要评审/检查发现任何需修改、收窄或补充的问题，必须标 `blocked` 并列出修改清单，由调度者再次 `board(dispatch)` 循环第一步把意见发回**原会话**修改后再审。";
+  const enHead = '- Exit condition: mark `done` and leave loop only when "';
+  const enTail =
+    '" holds with no further changes needed; otherwise mark `blocked` with a revision list so the orchestrator re-dispatches the first stage in its **existing session** before re-reviewing.';
+
+  return String(raw || "")
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith(zhHead) && trimmed.endsWith(zhTail)) {
+        const cond = trimmed.slice(zhHead.length, trimmed.length - zhTail.length);
+        return `- 退出条件：满足「${cond}」（核心需求已覆盖且无明显新 bug）时即标 \`done\` 跳出循环，细枝末节或非阻塞建议仅记录不打回；仅当存在必须修改的核心问题或需主人拍板的分叉时才标 \`blocked\`（无分叉硬伤给出源码级修改路径由调度者发回**原会话**修改，需主人拍板的分叉直接在同次 \`board(post)\` 附带 \`decision\` 交主人决定）。`;
+      }
+      if (trimmed.startsWith(enHead) && trimmed.endsWith(enTail)) {
+        const cond = trimmed.slice(enHead.length, trimmed.length - enTail.length);
+        return `- Exit condition: mark \`done\` and leave loop once "${cond}" is met (core requirements satisfied with no clear new bugs; note minor suggestions without blocking); mark \`blocked\` only for must-fix core issues or forks needing owner decision (give codebase-verified fix paths for clear bugs so the orchestrator re-dispatches the **existing session**, or attach \`decision\` in the same \`board(post)\` when owner input is needed).`;
+      }
+      return line
+        .replaceAll("调用 `ask_user` 停下等主人人工决定", "在看板发布 `decision` 决策卡停下等主人决定")
+        .replaceAll("call `ask_user` and pause for owner decision", "post a board `decision` card and pause for owner decision")
+        .replaceAll(
+          "先调用 `ask_user` 请主人确认，再继续下一步。",
+          '调用 `board(action: "post", ..., decision: {"items": [...]})` 在看板请主人确认，再继续下一步。'
+        )
+        .replaceAll(
+          "call `ask_user` for owner approval before continuing.",
+          'call `board(action: "post", ..., decision: {"items": [...]})` for owner approval on the board before continuing.'
+        );
+    })
+    .join("\n");
+}
+
 function savedCustomSkill(workflow, initialBlocks) {
   const saved = workflow?.skill?.trim();
   if (!saved || !parseLayout(workflow.layout)?.blocks?.length) return saved || "";
-  // Older canvas templates used their drag IDs in generated Markdown.
+  const blocks = initialBlocks || workflowToBlocks(workflow, "zh");
+  const upgraded = upgradeLegacyGeneratedSkill(saved).trim();
+  // Older canvas templates used their drag IDs or pre-decision loop phrasing in generated Markdown.
   const generated = ["zh", "en"].some((language) =>
-    [false, true].some((legacy) => saved === blocksToSkillMarkdown(workflow.name, initialBlocks, language, legacy))
+    [false, true].some((legacy) => {
+      const candidate = blocksToSkillMarkdown(workflow.name, blocks, language, legacy);
+      return saved === candidate || upgraded === candidate;
+    })
   );
-  return generated ? "" : saved;
+  return generated ? "" : upgraded;
 }
 
 function blocksToPayload(id, name, blocks, lang, customSkill) {
@@ -527,9 +567,17 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
   const [customSkill, setCustomSkill] = useState(() => savedCustomSkill(workflow, initialBlocks));
   const localNames = useMemo(() => localSkills.map(({ name }) => name), [localSkills]);
   // Keep the original names in the draft so undo can restore an unavailable Skill.
-  const [draftBlocks, setBlocks] = useState(() =>
+  const [draftBlocks, setDraftBlocks] = useState(() =>
     mapWorkflowStages(initialBlocks, (stage) => restoreSkillMentions(stage, localNames))
   );
+  // Any structural or stage edit on the canvas invalidates a stale custom Skill override so saving reflects the canvas.
+  const setBlocks = useCallback((updater) => {
+    setDraftBlocks((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      if (next !== prev) setCustomSkill("");
+      return next;
+    });
+  }, []);
   const blocks = useMemo(() => syncBlockSkills(draftBlocks, localNames), [draftBlocks, localNames]);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
@@ -908,6 +956,7 @@ function WorkflowCanvasApp({ workflow, allWorkflows, hostModels, localSkills = [
               placeholder={tr("工作流名称（如：常规开发流程）", "Workflow name")}
               onChange={(e) => {
                 setWfName(e.target.value);
+                setCustomSkill("");
                 if (saveErr) setSaveErr("");
               }}
             />
@@ -1517,8 +1566,8 @@ export function unmount(container) {
   }
 }
 
-export { blocksToSkillMarkdown };
+export { blocksToSkillMarkdown, savedCustomSkill, blocksToPayload, workflowToBlocks };
 
 if (typeof window !== "undefined") {
-  window.PeerlyWorkflowCanvas = { mount, unmount, blocksToSkillMarkdown };
+  window.PeerlyWorkflowCanvas = { mount, unmount, blocksToSkillMarkdown, savedCustomSkill, blocksToPayload, workflowToBlocks };
 }
