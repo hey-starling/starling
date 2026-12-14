@@ -4195,13 +4195,6 @@ dialog::backdrop {
   margin: 0 0 12px;
 }
 
-.board-decision-images-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
 .board-decision-images .board-event-images {
   margin-top: 0;
 }

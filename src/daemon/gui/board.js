@@ -875,39 +875,19 @@ function renderBoardImageThumbsHtml(boardId, files, esc) {
     .join("");
 }
 
-function collectDecisionImages(events, decisionSeq, refSeq) {
-  if (!Array.isArray(events) || events.length === 0) return { files: [], sourceSeq: null };
-  const bySeq = new Map();
-  for (const ev of events) {
-    if (ev && Number(ev.seq || 0) > 0) bySeq.set(Number(ev.seq), ev);
-  }
+function collectDecisionImages(events, decisionSeq) {
+  if (!Array.isArray(events) || events.length === 0 || !decisionSeq) return [];
+  const target = Number(decisionSeq);
+  const ev = events.find((item) => item && Number(item.seq || 0) === target);
+  if (!ev || !Array.isArray(ev.files)) return [];
   const seen = new Set();
   const files = [];
-  let sourceSeq = null;
-  const pushFrom = (ev) => {
-    if (!ev || !Array.isArray(ev.files)) return false;
-    let added = false;
-    for (const file of ev.files) {
-      if (!isBoardImageFile(file) || seen.has(file.hash)) continue;
-      seen.add(file.hash);
-      files.push(file);
-      added = true;
-    }
-    if (added && sourceSeq == null) sourceSeq = Number(ev.seq || 0) || null;
-    return added;
-  };
-  if (decisionSeq) pushFrom(bySeq.get(Number(decisionSeq)));
-  if (refSeq) pushFrom(bySeq.get(Number(refSeq)));
-  if (files.length === 0) {
-    const ceiling = Number(decisionSeq || refSeq || 0);
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i];
-      const seq = Number(ev?.seq || 0);
-      if (ceiling > 0 && seq > ceiling) continue;
-      if (pushFrom(ev)) break;
-    }
+  for (const file of ev.files) {
+    if (!isBoardImageFile(file) || seen.has(file.hash)) continue;
+    seen.add(file.hash);
+    files.push(file);
   }
-  return { files, sourceSeq };
+  return files;
 }
 
 function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
@@ -926,6 +906,8 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
       const seq = Number(pending.seq || 0);
       const decisionSeq = seq > 0 ? seq : null;
       const refSeq = pending.ref_seq ? Number(pending.ref_seq) : null;
+      const decisionEv = decisionSeq ? events.find((ev) => ev && Number(ev.seq || 0) === decisionSeq) : null;
+      const decisionSummary = decisionEv?.body ? splitBoardSummaryBody(decisionEv.body).summary : "";
       return {
         mode: "deck",
         key: `${boardId}:${seq}`,
@@ -933,18 +915,24 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
         decisionSeq,
         refSeq,
         taskId: pending.task_id || "",
-        images: collectDecisionImages(events, decisionSeq, refSeq),
-        items: rawItems.map((it, idx) => ({
-          id: String(it?.id || `q-${idx + 1}`),
-          title: String(it?.title || "").trim(),
-          context: String(it?.context || "").trim(),
-          options: (Array.isArray(it?.options) ? it.options : []).map((opt, oi) => ({
-            id: String(opt?.id || `opt-${oi + 1}`),
-            label: String(opt?.label || "").trim(),
-            description: String(opt?.description || "").trim(),
-            recommended: Boolean(opt?.recommended),
-          })),
-        })),
+        images: collectDecisionImages(events, decisionSeq),
+        items: rawItems.map((it, idx) => {
+          const title = String(it?.title || "").trim();
+          const rawContext = String(it?.context || "").trim();
+          const context =
+            rawContext || (rawItems.length === 1 && decisionSummary && decisionSummary !== title ? decisionSummary : "");
+          return {
+            id: String(it?.id || `q-${idx + 1}`),
+            title,
+            context,
+            options: (Array.isArray(it?.options) ? it.options : []).map((opt, oi) => ({
+              id: String(opt?.id || `opt-${oi + 1}`),
+              label: String(opt?.label || "").trim(),
+              description: String(opt?.description || "").trim(),
+              recommended: Boolean(opt?.recommended),
+            })),
+          };
+        }),
       };
     }
   }
@@ -967,23 +955,18 @@ function isDecisionItemAnswered(item, answer) {
 function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
   if (!decisionView) return "";
   const busy = Boolean(draft?.busy);
-  const refSeqHtml = decisionView.refSeq
-    ? `<button type="button" class="board-seq-anchor board-decision-ref" data-board-seq="${decisionView.refSeq}">#${decisionView.refSeq}</button>`
+  const anchorSeq = decisionView.decisionSeq || decisionView.refSeq;
+  const refSeqHtml = anchorSeq
+    ? `<button type="button" class="board-seq-anchor board-decision-ref" data-board-seq="${anchorSeq}">#${anchorSeq}</button>`
     : "";
 
   const decisionImageThumbs = renderBoardImageThumbsHtml(
     decisionView.boardId,
-    decisionView.images?.files,
+    decisionView.images,
     esc,
   );
-  const imageSourceSeq = decisionView.images?.sourceSeq;
-  const imageSourceHtml =
-    imageSourceSeq && imageSourceSeq !== decisionView.decisionSeq && imageSourceSeq !== decisionView.refSeq
-      ? `<button type="button" class="board-seq-anchor board-decision-images-source" data-board-seq="${imageSourceSeq}">#${imageSourceSeq}</button>`
-      : "";
   const decisionImagesHtml = decisionImageThumbs
     ? `<div class="board-decision-images" data-decision-images="1">
-        ${imageSourceHtml ? `<div class="board-decision-images-head">${imageSourceHtml}</div>` : ""}
         <div class="board-event-images">${decisionImageThumbs}</div>
       </div>`
     : "";
@@ -1132,7 +1115,7 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
       </div>
       <div class="board-decision-item-head">
         <h3 class="board-decision-item-title">${renderSeqBody(curItem.title, esc)}</h3>
-        ${curItem.context ? `<p class="board-decision-item-context">${renderSeqBody(curItem.context, esc)}</p>` : ""}
+        ${curItem.context ? `<div class="board-decision-item-context">${renderBoardMarkdown(curItem.context, esc)}</div>` : ""}
       </div>
       ${decisionImagesHtml}
       <div class="board-decision-options">
