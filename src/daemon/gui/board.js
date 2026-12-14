@@ -874,39 +874,19 @@ function renderBoardImageThumbsHtml(boardId, files, esc) {
     .join("");
 }
 
-function collectDecisionImages(events, decisionSeq, refSeq) {
-  if (!Array.isArray(events) || events.length === 0) return { files: [], sourceSeq: null };
-  const bySeq = new Map();
-  for (const ev of events) {
-    if (ev && Number(ev.seq || 0) > 0) bySeq.set(Number(ev.seq), ev);
-  }
+function collectDecisionImages(events, decisionSeq) {
+  if (!Array.isArray(events) || events.length === 0 || !decisionSeq) return [];
+  const target = Number(decisionSeq);
+  const ev = events.find((item) => item && Number(item.seq || 0) === target);
+  if (!ev || !Array.isArray(ev.files)) return [];
   const seen = new Set();
   const files = [];
-  let sourceSeq = null;
-  const pushFrom = (ev) => {
-    if (!ev || !Array.isArray(ev.files)) return false;
-    let added = false;
-    for (const file of ev.files) {
-      if (!isBoardImageFile(file) || seen.has(file.hash)) continue;
-      seen.add(file.hash);
-      files.push(file);
-      added = true;
-    }
-    if (added && sourceSeq == null) sourceSeq = Number(ev.seq || 0) || null;
-    return added;
-  };
-  if (decisionSeq) pushFrom(bySeq.get(Number(decisionSeq)));
-  if (refSeq) pushFrom(bySeq.get(Number(refSeq)));
-  if (files.length === 0) {
-    const ceiling = Number(decisionSeq || refSeq || 0);
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i];
-      const seq = Number(ev?.seq || 0);
-      if (ceiling > 0 && seq > ceiling) continue;
-      if (pushFrom(ev)) break;
-    }
+  for (const file of ev.files) {
+    if (!isBoardImageFile(file) || seen.has(file.hash)) continue;
+    seen.add(file.hash);
+    files.push(file);
   }
-  return { files, sourceSeq };
+  return files;
 }
 
 function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
@@ -932,7 +912,7 @@ function resolveBoardDecisionView(detail, isArchived, sandboxNetBlock) {
         decisionSeq,
         refSeq,
         taskId: pending.task_id || "",
-        images: collectDecisionImages(events, decisionSeq, refSeq),
+        images: collectDecisionImages(events, decisionSeq),
         items: rawItems.map((it, idx) => ({
           id: String(it?.id || `q-${idx + 1}`),
           title: String(it?.title || "").trim(),
@@ -972,17 +952,11 @@ function renderBoardDecisionPanelHtml(decisionView, draft, esc) {
 
   const decisionImageThumbs = renderBoardImageThumbsHtml(
     decisionView.boardId,
-    decisionView.images?.files,
+    decisionView.images,
     esc,
   );
-  const imageSourceSeq = decisionView.images?.sourceSeq;
-  const imageSourceHtml =
-    imageSourceSeq && imageSourceSeq !== decisionView.decisionSeq && imageSourceSeq !== decisionView.refSeq
-      ? `<button type="button" class="board-seq-anchor board-decision-images-source" data-board-seq="${imageSourceSeq}">#${imageSourceSeq}</button>`
-      : "";
   const decisionImagesHtml = decisionImageThumbs
     ? `<div class="board-decision-images" data-decision-images="1">
-        ${imageSourceHtml ? `<div class="board-decision-images-head">${imageSourceHtml}</div>` : ""}
         <div class="board-event-images">${decisionImageThumbs}</div>
       </div>`
     : "";

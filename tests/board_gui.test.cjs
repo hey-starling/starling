@@ -1733,13 +1733,14 @@ test("a poll that started before submission cannot restore the answered card", a
   assert.equal(client.view().detail.board.head_seq, 8);
 });
 
-test("decision panel surfaces image previews from decision event, ref_seq, or latest prior image floor", () => {
+test("decision panel only surfaces image previews attached to the decision event itself", () => {
   const mod = loadBoardContext("zh");
   const hash1 = "a".repeat(64);
   const hash2 = "b".repeat(64);
   const hash3 = "c".repeat(64);
+  const hash4 = "d".repeat(64);
 
-  // 1. Decision event itself carries images + ref_seq carries overlapping & distinct images (deduplicated by hash)
+  // 1. Decision event itself carries images (deduplicated by hash, non-images ignored); distinct images on ref_seq stay out of the decision card.
   const detailDirect = {
     board: { board_id: "b-img-1", title: "UI 方案", state: "active" },
     tasks: [{ task_id: "stage-1", title: "出方案", state: "blocked" }],
@@ -1750,7 +1751,7 @@ test("decision panel surfaces image previews from decision event, ref_seq, or la
         kind: "task_upsert",
         body: "方案初稿",
         files: [
-          { name: "ui-preview-1.png", hash: hash1 },
+          { name: "ref-only.png", hash: hash4 },
           { name: "notes.md", hash: hash3 },
         ],
         created_at: 1000,
@@ -1762,7 +1763,9 @@ test("decision panel surfaces image previews from decision event, ref_seq, or la
         body: "请选择界面方案",
         files: [
           { name: "ui-preview-1.png", hash: hash1 },
+          { name: "ui-preview-1-dup.png", hash: hash1 },
           { name: "ui-preview-2.webp", hash: hash2 },
+          { name: "notes.md", hash: hash3 },
         ],
         control: {
           question: "请确认两张界面图",
@@ -1786,9 +1789,55 @@ test("decision panel surfaces image previews from decision event, ref_seq, or la
   assert.equal((directPanel.match(/data-board-action="preview-image"/g) || []).length, 2);
   assert.match(directPanel, new RegExp(`/api/boards/b-img-1/files/${hash1}`));
   assert.match(directPanel, new RegExp(`/api/boards/b-img-1/files/${hash2}`));
+  assert.doesNotMatch(directPanel, new RegExp(`/api/boards/b-img-1/files/${hash4}`));
   assert.doesNotMatch(directPanel, /notes\.md/);
 
-  // 2. Neither decision nor ref_seq carries images, falls back to the latest prior floor with images
+  // 2. ref_seq carries proposal UI previews while the decision event itself carries none (e.g. backend/flow question):
+  //    the decision card omits images, while the #7 timeline row still renders its own image previews.
+  const detailRefOnly = {
+    board: { board_id: "b-img-ref", title: "流程决策", state: "active" },
+    tasks: [{ task_id: "stage-2", title: "方案 Review", state: "blocked" }],
+    events: [
+      {
+        seq: 7,
+        author_addr: "chunlin/agy-1",
+        kind: "task_upsert",
+        body: "修订方案",
+        files: [
+          { name: "ui-preview-1.png", hash: hash1 },
+          { name: "ui-preview-2.png", hash: hash2 },
+        ],
+        created_at: 1000,
+      },
+      {
+        seq: 9,
+        author_addr: "chunlin/codex-rev",
+        kind: "decision",
+        body: "后端修正流向确认",
+        control: {
+          question: "这两处修正如何进入后续工作？",
+          ref_seq: 7,
+          options: [{ id: "opt-1", label: "带着修正进入实现", recommended: true }],
+        },
+        created_at: 2000,
+      },
+    ],
+    pending_decision: {
+      seq: 9,
+      ref_seq: 7,
+      task_id: "stage-2",
+      question: "这两处修正如何进入后续工作？",
+      options: [{ id: "opt-1", label: "带着修正进入实现", recommended: true }],
+    },
+  };
+  const refOnlyHtml = mod.renderBoardDetailHtml(detailRefOnly);
+  const refOnlyPanel = refOnlyHtml.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
+  assert.doesNotMatch(refOnlyPanel, /data-decision-images="1"/);
+  assert.equal((refOnlyPanel.match(/data-board-action="preview-image"/g) || []).length, 0);
+  const seq7Row = refOnlyHtml.match(/<article[^>]*id="board-seq-7"[\s\S]*?<\/article>/)?.[0] || "";
+  assert.equal((seq7Row.match(/data-board-action="preview-image"/g) || []).length, 2);
+
+  // 3. Earlier floor carries images, neither ref_seq nor decision carries images: decision panel omits images.
   const detailPrior = {
     board: { board_id: "b-img-2", title: "UI 方案", state: "active" },
     tasks: [{ task_id: "stage-1", title: "出方案", state: "blocked" }],
@@ -1834,18 +1883,7 @@ test("decision panel surfaces image previews from decision event, ref_seq, or la
   };
   const priorHtml = mod.renderBoardDetailHtml(detailPrior);
   const priorPanel = priorHtml.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
-  assert.match(priorPanel, /data-decision-images="1"/);
-  assert.match(priorPanel, /data-board-seq="3"/);
-  assert.equal((priorPanel.match(/data-board-action="preview-image"/g) || []).length, 2);
-
-  // 3. No images on the board at all: decision panel omits the image container
-  const detailNoImg = {
-    ...detailPrior,
-    events: detailPrior.events.filter((ev) => ev.seq !== 3),
-  };
-  const noImgHtml = mod.renderBoardDetailHtml(detailNoImg);
-  const noImgPanel = noImgHtml.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
-  assert.doesNotMatch(noImgPanel, /data-decision-images="1"/);
+  assert.doesNotMatch(priorPanel, /data-decision-images="1"/);
 });
 
 test("workflow canvas skill compiler routes loop limits and stage confirmations through board decision without ask_user", () => {
