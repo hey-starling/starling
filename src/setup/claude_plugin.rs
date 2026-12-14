@@ -546,16 +546,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_record_that_cant_be_updated_isnt_a_failed_setup() {
-        use std::os::unix::fs::PermissionsExt;
         let d = std::env::temp_dir().join(format!("rn-plugin-record-{}", ulid::Ulid::generate()));
         std::fs::create_dir_all(&d).unwrap();
         let bin = d.join("claude");
-        std::fs::write(
+        crate::util::write_test_executable(
             &bin,
             "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\ncase \"$1 $2\" in\n  \"plugin list\") echo '[{\"id\":\"starling@starling\",\"version\":\"1.0.9\",\"enabled\":true}]' ;;\n  \"plugin update\") echo '{\"outcome\":\"failed\",\"failureCode\":\"marketplace_unreachable\"}'; exit 1 ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         // Run once before it is timed: macOS checks a new program the first time it runs, which can take longer than
         // `CLAUDE_WAIT` while many are (as `daemon::first_run` does for the daemon's tests).
         let warm = std::process::Command::new(&bin).arg("--warm").status();

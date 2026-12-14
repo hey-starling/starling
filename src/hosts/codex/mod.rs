@@ -668,7 +668,7 @@ mod tests {
         let bin_dir = f.0.join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let codex_exe = bin_dir.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(std::env::current_exe().unwrap(), &codex_exe).unwrap();
+        crate::util::copy_test_exe(&std::env::current_exe().unwrap(), &codex_exe);
         let child = ChildGuard(
             std::process::Command::new(&codex_exe)
                 .args(["--ignored", "--exact", "util::tests::runs_until_killed"])

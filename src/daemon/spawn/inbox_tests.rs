@@ -312,8 +312,7 @@ async fn message_click_poll_does_not_retry_a_failed_launch() {
     assert!(!runs.join("args1").exists(), "a status poll is not a new human click");
     // The CLI is now usable. Only a fresh human click retries the failed handoff.
     let repaired = bin.with_extension("repaired");
-    std::fs::write(&repaired, std::fs::read_to_string(&bin).unwrap().replace("exit 1", ANNOUNCE)).unwrap();
-    util::chmod(&repaired, 0o755).unwrap();
+    util::write_test_executable(&repaired, &std::fs::read_to_string(&bin).unwrap().replace("exit 1", ANNOUNCE));
     std::fs::rename(repaired, &bin).unwrap();
     d.message_open(&msg.id, None, true).await.unwrap();
     ran_with(&runs, 1).await;

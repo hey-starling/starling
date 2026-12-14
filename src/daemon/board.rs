@@ -4326,16 +4326,7 @@ mod tests {
     async fn first_stage_and_initial_lead_receive_a_readable_screenshot_path() {
         let (d, dir) = test_workflow_daemon(Config::default());
         let fake = dir.join("capture-claude");
-        let script = "#!/bin/sh\ncat > \"$0.tmp\" && mv \"$0.tmp\" \"$0.prompt\"\n";
-        assert!(
-            std::process::Command::new("sh")
-                .args(["-c", "printf '%s' \"$2\" > \"$1\" && chmod 700 \"$1\"", "sh"])
-                .arg(&fake)
-                .arg(script)
-                .status()
-                .unwrap()
-                .success()
-        );
+        crate::util::write_test_executable(&fake, "#!/bin/sh\ncat > \"$0.tmp\" && mv \"$0.tmp\" \"$0.prompt\"\n");
         let mut cfg = (*d.cfg()).clone();
         let project = crate::config::Project::at(dir.display().to_string());
         cfg.projects = vec![project.clone()];
@@ -5048,8 +5039,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("board-wf-skill-{}", Ulid::generate()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_codex = dir.join("fake-codex");
-        std::fs::write(&fake_codex, "#!/bin/sh\nexit 0\n").unwrap();
-        crate::util::chmod(&fake_codex, 0o755).unwrap();
+        crate::util::write_test_executable(&fake_codex, "#!/bin/sh\nexit 0\n");
 
         let mut p = crate::config::Project::at(dir.display().to_string());
         p.name = Some("reason".into());
@@ -6134,8 +6124,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("board-scope-guard-{}", Ulid::generate()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_codex = dir.join("fake-codex");
-        std::fs::write(&fake_codex, "#!/bin/sh\nexit 0\n").unwrap();
-        crate::util::chmod(&fake_codex, 0o755).unwrap();
+        crate::util::write_test_executable(&fake_codex, "#!/bin/sh\nexit 0\n");
 
         let mut p = crate::config::Project::at(dir.display().to_string());
         p.name = Some("reason".into());
@@ -6253,12 +6242,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let args_log = dir.join("codex-args.log");
         let fake_codex = dir.join("fake-codex");
-        std::fs::write(
+        crate::util::write_test_executable(
             &fake_codex,
-            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n", args_log.display()),
-        )
-        .unwrap();
-        crate::util::chmod(&fake_codex, 0o755).unwrap();
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n", args_log.display()),
+        );
 
         let mut p = crate::config::Project::at(dir.display().to_string());
         p.name = Some("reason".into());
@@ -6591,8 +6578,7 @@ mod tests {
 
         // 2. Asynchronous launch failure: stage-1 starts Active, then transitions to Blocked with error on spawn failure.
         let fake_codex = dir.join("fake-codex");
-        std::fs::write(&fake_codex, "#!/bin/sh\nexit 0\n").unwrap();
-        crate::util::chmod(&fake_codex, 0o755).unwrap();
+        crate::util::write_test_executable(&fake_codex, "#!/bin/sh\nexit 0\n");
         let mut p_async = crate::config::Project::at(dir.display().to_string());
         p_async.name = Some("reason".into());
         let workflows = vec![crate::config::Workflow {
@@ -6767,18 +6753,7 @@ mod tests {
             "#!/bin/sh\nSTATE=\"{}\"\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then\n  if [ -f \"$STATE\" ]; then\n    printf '{{\"url\":\"https://github.com/org/repo/pull/99\",\"state\":\"OPEN\"}}\\n'\n    exit 0\n  fi\n  exit 1\nfi\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"create\" ]; then\n  touch \"$STATE\"\n  echo 'https://github.com/org/repo/pull/99'\n  exit 0\nfi\nexit 1\n",
             state.display()
         );
-        // Write executable script via child process to avoid Linux ETXTBSY.
-        let write_ok = std::process::Command::new("sh")
-            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh", &gh.display().to_string()])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut c| {
-                use std::io::Write;
-                c.stdin.take().unwrap().write_all(script.as_bytes())?;
-                c.wait()
-            })
-            .unwrap();
-        assert!(write_ok.success());
+        crate::util::write_test_executable(&gh, &script);
 
         let (url1, created1) =
             ensure_github_pr(&dir, &gh.display().to_string(), "starling/a840cead", "main", "Title", "Body").unwrap();
@@ -7652,18 +7627,7 @@ mod tests {
             count_file.display(),
             mode_file.display()
         );
-        // Write executable fake script via child process to avoid Linux ETXTBSY.
-        let write_ok = std::process::Command::new("sh")
-            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh", &gh.display().to_string()])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut c| {
-                use std::io::Write;
-                c.stdin.take().unwrap().write_all(script.as_bytes())?;
-                c.wait()
-            })
-            .unwrap();
-        assert!(write_ok.success());
+        crate::util::write_test_executable(&gh, &script);
 
         let target = WorktreeCiTarget {
             branch: "starling/n4wkm9fb".into(),

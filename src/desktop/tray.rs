@@ -1268,15 +1268,13 @@ mod mac {
                 let folder = std::env::temp_dir().join(format!("rn-click-{}", ulid::Ulid::generate()));
                 std::fs::create_dir(&folder).unwrap();
                 let program = folder.join("fake-open");
-                std::fs::write(
+                util::write_test_executable(
                     &program,
-                    format!(
+                    &format!(
                         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\nexit {}\n",
                         if fail { 7 } else { 0 }
                     ),
-                )
-                .unwrap();
-                util::chmod(&program, 0o700).unwrap();
+                );
                 let socket = folder.join("ipc.sock");
                 let listener = tokio::net::UnixListener::bind(&socket).unwrap();
                 let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -1451,8 +1449,7 @@ mod mac {
             let desktop = folder.join("antigravity");
             std::fs::create_dir_all(&desktop).unwrap();
             let program = folder.join("fake-open");
-            std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n").unwrap();
-            util::chmod(&program, 0o700).unwrap();
+            util::write_test_executable(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n");
 
             let id = "11111111-1111-4111-8111-111111111111";
             let cli_target = SessionWindow {

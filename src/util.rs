@@ -728,6 +728,53 @@ pub fn running_child() -> std::process::Child {
         .unwrap()
 }
 
+/// Writes an executable test script through a child process on Unix so this multi-threaded test runner never holds a
+/// writable file descriptor on `path` (preventing Linux/macOS `ETXTBSY` when another parallel test thread forks).
+#[cfg(test)]
+pub fn write_test_executable(path: &std::path::Path, body: &str) {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success(), "failed to write executable {}", path.display());
+    }
+    #[cfg(windows)]
+    {
+        std::fs::write(path, body).unwrap();
+    }
+}
+
+/// Copies an executable binary for a test through a child process on Unix so this multi-threaded test runner never
+/// holds a writable file descriptor on `dst` (preventing Linux/macOS `ETXTBSY` under parallel `cargo test`).
+#[cfg(test)]
+pub fn copy_test_exe(src: &std::path::Path, dst: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        let status = std::process::Command::new("sh")
+            .args(["-c", r#"cp "$1" "$2" && chmod 755 "$2""#, "sh"])
+            .arg(src)
+            .arg(dst)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to copy {} -> {}", src.display(), dst.display());
+    }
+    #[cfg(windows)]
+    {
+        std::fs::copy(src, dst).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// This process's start, by the system's record: before now, and (a test run being short) not long before. A child
