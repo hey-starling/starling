@@ -386,6 +386,7 @@ impl Gui {
                 | Request::BoardDetail { .. }
                 | Request::BoardStart { .. }
                 | Request::BoardAdvance { .. }
+                | Request::BoardComment { .. }
                 | Request::BoardDecide { .. }
                 | Request::BoardRecoverAuth { .. }
                 | Request::Board { action: BoardRequestAction::Archive { .. }, .. }
@@ -914,6 +915,43 @@ mod tests {
         assert_eq!(gui.request(&d, call(&opened[0].0, &opened[0].1)).await.status(), StatusCode::OK);
         assert_eq!(gui.request(&d, call(&opened[2].0, &opened[2].1)).await.status(), StatusCode::UNAUTHORIZED);
     }
+    #[tokio::test]
+    async fn desktop_comment_only_appends_an_owner_post_on_an_open_board() {
+        let gui = Gui::new(41234);
+        let d = Arc::new(super::super::test_daemon(Default::default()));
+        let (cookie, csrf) = login(&gui, &d).await;
+        let created = d
+            .board_action(
+                "cli:terminal".into(),
+                BoardRequestAction::Create { title: "Review".into(), goal: String::new(), tasks: vec![], op_id: None },
+            )
+            .unwrap();
+        let bid = created["board"]["board_id"].as_str().unwrap();
+        let payload = json!({"id":1,"op":"board_comment","board_id":bid,"body":"  question  "}).to_string();
+        let send = || gui.request(&d, req("POST", "/api", Some(&cookie), Some(&csrf), &payload));
+        let res = send().await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let reply: Reply = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert!(reply.ok, "{:?}", reply.error);
+        let detail: BoardDetail = serde_json::from_value(reply.result.unwrap()).unwrap();
+        let note = detail.events.last().unwrap();
+        assert_eq!(note.kind, BoardEventKind::Post);
+        assert_eq!(note.author_addr, d.addr("terminal"));
+        assert!(note.op_id.starts_with("owner-note:"));
+        assert_eq!(note.body, "question");
+        assert!(note.control.is_none());
+        assert!(d.board_comment(bid, "   ").is_err());
+        d.board_action(
+            "cli:terminal".into(),
+            BoardRequestAction::Archive { board_id: bid.into(), archived: true, op_id: None },
+        )
+        .unwrap();
+        let reply: Reply =
+            serde_json::from_slice(&send().await.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert!(!reply.ok);
+        assert_eq!(d.board_detail(bid).unwrap().board.head_seq, note.seq + 1);
+    }
+
     #[tokio::test]
     async fn http_api_uses_the_daemon_envelope_and_allowlist() {
         let gui = Gui::new(41234);

@@ -123,6 +123,7 @@ function formatTaskStateLabel(state) {
 
 function formatEventStageOrKindLabel(ev, tasks = []) {
   const kind = String(ev?.kind || "").toLowerCase();
+  if (kind === "post" && ev.op_id?.startsWith("owner-note:")) return boardT("补充要求", "Owner note");
   if (kind === "board_meta") return boardT("看板信息", "Board info");
   if (kind === "archive") return boardT("归档变更", "Archive");
   if (kind === "decision") return boardT("决策请求", "Decision");
@@ -1174,6 +1175,40 @@ function renderDecisionTimelineOptionsHtml(ev, esc) {
   return "";
 }
 
+function boardCommentCopy(detail) {
+  const send = boardT("发送", "Send");
+  if (detail.has_running_stage) {
+    return {
+      button: boardT("排队发送", "Queue"),
+      hint: boardT("立即写入黑板，本阶段结束后交给调度者。", "Posted now and sent to the lead when this stage ends."),
+    };
+  }
+  if (!detail.workflow) {
+    return { button: send, hint: boardT("发送后立即写入黑板。", "Posts directly to the board.") };
+  }
+  return {
+    button: send,
+    hint: detail.pending_decision
+      ? boardT("立即交给调度者答疑，保留上方决策卡。", "Sent to the lead now. The decision stays open.")
+      : boardT("发送后立即交给调度者。", "Sent to the lead immediately."),
+  };
+}
+
+function renderBoardCommentHtml(detail, draft, esc) {
+  const { button, hint } = boardCommentCopy(detail);
+  const label = boardT("补充要求", "Owner note");
+  return `
+    <div class="board-comment">
+      <textarea rows="2" data-board-comment="${esc(detail.board?.board_id || detail.board_id || "")}"
+        aria-label="${esc(label)}" aria-describedby="board-comment-hint"
+        placeholder="${esc(boardT("补充要求、提出问题或建议修改…", "Add a requirement, ask a question or suggest a change…"))}"${draft?.busy ? " disabled" : ""}>${esc(draft?.body || "")}</textarea>
+      <div class="board-comment-footer">
+        <span id="board-comment-hint">${esc(hint)}</span>
+        <button type="button" class="primary" data-board-action="comment"${draft?.busy || !draft?.body?.trim() ? " disabled" : ""}>${esc(button)}</button>
+      </div>
+    </div>`;
+}
+
 function renderBoardDetailHtml(
   detail,
   {
@@ -1184,6 +1219,7 @@ function renderBoardDetailHtml(
     sandboxNetModal = null,
     recoveringAuth = false,
     decisionDrafts = null,
+    commentDraft = null,
   } = {},
   esc = boardDefaultEsc,
   now = Date.now(),
@@ -1445,6 +1481,7 @@ function renderBoardDetailHtml(
         <h2>${esc(boardT("黑板记录 (#seq)", "Blackboard (#seq)"))}</h2>
         <span class="board-group-count">${visibleEvents.length}</span>
       </div>
+      ${isArchived ? "" : renderBoardCommentHtml(detail, commentDraft, esc)}
       <div class="board-timeline">${eventsHtml}</div>
     </section>
     ${
@@ -1642,6 +1679,17 @@ function createBoardClient({ call, onUpdate }) {
     return res;
   }
 
+  async function commentBoard(boardId, body) {
+    if (!boardId || !body.trim()) return null;
+    const res = await call("board_comment", { board_id: boardId, body: body.trim() });
+    if (res && canApplyDetail(boardId, res)) {
+      state.detail = res;
+      emit();
+    }
+    await refreshList();
+    return res;
+  }
+
   async function decideBoard({
     boardId,
     decisionSeq = null,
@@ -1694,6 +1742,7 @@ function createBoardClient({ call, onUpdate }) {
     toggleEventExpanded,
     startBoard,
     advanceBoard,
+    commentBoard,
     decideBoard,
     recoverBoardAuth,
   };
@@ -1749,6 +1798,24 @@ function mountBoard({
   let recoveringAuth = false;
   const dismissedSandboxPrompts = new Set();
   const decisionDrafts = new Map();
+  const commentDrafts = new Map();
+
+  async function submitComment() {
+    const boardId = current?.selectedId;
+    const draft = commentDrafts.get(boardId);
+    if (!draft?.body.trim() || draft.busy || current.detail?.board?.state === "archived") return;
+    draft.busy = true;
+    renderPane(current);
+    try {
+      await client.commentBoard(boardId, draft.body);
+      commentDrafts.delete(boardId);
+    } catch (err) {
+      toast?.(err?.message || String(err), true);
+    } finally {
+      draft.busy = false;
+      if (current?.selectedId === boardId) renderPane(current);
+    }
+  }
 
   function currentPendingDecision(view = current || client.view()) {
     if (!view?.selectedId || !view?.detail) return null;
@@ -1969,6 +2036,7 @@ function mountBoard({
           sandboxNetModal,
           recoveringAuth,
           decisionDrafts,
+          commentDraft: commentDrafts.get(view.selectedId),
         },
         esc,
         now,
@@ -2015,6 +2083,16 @@ function mountBoard({
       const focusedKey = typeof document !== "undefined" &&
         document.activeElement?.closest?.("[data-board-decision]")?.dataset.decisionKey;
       const editingDecision = focusedKey && focusedKey === currentPendingDecision(view)?.key;
+      const commentId = typeof document !== "undefined" && document.activeElement?.dataset?.boardComment;
+      if (commentId && commentId === view.selectedId && view.detail && view.detail.board?.state !== "archived") {
+        // A stage can finish while typing. Update the delivery hint without replacing the focused textarea.
+        const { button, hint } = boardCommentCopy(view.detail);
+        const hintEl = pane.querySelector("#board-comment-hint");
+        const submit = pane.querySelector('[data-board-action="comment"]');
+        if (hintEl) hintEl.textContent = hint;
+        if (submit) submit.textContent = button;
+        return;
+      }
       if (!editingCreate && !editingDecision) {
         renderPane(view);
       }
@@ -2090,6 +2168,15 @@ function mountBoard({
   });
 
   pane?.addEventListener("input", (event) => {
+    const commentId = event.target.dataset?.boardComment;
+    if (commentId && commentId === current?.selectedId) {
+      const body = event.target.value;
+      if (body) commentDrafts.set(commentId, { body });
+      else commentDrafts.delete(commentId);
+      const submit = pane.querySelector('[data-board-action="comment"]');
+      if (submit) submit.disabled = !body.trim();
+      return;
+    }
     if (event.target.dataset?.decisionInput === "custom") {
       const decisionView = currentPendingDecision();
       const key = event.target.dataset.decisionKey || decisionView?.key;
@@ -2391,6 +2478,8 @@ function mountBoard({
             renderPane(current || client.view());
           }
         }
+      } else if (action === "comment") {
+        await submitComment();
       } else if (action === "decision-submit") {
         await submitDecision(actionBtn.dataset.decisionKey);
       } else if (action === "toggle-event-expand") {

@@ -27,6 +27,7 @@ use ulid::Ulid;
 
 /// Prefix in `kv` storing the active workflow run snapshot for a board.
 const BOARD_WORKFLOW_KEY: &str = "board-workflow:";
+const OWNER_NOTE_OP_PREFIX: &str = "owner-note:";
 
 /// How long an unanswered non-FYI board message waits before the board is marked stalled (10 minutes).
 pub(super) const STALL_MS: i64 = 10 * 60 * 1000;
@@ -355,7 +356,7 @@ pub(crate) fn compute_waiting_and_stall(
 
 /// Detects an unresolved Codex authentication failure (e.g. `unauthorized` / stale managed-daemon token)
 /// on an active board by scanning its message timelines. Returns `None` once every task is done or a newer
-/// board event has landed after the failure.
+/// progress event has landed after the failure. An owner's question is not evidence of recovery.
 fn detect_board_auth_error(
     messages: &[MessageRecord],
     events: &[BoardEvent],
@@ -364,6 +365,10 @@ fn detect_board_auth_error(
     if work_complete {
         return None;
     }
+    board_auth_error_at(messages, events, i64::MAX)
+}
+
+fn board_auth_error_at(messages: &[MessageRecord], events: &[BoardEvent], through: i64) -> Option<BoardAuthError> {
     let mut latest: Option<BoardAuthError> = None;
     for r in messages {
         let session = r
@@ -379,7 +384,7 @@ fn detect_board_auth_error(
                 .map(String::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(ev.evidence.as_str());
-            if !crate::hosts::codex::is_auth_error(reason) {
+            if ev.at > through || !crate::hosts::codex::is_auth_error(reason) {
                 continue;
             }
             if latest.as_ref().is_none_or(|cur| ev.at > cur.at) {
@@ -393,7 +398,7 @@ fn detect_board_auth_error(
         }
     }
     let err = latest?;
-    if events.iter().any(|ev| ev.created_at > err.at) {
+    if events.iter().any(|ev| ev.created_at > err.at && !is_owner_note(ev)) {
         return None;
     }
     Some(err)
@@ -478,15 +483,15 @@ fn build_board_lead_prompt(
         "执行规则：\n\
         1. 派发某个阶段时，调用 `board(action: \"dispatch\", board_id: \"{board_id}\", task_id: \"<阶段id>\", title: \"<阶段名>\", agent: \"<codex|claude|agy|cursor|inherit>\", model: \"<可选模型名>\", body: \"<本阶段具体要求>\")`。\n\
         并行组只派发第一位成员一次。收齐本轮初稿后由第一位成员在原会话核对一轮，提交合并终稿。等终稿唤醒再推进或打回。\n\
-        2. 始终以原始需求（上方的任务标题与目标）作为唯一验收基准，不要把评审轮次里新增的需求外要求累积成下一阶段的验收条件。\n\
-        3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或未自带决策卡的 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要（若评审 Agent 已直接在同次提交附带 `decision` 决策卡，系统会直接停下等主人拍板后再唤醒你）。\n\
-        4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）**：严禁调用 `ask_user`，严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\
+        2. 以原始需求（上方的任务标题与目标）和主人明确补充的要求作为验收基准，不要把评审轮次里新增的需求外要求累积成下一阶段的验收条件。\n\
+        3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或未自带决策卡的 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要（若评审 Agent 已直接在同次提交附带 `decision` 决策卡，系统会停下等主人拍板，期间仅为补充要求唤醒你答疑）。\n\
+        4. 你只负责调度。仅用 `board`（`dispatch` / `post`）推进流程。仅在转交主人提问时可用 `send_message` 联系对应阶段原会话。严禁调用 `ask_user`，严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，不要用 `send_message` 回复 `terminal` 或联系无关会话。\n\
         5. 评审阶段返回未带 `decision` 的 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的直接调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话按评审给出的源码路径修改（你未读代码，**严禁**自行编造底层代码实现方案考主人）；若某阻塞项明显要求超出原始需求的产品/交互范围扩展，不要自动打回、也**不要**调用 `ask_user`，仅针对该产品范围分叉调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"items\": [...]}})` 请主人拍板（不连坐拆分其余纯工程修复项）；若同一评审阶段在本轮已连续自动打回超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次仍未带 `decision`，不要再自动打回、也**不要**调用 `ask_user`，只发布 1 道流向收敛 `decision`（推荐「携带该楼层修正约束直接进入下一阶段落实」，备选「退回上一阶段再修改一轮」）后结束本轮休眠。\n\
         6. 如流程要求人工确认需要主人决策，同样调用 `board(action: \"post\", ..., decision: {{\"items\": [...]}})` 在看板呈现决策卡片（标一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
         7. 全部阶段完成后，在黑板贴一条总结即可结束。\n\n"
     ));
     if let Some(update) = initial_update.map(str::trim).filter(|s| !s.is_empty()) {
-        body.push_str("第一阶段已由系统直启并回报如下最新进展（无需重复派发已完成阶段）：\n\n");
+        body.push_str("请处理以下最新消息，保留既有阶段流向，不要重复派发已完成阶段：\n\n");
         body.push_str(update);
     } else {
         body.push_str("现在请直接派发第一个阶段（无需先调用 `board(read)`）。");
@@ -653,6 +658,79 @@ fn dispatch_batch(ev: &BoardEvent) -> Option<&str> {
     } else {
         None
     }
+}
+
+fn is_owner_note(ev: &BoardEvent) -> bool {
+    ev.kind == BoardEventKind::Post && ev.op_id.starts_with(OWNER_NOTE_OP_PREFIX)
+}
+
+/// Only the first result of the current dispatch can carry its queued notes. Older direct starts
+/// have no batch id, so their first round begins at board creation.
+fn queued_owner_notes<'a>(before: &'a [BoardEvent], task_id: &str) -> Vec<&'a BoardEvent> {
+    let mut round = before;
+    if let Some(i) = before.iter().rposition(|ev| dispatch_batch(ev).is_some()) {
+        let batch = dispatch_batch(&before[i]);
+        if !before[..=i]
+            .iter()
+            .rev()
+            .take_while(|ev| dispatch_batch(ev) == batch)
+            .any(|ev| event_field(ev, "task_id") == Some(task_id))
+        {
+            return Vec::new();
+        }
+        round = &before[i + 1..];
+    }
+    if round.iter().any(|ev| {
+        event_field(ev, "task_id") == Some(task_id)
+            && (ev.kind == BoardEventKind::Decision || matches!(event_field(ev, "state"), Some("done" | "blocked")))
+    }) {
+        return Vec::new();
+    }
+    round.iter().filter(|ev| is_owner_note(ev)).collect()
+}
+
+fn owner_note_prompt(
+    board_id: &str,
+    notes: &[&BoardEvent],
+    card_seq: Option<i64>,
+    stage: Option<(&str, &str)>,
+) -> String {
+    let mut out = format!("看板 `{board_id}` 的主人补充要求（按楼层顺序处理）：");
+    for note in notes {
+        out.push_str(&format!("\n#{} {}", note.seq, note.body));
+    }
+    if let Some((task_id, worker)) = stage {
+        out.push_str(&format!("\n\n关联阶段 `{task_id}` 的执行会话为 `{worker}`。"));
+    }
+    if let Some(seq) = card_seq {
+        out.push_str(&format!(
+            "\n\n决策卡 #{seq} 仍待主人拍板。仅答疑，保留原卡。禁止派发、打回、推进、修改任务、代为拍板或另发决策卡。"
+        ));
+    } else {
+        out.push_str("\n\n保持工作流原有的阶段顺序、打回与确认规则。把修改要求带给对应阶段原会话或纳入下一次正常派发，不要因补充而重复或并行派发。");
+    }
+    out.push_str(&format!(
+        "\n提问需要阶段答疑时，仅用 `send_message`（带 board_id: \"{board_id}\"）转交对应阶段原会话。明确要求只用普通 `board(action: \"post\", board_id: \"{board_id}\", body: ...)` 回答，不带 task 或 decision。不要回复 terminal。"
+    ));
+    out
+}
+
+fn has_running_stage(
+    run: Option<&BoardWorkflowRun>,
+    tasks: &[BoardTask],
+    events: &[BoardEvent],
+    pending: Option<&BoardPendingDecision>,
+    auth_error: Option<&BoardAuthError>,
+) -> bool {
+    let Some(run) = run else { return false };
+    if pending.is_some() || auth_error.is_some() {
+        return false;
+    }
+    // A reply releases a blocked task before dispatch actually starts it. A stall alone never ends a stage.
+    tasks.iter().any(|t| {
+        t.state == BoardTaskState::Active
+            && !events.iter().rev().any(|ev| ev.seq == t.last_seq && ev.kind == BoardEventKind::DecisionReply)
+    }) || parallel_groups(&run.stages).any(|group| group.round(events).is_some_and(|r| !r.finished))
 }
 
 fn resolve_stage_skills(names: &[String], home: &Path) -> Vec<(String, Option<String>)> {
@@ -834,6 +912,7 @@ fn build_board_lead_wake_prompt(
     event_seq: i64,
     summary: &str,
     blocked_count: usize,
+    notes: &[&BoardEvent],
 ) -> String {
     let mut out = format!(
         "看板「{title}」(`board_id: \"{board_id}\"`) 的任务 `{task_id}` 已由 `{caller_addr}` 更新为 `{state_label}`（事件 `#{event_seq}`）。\n\
@@ -841,6 +920,10 @@ fn build_board_lead_wake_prompt(
     );
     if !summary.trim().is_empty() {
         out.push_str(&format!("\n\n本阶段核心结论摘要：\n{}", summary.trim()));
+    }
+    if !notes.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&owner_note_prompt(board_id, notes, None, None));
     }
     if state_label == "blocked" {
         if blocked_count > BOARD_MAX_AUTO_BOUNCE_ROUNDS {
@@ -853,7 +936,7 @@ fn build_board_lead_wake_prompt(
             ));
         }
     } else {
-        out.push_str("\n\n请按工作流直接派发下一阶段（若全部阶段已完成，直接用 `board(post)` 贴总结即可结束）。");
+        out.push_str("\n\n请按工作流处理本阶段的确认要求，再派发下一阶段。若全部阶段已完成，落实主人明确要求的修改后用 `board(post)` 贴总结。");
     }
     out
 }
@@ -1253,14 +1336,21 @@ impl Daemon {
                     bail!("board post body cannot be empty");
                 }
                 let op_id = op_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Ulid::generate().to_string());
-                if ["stage-dispatch:", "parallel-round:", "parallel-converge:", "parallel-done:", "release-done:"]
-                    .iter()
-                    .any(|p| op_id.starts_with(p))
+                if [
+                    OWNER_NOTE_OP_PREFIX,
+                    "stage-dispatch:",
+                    "parallel-round:",
+                    "parallel-converge:",
+                    "parallel-done:",
+                    "release-done:",
+                ]
+                .iter()
+                .any(|p| op_id.starts_with(p))
                 {
                     bail!("reserved workflow operation id");
                 }
-                let (event, caller_addr, convergence, fresh, release) = {
-                    let g = self.lock_inner();
+                let (event, convergence, release) = {
+                    let mut g = self.lock_inner();
                     let blobs = g.store.blobs();
                     if let Some(lost) = files::missing(&files, &blobs).first() {
                         bail!("the copy of {} to attach is gone; attach it again", lost.name);
@@ -1324,19 +1414,23 @@ impl Daemon {
                             .ok()
                             .is_some_and(|ts| ts.iter().any(|t| t.task_id == tid && t.assignee.trim().is_empty()));
                         if unassigned_on_board {
-                            let needle = format!("\"task_id\": \"{tid}\"");
-                            let dispatched_to_caller = g
-                                .store
-                                .board_messages(&board_id)
-                                .ok()
-                                .and_then(|msgs| {
-                                    msgs.into_iter()
-                                        .rev()
-                                        .find(|r| r.message.body.contains(&needle))
-                                        .and_then(|r| r.delivered_session)
-                                })
-                                .is_some_and(|sess| caller.matches(&sess));
-                            if dispatched_to_caller {
+                            // Direct starts are tracked by launch id, even without a mailbox record.
+                            let dispatched = before
+                                .iter()
+                                .rev()
+                                .find(|ev| dispatch_batch(ev).is_some() && event_field(ev, "task_id") == Some(tid));
+                            let assignee = if let Some(start) = dispatched {
+                                self.dispatched_assignee(&g, start)
+                            } else {
+                                let needle = format!("\"task_id\": \"{tid}\"");
+                                g.store
+                                    .board_messages(&board_id)?
+                                    .into_iter()
+                                    .rev()
+                                    .find(|r| r.message.body.contains(&needle))
+                                    .and_then(|r| r.delivered_session)
+                            };
+                            if assignee.is_some_and(|sess| caller.matches(&sess)) {
                                 tu.assignee = Some(caller.author_addr.clone());
                             }
                         }
@@ -1371,16 +1465,19 @@ impl Daemon {
                         }
                         _ => Ok(()),
                     };
-                    (ev, caller.author_addr, convergence, existing.is_none(), release)
+                    // Only a fresh worker receipt owns the notes strictly before this floor. Reserve the
+                    // Lead under the same lock so a later comment cannot start a competing session.
+                    if existing.is_none()
+                        && let (Some(run), Some(t)) = (&run, &task)
+                        && !caller.is_local_owner
+                        && !run.lead_session.as_deref().is_some_and(|lead| caller.matches(lead))
+                    {
+                        self.maybe_wake_lead_on_post(&mut g, run, t, &ev, before);
+                    }
+                    (ev, convergence, release)
                 };
                 if let Some((target, prompt, op)) = convergence {
                     self.send_board_stage(&board_id, target, prompt, "合并本轮评审终稿".into(), op);
-                }
-                if fresh
-                    && decision.is_none()
-                    && let Some(ref tu) = task
-                {
-                    self.maybe_wake_lead_on_post(&board_id, &key, &caller_addr, tu, event.seq, &event.body);
                 }
                 release?;
                 Ok(serde_json::json!(event))
@@ -1561,6 +1658,13 @@ impl Daemon {
         board.inactive =
             board.state == BoardState::Active && pending_count == 0 && now.saturating_sub(last_at) >= INACTIVE_MS;
 
+        let has_running_stage = has_running_stage(
+            workflow.as_ref(),
+            &raw_tasks,
+            &all_events,
+            pending_decision.as_ref(),
+            auth_error.as_ref(),
+        );
         let mut tasks: Vec<BoardTaskView> = raw_tasks
             .into_iter()
             .map(|task| self.enrich_task(&g, task, &latest_stand_in, &messages, &remotes, lang))
@@ -1608,6 +1712,7 @@ impl Daemon {
 
         Ok(BoardDetail {
             board,
+            has_running_stage,
             tasks,
             events,
             waiting,
@@ -1623,6 +1728,16 @@ impl Daemon {
     fn load_workflow_run(&self, g: &Inner, board_id: &str) -> Option<BoardWorkflowRun> {
         let raw = g.store.get(&format!("{BOARD_WORKFLOW_KEY}{board_id}")).ok().flatten()?;
         serde_json::from_str(&raw).ok()
+    }
+
+    pub(super) fn bind_board_lead(&self, g: &Inner, board_id: &str, address: &str) -> Result<()> {
+        if let Some(mut run) = self.load_workflow_run(g, board_id)
+            && run.lead_session.as_deref().is_none_or(str::is_empty)
+        {
+            run.lead_session = Some(address.to_owned());
+            self.save_workflow_run(g, board_id, &run)?;
+        }
+        Ok(())
     }
 
     fn save_workflow_run(&self, g: &Inner, board_id: &str, run: &BoardWorkflowRun) -> Result<()> {
@@ -1988,9 +2103,10 @@ impl Daemon {
                 &format!("Started first stage '{stage_title}' ({note})"),
             )
             .to_string();
+        let message_id = Ulid::generate().to_string();
         g.store.append_board_event(&BoardEventInput {
             board_id,
-            op_id: &Ulid::generate().to_string(),
+            op_id: &format!("stage-dispatch:{task_id}:{message_id}"),
             author_addr: &caller.author_addr,
             author_key: &caller.author_key,
             caller_aliases: &caller.aliases,
@@ -2031,7 +2147,7 @@ impl Daemon {
             &stage_title,
             title,
             worker_body,
-            Ulid::generate().to_string(),
+            message_id,
             None,
             Some(launch),
             files,
@@ -2389,17 +2505,30 @@ impl Daemon {
         }
         launch.headless = true;
         let body = build_board_lead_prompt(board_id, title, goal, skill_md, worktree, branch, initial_update);
-        let msg = Message {
+        let msg = self.board_lead_message(board_id, &p.name(), body, format!("调度：{title}"), files);
+        self.start_board_stage(g, p.name(), launch, msg);
+        Ok(())
+    }
+
+    fn board_lead_message(
+        &self,
+        board_id: &str,
+        project: &str,
+        body: String,
+        summary: String,
+        files: Vec<Attachment>,
+    ) -> Message {
+        Message {
             id: Ulid::generate().to_string(),
             from: self.addr("terminal"),
             from_agent: None,
             from_repo: None,
-            from_project: Some(p.name()),
-            to: format!("{}/{}", self.person, p.name()),
+            from_project: Some(project.into()),
+            to: format!("{}/{project}", self.person),
             via: None,
             reply_to: None,
             body,
-            summary: Some(format!("调度：{title}")),
+            summary: Some(summary),
             wake: true,
             notify: false,
             sent_at: util::now_ms(),
@@ -2408,9 +2537,7 @@ impl Daemon {
             from_started: false,
             desk: None,
             board_id: Some(board_id.to_string()),
-        };
-        self.start_board_stage(g, p.name(), launch, msg);
-        Ok(())
+        }
     }
 
     /// Dispatches a local worker session on the specified host & model for a board task, and binds the caller as the
@@ -2646,48 +2773,45 @@ impl Daemon {
         Ok(event)
     }
 
-    /// Wakes an already-bound Lead Agent, or lazily launches one on demand when stage-1 was launched directly.
+    /// Select the bound session, join its pending start, or reserve one new start under the same lock.
     fn wake_or_launch_board_lead(
         self: &Arc<Self>,
-        board_id: &str,
-        run: &BoardWorkflowRun,
+        g: &mut Inner,
         summary: &BoardSummary,
         wake_body: String,
         wake_summary: String,
+        op_id: String,
     ) {
-        if let Some(raw_lead) = run.lead_session.clone().filter(|s| !s.is_empty()) {
-            let lead_addr = {
-                let g = self.lock_inner();
-                g.store
-                    .board_messages(board_id)
-                    .ok()
-                    .and_then(|msgs| stand_in_maps(&msgs).1.get(&raw_lead).cloned())
-                    .unwrap_or(raw_lead)
-            };
-            let this = self.clone();
-            let bid = board_id.to_string();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    if let Err(e) = this
-                        .send_idempotent(
-                            "cli:terminal".into(),
-                            &lead_addr,
-                            &wake_body,
-                            Some(wake_summary),
-                            None,
-                            true,
-                            false,
-                            None,
-                            Vec::new(),
-                            None,
-                            None,
-                            Some(bid.clone()),
-                        )
-                        .await
-                    {
-                        super::log(&format!("board lead wakeup failed for {bid} -> {lead_addr}: {e:#}"));
-                    }
-                });
+        let board_id = summary.board_id.as_str();
+        let Some(run) = self.load_workflow_run(g, board_id) else { return };
+        if let Some(raw_lead) = run.lead_session.filter(|s| !s.is_empty()) {
+            let lead = g
+                .store
+                .board_messages(board_id)
+                .ok()
+                .and_then(|msgs| stand_in_maps(&msgs).1.get(&raw_lead).cloned())
+                .unwrap_or(raw_lead);
+            self.send_board_stage(board_id, lead, wake_body, wake_summary, op_id);
+            return;
+        }
+        let held = super::spawn::board_lead_start_key(board_id);
+        if let Some(start) = g.starting.get(&held) {
+            let mut msg = self.board_lead_message(board_id, &run.project, wake_body, wake_summary, vec![]);
+            // The ordinary waiting route records started_key and lets join_start target the actual session.
+            let route = self.resumed(g, &msg, start);
+            let mut context = self.message_context(
+                g,
+                &msg,
+                Direction::Outgoing,
+                Some(self.machine.clone()),
+                Some(self.machine.clone()),
+                msg.to.clone(),
+            );
+            context.recipient_project = Some(run.project.clone());
+            if let Err(e) =
+                g.store.record(&mut msg, false, true, &context).and_then(|_| self.place(g, &msg, &run.project, route))
+            {
+                super::log(&format!("queueing board lead wakeup for {board_id}: {e:#}"));
             }
             return;
         }
@@ -2696,9 +2820,8 @@ impl Daemon {
             return;
         };
         let skill_md = Self::workflow_skill(run.skill_md.clone(), &run.workflow_name, &run.stages);
-        let mut g = self.lock_inner();
         if let Err(e) = self.launch_board_lead(
-            &mut g,
+            g,
             &p,
             board_id,
             &summary.title,
@@ -2712,7 +2835,7 @@ impl Daemon {
             let reason = format!("{e:#}");
             super::log(&format!("board lazy lead launch failed for {board_id}: {reason}"));
             let now = util::now_ms();
-            if let Ok(caller) = self.board_caller(&g, "desktop:ui", Some(board_id)) {
+            if let Ok(caller) = self.board_caller(g, "desktop:ui", Some(board_id)) {
                 let lang = self.lang();
                 let err_note = format_stage_launch_error_note(lang, &reason);
                 let event_body = lang
@@ -2739,71 +2862,127 @@ impl Daemon {
         }
     }
 
-    /// Wakes (or lazily launches) the hidden Lead Agent whenever a worker finishes or blocks a task.
+    /// Called with the worker's freshly appended event and the exact prefix that preceded it.
     fn maybe_wake_lead_on_post(
         self: &Arc<Self>,
-        board_id: &str,
-        _caller_key: &str,
-        caller_addr: &str,
+        g: &mut Inner,
+        run: &BoardWorkflowRun,
         task: &BoardTaskUpdate,
-        event_seq: i64,
-        post_body: &str,
+        event: &BoardEvent,
+        before: &[BoardEvent],
     ) {
-        let state_label = match task.state {
-            Some(BoardTaskState::Done) => "done",
-            Some(BoardTaskState::Blocked) => "blocked",
-            _ => return,
+        let Some(state @ (BoardTaskState::Done | BoardTaskState::Blocked)) = task.state else { return };
+        let board_id = &event.board_id;
+        let task_id = task.task_id.trim();
+        let mut notes = queued_owner_notes(before, task_id);
+        // An auth failure can stop a still-active task. Questions posted during that pause were
+        // already delivered immediately, even if the worker later reports without a new dispatch.
+        if !notes.is_empty()
+            && let Ok(messages) = g.store.board_messages(board_id)
+        {
+            notes.retain(|note| {
+                let prefix = &before[..before.partition_point(|ev| ev.seq < note.seq)];
+                board_auth_error_at(&messages, prefix, note.created_at).is_none()
+            });
+        }
+        let card = event.kind == BoardEventKind::Decision;
+        if notes.is_empty()
+            && (card
+                || (run.lead_session.is_none()
+                    && state == BoardTaskState::Done
+                    && run.stages.len() <= 1
+                    && run.workflow_id.is_none()))
+        {
+            return;
+        }
+        let Some(summary) = g.store.board_summary(board_id).ok().flatten() else { return };
+        let wake_body = if card {
+            owner_note_prompt(board_id, &notes, Some(event.seq), Some((task_id, &event.author_addr)))
+        } else {
+            let blocked_count =
+                if state == BoardTaskState::Blocked { count_task_blocked_events(before, task_id) + 1 } else { 0 };
+            build_board_lead_wake_prompt(
+                board_id,
+                &summary.title,
+                task_id,
+                &event.author_addr,
+                state.as_str(),
+                event.seq,
+                &extract_board_summary(&event.body, BOARD_WAKE_SUMMARY_MAX_CHARS),
+                blocked_count,
+                &notes,
+            )
         };
-        let (run, summary, blocked_count) = {
-            let g = self.lock_inner();
-            let Some(run) = self.load_workflow_run(&g, board_id) else {
-                return;
-            };
-            if self.is_board_lead_addr(&g, board_id, caller_addr) {
-                return;
-            }
-            // Single-stage default workflow with no custom workflow config finishes immediately without needing a Lead.
-            if run.lead_session.is_none()
-                && task.state == Some(BoardTaskState::Done)
-                && run.stages.len() <= 1
-                && run.workflow_id.is_none()
-            {
-                return;
-            }
-            let Some(summary) = g.store.board_summary(board_id).ok().flatten() else {
-                return;
-            };
-            let blocked_count = if task.state == Some(BoardTaskState::Blocked) {
-                g.store
-                    .board_events(board_id, None, None)
-                    .map(|events| count_task_blocked_events(&events, &task.task_id))
-                    .unwrap_or(1)
-            } else {
-                0
-            };
-            (run, summary, blocked_count)
-        };
-        let summary_text = extract_board_summary(post_body, BOARD_WAKE_SUMMARY_MAX_CHARS);
-        let wake_body = build_board_lead_wake_prompt(
-            board_id,
-            &summary.title,
-            &task.task_id,
-            caller_addr,
-            state_label,
-            event_seq,
-            &summary_text,
-            blocked_count,
+        self.wake_or_launch_board_lead(
+            g,
+            &summary,
+            wake_body,
+            format!("黑板进展：{}", summary.title),
+            format!("stage-result:{}", event.seq),
         );
-        self.wake_or_launch_board_lead(board_id, &run, &summary, wake_body, format!("黑板进展：{}", summary.title));
+    }
+
+    /// The event log is the queue. A note written after the worker's result only delivers itself.
+    pub(super) fn board_comment(self: &Arc<Self>, board_id: &str, body: &str) -> Result<BoardDetail> {
+        let body = body.trim();
+        if body.is_empty() {
+            bail!("board comment cannot be empty");
+        }
+        {
+            let mut g = self.lock_inner();
+            let summary = g.store.board_summary(board_id)?.context("board not found")?;
+            let caller = self.board_caller(&g, "desktop:ui", Some(board_id))?;
+            let run = self.load_workflow_run(&g, board_id);
+            let events = g.store.board_events(board_id, None, None)?;
+            let tasks = g.store.board_tasks(board_id)?;
+            let pending = active_pending_decision(summary.state, &events);
+            let auth_error = detect_board_auth_error(&g.store.board_messages(board_id)?, &events, false);
+            let running = has_running_stage(run.as_ref(), &tasks, &events, pending.as_ref(), auth_error.as_ref());
+            let ev = g.store.append_board_event(&BoardEventInput {
+                board_id,
+                op_id: &format!("{OWNER_NOTE_OP_PREFIX}{}", Ulid::generate()),
+                author_addr: &caller.author_addr,
+                author_key: &caller.author_key,
+                caller_aliases: &caller.aliases,
+                is_local_owner: true,
+                kind: BoardEventKind::Post,
+                body,
+                task: None,
+                meta: None,
+                decision: None,
+                decision_reply: None,
+                archived: None,
+                files: &[],
+                now: util::now_ms(),
+            })?;
+            if !running && run.is_some() {
+                let target = pending.as_ref().and_then(|p| p.decision.task_id.as_deref());
+                let stage = tasks
+                    .iter()
+                    .filter(|t| !t.assignee.is_empty() && t.state != BoardTaskState::Queued)
+                    .filter(|t| target.is_none_or(|id| t.task_id == id))
+                    .max_by_key(|t| t.last_seq)
+                    .map(|t| (t.task_id.as_str(), t.assignee.as_str()));
+                let prompt = owner_note_prompt(board_id, &[&ev], pending.map(|p| p.seq), stage);
+                self.wake_or_launch_board_lead(
+                    &mut g,
+                    &summary,
+                    prompt,
+                    format!("补充要求：{}", summary.title),
+                    ev.op_id,
+                );
+            }
+        }
+        self.board_detail(board_id)
     }
 
     /// Manually wakes (or lazily launches) the Lead Agent from the board UI (`"next"` or `"bounce"`).
     pub(super) fn board_advance(self: &Arc<Self>, board_id: String, action: String) -> Result<BoardDetail> {
         let lang = self.lang();
         let is_bounce = action.trim().eq_ignore_ascii_case("bounce");
-        let (run, summary, latest_context) = {
+        let (summary, latest_context) = {
             let g = self.lock_inner();
-            let Some(run) = self.load_workflow_run(&g, &board_id) else {
+            let Some(_) = self.load_workflow_run(&g, &board_id) else {
                 bail!("{}", lang.pick("这块看板没有绑定工作流", "This board has no attached workflow"));
             };
             let Some(summary) = g.store.board_summary(&board_id)? else {
@@ -2824,7 +3003,7 @@ impl Daemon {
                     (ev.seq, task_tag, sum)
                 })
             });
-            (run, summary, latest_context)
+            (summary, latest_context)
         };
         let title = summary.title.clone();
         let mut instruction = if is_bounce {
@@ -2844,7 +3023,13 @@ impl Daemon {
                 instruction.push_str(&format!("\n本阶段核心结论摘要：\n{sum}"));
             }
         }
-        self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人指示：{title}"));
+        self.wake_or_launch_board_lead(
+            &mut self.lock_inner(),
+            &summary,
+            instruction,
+            format!("主人指示：{title}"),
+            Ulid::generate().to_string(),
+        );
         self.board_detail(&board_id)
     }
 
@@ -2871,7 +3056,7 @@ impl Daemon {
         let mut decision_source_seq: Option<i64> = None;
         let mut decision_body_summary: Option<String> = None;
 
-        let (event, run_and_summary) = {
+        let (event, workflow_board) = {
             let g = self.lock_inner();
             let Some(summary) = g.store.board_summary(&board_id)? else {
                 bail!("board not found: {board_id}");
@@ -3025,10 +3210,10 @@ impl Daemon {
                 files: &[],
                 now,
             })?;
-            (ev, run.map(|r| (r, summary)))
+            (ev, run.map(|_| summary))
         };
 
-        if let Some((run, summary)) = run_and_summary {
+        if let Some(summary) = workflow_board {
             let title = summary.title.clone();
             let mut instruction =
                 format!("主人在看板「{title}」(`board_id: \"{board_id}\"`) 提交了决策（事件 `#{}`）：\n", event.seq);
@@ -3080,7 +3265,13 @@ impl Daemon {
             instruction.push_str(
                 "\n请严格按主人的逐项决定继续推进：若主人决定携带修正约束直接进入下一阶段，请直接调用 `board(action: \"dispatch\", ...)` 派发下一阶段并附上该约束；若需原阶段修订，请调用 `board(action: \"dispatch\", ...)` 将上述具体决策清单发回对应阶段原会话落实；若全部阶段无需继续派发，直接用 `board(action: \"post\", ...)` 贴总结结束。不要再调用 `ask_user`，也不要再反问主人要不要继续评审。",
             );
-            self.wake_or_launch_board_lead(&board_id, &run, &summary, instruction, format!("主人决策：{title}"));
+            self.wake_or_launch_board_lead(
+                &mut self.lock_inner(),
+                &summary,
+                instruction,
+                format!("主人决策：{title}"),
+                format!("decision-reply:{}", event.seq),
+            );
         }
 
         self.board_detail(&board_id)
@@ -3088,16 +3279,7 @@ impl Daemon {
 
     /// Wakes (or lazily launches) the workflow Lead Agent to retry a blocked stage after enabling Codex sandbox network access.
     pub(super) fn board_retry_stage(self: &Arc<Self>, board_id: &str, task_id: Option<&str>) -> Result<()> {
-        let (run, summary) = {
-            let g = self.lock_inner();
-            let Some(run) = self.load_workflow_run(&g, board_id) else {
-                return Ok(());
-            };
-            let Some(summary) = g.store.board_summary(board_id)? else {
-                return Ok(());
-            };
-            (run, summary)
-        };
+        let Some(summary) = self.lock_inner().store.board_summary(board_id)? else { return Ok(()) };
         let target_hint = task_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -3107,7 +3289,13 @@ impl Daemon {
             "主人已为 Codex 开启「允许沙箱联网」（`sandbox_workspace_write.network_access = true`）。\n\
             请立即调用 `board(action: \"dispatch\", board_id: \"{board_id}\", ...)` 重试{target_hint}，继续完成之前因沙箱无网受阻的步骤。"
         );
-        self.wake_or_launch_board_lead(board_id, &run, &summary, instruction, format!("重试阶段：{}", summary.title));
+        self.wake_or_launch_board_lead(
+            &mut self.lock_inner(),
+            &summary,
+            instruction,
+            format!("重试阶段：{}", summary.title),
+            Ulid::generate().to_string(),
+        );
         Ok(())
     }
 
@@ -4731,6 +4919,7 @@ mod tests {
     #[test]
     fn board_render_marks_verified_author_metadata_and_defangs_prompt_injection() {
         let detail = BoardDetail {
+            has_running_stage: false,
             board: BoardSummary {
                 board_id: "b1".into(),
                 team: "t1".into(),
@@ -5116,10 +5305,195 @@ mod tests {
                 .unwrap()
         }
 
+        async fn lead_wakes(&self, expected: usize) -> Vec<String> {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    tokio::task::yield_now().await;
+                    let bodies: Vec<_> = self
+                        .d
+                        .lock_inner()
+                        .store
+                        .board_messages(&self.id)
+                        .unwrap()
+                        .into_iter()
+                        .filter(|r| r.message.to == self.d.addr("lead"))
+                        .map(|r| r.message.body)
+                        .collect();
+                    if bodies.len() >= expected {
+                        assert_eq!(bodies.len(), expected, "{bodies:?}");
+                        return bodies;
+                    }
+                }
+            })
+            .await
+            .expect("missing board lead delivery")
+        }
+
         fn assert_complete(&self) {
             let summary = self.d.boards(false).unwrap().pop().unwrap();
             assert_eq!((summary.done_tasks, summary.total_tasks), (5, 5));
             assert!(summary.work_complete);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn default_stage_result_and_notes_start_one_lead_and_follow_ups_join_it() {
+        use crate::daemon::spawn::tests::{claude, daemon, ended, given, lab, ran_with, runs_with};
+        let (project, runs, bin) = lab(r#"
+            if [ "$n" = 1 ]; then
+                left=200
+                while [ ! -f "$(dirname "$0")/runs/end-lead" ] && [ "$left" -gt 0 ]; do
+                    sleep 0.05
+                    left=$((left-1))
+                done
+            fi"#);
+        let (d, _) = daemon(&project, claude(&bin));
+        let started = d.board_start("api".into(), None, "Review".into(), String::new(), None, vec![]).await.unwrap();
+        let bid = &started.board.board_id;
+        let start = started.events.iter().find(|e| dispatch_batch(e).is_some()).unwrap();
+        let queued = d.board_comment(bid, "before-result").unwrap();
+        assert!(queued.has_running_stage);
+        let first = queued.events.last().unwrap();
+        assert!(is_owner_note(first));
+        assert_eq!(first.body, "before-result");
+        ended(&d).await;
+        assert_eq!(runs_with(&runs).len(), 1, "no Lead before the result");
+        let worker = d.started_with(&d.lock_inner(), start.op_id.rsplit_once(':').unwrap().1).unwrap();
+        d.board_action(worker.key, review_post(bid, Some("stage-1"), BoardTaskState::Done, false, "worker-result"))
+            .unwrap();
+
+        // No await on this single-thread runtime: both follow-ups arrive before the Lead process can start.
+        for note in ["after-result-1", "after-result-2"] {
+            assert!(!d.board_comment(bid, note).unwrap().has_running_stage);
+        }
+        let held = super::super::spawn::board_lead_start_key(bid);
+        let (initial_id, waiting) = {
+            let g = d.lock_inner();
+            assert_eq!(g.starting.len(), 1);
+            let start = &g.starting[&held];
+            assert!(start.conversation.is_none());
+            let waiting = g.store.board_messages(bid).unwrap();
+            assert_eq!(waiting.len(), 2);
+            for r in &waiting {
+                assert_eq!(r.status, "routing");
+                assert_eq!(r.route_reason_args.get("started_key"), Some(&held));
+            }
+            (start.message.clone(), waiting)
+        };
+        let lead_args = ran_with(&runs, 1).await;
+        assert_eq!(lead_args[1], "--session-id");
+        let prompt = given(&runs, 1);
+        assert!(prompt.contains("worker-result") && prompt.contains(&format!("#{} before-result", first.seq)));
+        assert!(!prompt.contains("after-result-"));
+        let lead = d.started_with(&d.lock_inner(), &initial_id).unwrap();
+        let addr = d.addr(&lead.name);
+        assert_eq!(d.board_detail(bid).unwrap().workflow.unwrap().lead_session.as_ref(), Some(&addr));
+        for r in &waiting {
+            let joined = crate::daemon::placed(&d, &r.message.id).await;
+            assert_eq!(joined.delivered_session.as_ref(), Some(&addr));
+        }
+        std::fs::write(runs.join("end-lead"), "").unwrap();
+        for r in waiting {
+            let delivered = crate::daemon::once(&d, &r.message.id, |r| r.status == "handed_to_session").await;
+            assert_eq!(delivered.delivered_session.as_ref(), Some(&addr));
+        }
+        let follow_up = ran_with(&runs, 2).await;
+        assert_eq!(follow_up[1], "--resume");
+        assert_eq!(follow_up[2], lead_args[2]);
+        let prompt = given(&runs, 2);
+        assert!(prompt.contains("after-result-1") && prompt.contains("after-result-2"));
+        assert!(!prompt.contains("before-result"));
+        ended(&d).await;
+        assert_eq!(runs_with(&runs).len(), 3);
+        std::fs::remove_dir_all(project.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_notes_only_accompany_first_result_and_not_a_separate_confirmation() {
+        use BoardTaskState::Done;
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &["", ""], 2);
+        assert!(
+            b.d.board_action("codex:stage-1".into(), review_post(&b.id, None, Done, false, "owner-note:fake")).is_err()
+        );
+        b.dispatch(1);
+        let now = util::now_ms();
+        record_board_msg(&b.d, "slow", "a", "other/unanswered", &b.id, now - STALL_MS, true, None);
+        let first = b.d.board_comment(&b.id, "queued-one").unwrap();
+        assert!(first.stalled && first.has_running_stage);
+        let second = b.d.board_comment(&b.id, "queued-two").unwrap();
+        assert_eq!(second.board.head_seq, first.board.head_seq + 1);
+        b.lead_wakes(0).await;
+        let done = b.post(1, Done, false, "finish").unwrap();
+        assert_eq!(b.post(1, Done, false, "finish").unwrap(), done);
+        let wake = &b.lead_wakes(1).await[0];
+        assert!(wake.contains("finish"));
+        assert!(wake.find("queued-one").unwrap() < wake.find("queued-two").unwrap());
+        b.d.board_action("codex:lead".into(), review_post(&b.id, None, Done, true, "confirm")).unwrap();
+        let after = b.d.board_comment(&b.id, "after-confirm").unwrap();
+        assert!(!after.has_running_stage && after.pending_decision.is_some());
+        let wakes = b.lead_wakes(2).await;
+        assert!(wakes[1].contains("after-confirm"));
+        assert!(!wakes[1].contains("queued-"));
+        assert_eq!(b.task(1).state, Done);
+    }
+
+    #[tokio::test]
+    async fn auth_pause_sends_only_new_questions_and_does_not_clear_the_failure() {
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &[""], 1);
+        b.dispatch(1);
+        let before = b.d.board_comment(&b.id, "while-running").unwrap();
+        assert!(before.has_running_stage);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let at = util::now_ms();
+        record_board_msg(&b.d, "failed", "u/terminal", "u/stage-1", &b.id, at, true, None);
+        let why =
+            Why::new("turn_failed", "unauthorized: Your access token could not be refreshed. Please sign in again.");
+        b.d.lock_inner().store.status("failed", "turn_failed", at, &why).unwrap();
+        let paused = b.d.board_comment(&b.id, "while-paused").unwrap();
+        assert!(paused.auth_error.is_some() && !paused.has_running_stage);
+        let wakes = b.lead_wakes(1).await;
+        assert!(wakes[0].contains("while-paused") && !wakes[0].contains("while-running"));
+        b.post(1, BoardTaskState::Done, false, "result").unwrap();
+        let wakes = b.lead_wakes(2).await;
+        assert!(wakes[1].contains("while-running") && !wakes[1].contains("while-paused"));
+    }
+
+    #[tokio::test]
+    async fn review_questions_keep_the_card_and_released_tasks_wait_for_dispatch() {
+        use BoardTaskState::{Active, Blocked, Done, Review};
+        for groups in [["", "", ""], ["review", "review", ""]] {
+            let b = ReleaseBoard::new(test_daemon(Config::default()), &groups, 3);
+            b.dispatch(1);
+            assert!(b.d.board_comment(&b.id, "before-card").unwrap().has_running_stage);
+            if !groups[0].is_empty() {
+                b.post(1, Review, false, "draft-a").unwrap();
+                b.post(2, Review, false, "draft-b").unwrap();
+                assert!(b.d.board_detail(&b.id).unwrap().has_running_stage);
+            }
+            b.lead_wakes(0).await;
+            let seq = b.post(1, Blocked, true, "review-card").unwrap()["seq"].as_i64().unwrap();
+            let wake = &b.lead_wakes(1).await[0];
+            assert!(wake.contains("before-card") && wake.contains(&format!("#{seq}")));
+            b.d.board_action("codex:stage-1".into(), review_post(&b.id, None, Blocked, false, "plain-answer")).unwrap();
+            let detail = b.d.board_comment(&b.id, "after-card").unwrap();
+            assert!(!detail.has_running_stage);
+            assert_eq!(detail.pending_decision.unwrap().seq, seq);
+            assert_eq!(b.task(1).state, Blocked);
+            let wakes = b.lead_wakes(2).await;
+            assert!(wakes[1].contains("after-card") && wakes[1].contains(&format!("#{seq}")));
+            assert!(!wakes[1].contains("before-card"));
+            assert!(wakes.iter().all(|s| !s.contains("board(action: \"dispatch\"")));
+
+            b.d.board_decide(b.id.clone(), Some(seq), None, vec![], None, None, "Proceed".into()).unwrap();
+            assert_eq!(b.task(1).state, Active);
+            assert!(!b.d.board_comment(&b.id, "between").unwrap().has_running_stage);
+            assert_eq!(b.lead_wakes(4).await.iter().filter(|s| s.contains("between")).count(), 1);
+            b.dispatch(3);
+            assert!(b.d.board_comment(&b.id, "next-round").unwrap().has_running_stage);
+            b.post(3, Done, false, "next-result").unwrap();
+            let wakes = b.lead_wakes(5).await;
+            assert!(wakes[4].contains("next-round") && !wakes[4].contains("between"));
         }
     }
 
@@ -5679,6 +6053,7 @@ mod tests {
             5,
             "方案已通过",
             0,
+            &[],
         );
         assert!(!wake_done.contains("不要自动打回"));
         assert!(wake_done.contains("方案已通过"));
@@ -5693,6 +6068,7 @@ mod tests {
             5,
             "缺少空标题校验",
             1,
+            &[],
         );
         assert!(wake_blocked.contains("ask_user"));
         assert!(wake_blocked.contains("不要自动打回"));
@@ -5708,6 +6084,7 @@ mod tests {
             9,
             "仍有一处边界",
             3,
+            &[],
         );
         assert!(wake_limit.contains("超过自动打回上限 2 次"));
         assert!(wake_limit.contains("ask_user"));
@@ -6122,8 +6499,12 @@ mod tests {
         let row = list.iter().find(|b| b.board_id == bid).unwrap();
         assert!(row.auth_error);
 
-        // Once a newer board event lands after the failure, the auth banner clears automatically.
+        // Only actual progress clears the auth banner.
         std::thread::sleep(std::time::Duration::from_millis(5));
+        let question = d.board_comment(&bid, "what failed?").unwrap();
+        assert!(question.events.last().unwrap().created_at > fail_at);
+        assert_eq!(question.auth_error.as_ref(), Some(err));
+        assert!(d.boards(false).unwrap().iter().any(|b| b.board_id == bid && b.auth_error));
         let _ = d
             .board_action(
                 "codex:lead".into(),

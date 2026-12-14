@@ -288,6 +288,12 @@ struct Job {
     routed: Option<(Why, &'static str)>,
 }
 
+impl Job {
+    fn new_board_lead(&self) -> Option<&str> {
+        if self.launch.headless && self.launch.resume.is_none() { self.msgs.first()?.board_id.as_deref() } else { None }
+    }
+}
+
 /// What a session is started or resumed with: what its person reads as the turn's input (`shown`), what its model
 /// alone is told (`told`: as its host's own instructions, which its transcript doesn't show), and its title in its
 /// host. New sessions start with a sender placeholder; resumes keep their existing title.
@@ -1301,9 +1307,14 @@ impl Daemon {
     fn run_later(self: &Arc<Self>, g: &mut Inner, job: Job) {
         // Counted from now: what comes meanwhile sees the room it takes. A reception is held by its conversation, which
         // what comes for it meanwhile waits on (`reception_follow`).
-        let held = match (job.launch.conversation.as_ref().or(job.launch.assign.as_ref()), &job.launch.resume) {
-            (Some(conv), None) => held_for(conv),
-            _ => format!("starting:{}", job.msgs[0].id),
+        let held = match (
+            job.new_board_lead(),
+            job.launch.conversation.as_ref().or(job.launch.assign.as_ref()),
+            &job.launch.resume,
+        ) {
+            (Some(board_id), _, _) => board_lead_start_key(board_id),
+            (_, Some(conv), None) => held_for(conv),
+            _ => held_for(&job.msgs[0].id),
         };
         self.spawned.lock().unwrap().insert(held.clone(), 0);
         let first = &job.msgs[0];
@@ -1720,6 +1731,10 @@ impl Daemon {
     /// took none, and is to be stopped.
     fn took(self: &Arc<Self>, g: &mut Inner, job: &Job, key: &str, name: &str) -> Result<bool> {
         let address = self.addr(name);
+        // Bind while the start slot is being exchanged for the live session, before join_start places its mail.
+        if let Some(board_id) = job.new_board_lead() {
+            self.bind_board_lead(g, board_id, &address)?;
+        }
         let ids: Vec<String> = job.msgs.iter().map(|m| m.id.clone()).collect();
         let resumed = job.launch.resume.is_some();
         // A conversation's session entering it (started for it, or resumed by its person from the inbox): bound to it,
@@ -2281,6 +2296,10 @@ impl Daemon {
 /// waits for it meanwhile waits on (`started_key`).
 pub(super) fn held_for(conv: &str) -> String {
     format!("starting:{conv}")
+}
+
+pub(super) fn board_lead_start_key(board_id: &str) -> String {
+    format!("starting:board-lead:{board_id}")
 }
 
 /// A started session's name: its folder's and agent's, as any session's, and the end of its id, so that no other started

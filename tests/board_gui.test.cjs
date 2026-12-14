@@ -362,6 +362,72 @@ test("detail polling updates stall duration in place and renders a new floor", a
   assert.match(writes.at(-1), /id="board-seq-1"[\s\S]*New floor/);
 });
 
+test("detail polling updates comment delivery in place without losing the focused draft or caret", async (t) => {
+  let detail = { board: { board_id: "one" }, workflow: {}, has_running_stage: true };
+  const { mod, openBoard, pane, listeners, poll, writes } = mountPollingBoard(t, op =>
+    op === "boards" ? [detail.board] : detail);
+  await openBoard();
+  assert.match(writes.at(-1), /data-board-action="comment"[^>]*>Queue</);
+
+  const input = { dataset: { boardComment: "one" }, value: "Review this", selectionStart: 6, selectionEnd: 6 };
+  const hint = {};
+  const submit = {};
+  pane.querySelector = selector => {
+    if (selector === "#board-comment-hint") return hint;
+    if (selector === '[data-board-action="comment"]') return submit;
+    if (selector === "[data-board-comment]") return input;
+    return null;
+  };
+  mod.document.activeElement = input;
+  listeners.input({ target: input });
+  const before = writes.length;
+  detail = { ...detail, has_running_stage: false, events: [{ seq: 1, body: "Stage complete" }] };
+  await poll();
+
+  assert.equal(writes.length, before);
+  assert.equal(mod.document.activeElement, input);
+  assert.equal(input.value, "Review this");
+  assert.deepEqual([input.selectionStart, input.selectionEnd], [6, 6]);
+  assert.equal(hint.textContent, "Sent to the lead immediately.");
+  assert.equal(submit.textContent, "Send");
+
+  mod.document.activeElement = null;
+  await poll();
+  assert.match(writes.at(-1), /id="board-seq-1"/);
+  assert.match(writes.at(-1), /<textarea[^>]*data-board-comment="one"[^>]*>Review this<\/textarea>/);
+});
+
+test("submitting a comment sends board_comment once and renders the returned floor", async (t) => {
+  const detail = { board: { board_id: "one", head_seq: 1 }, workflow: {}, has_running_stage: true };
+  const calls = [];
+  const { openBoard, pane, listeners, click, writes } = mountPollingBoard(t, (op, args) => {
+    if (op === "boards") return [detail.board];
+    if (op === "board_detail") return detail;
+    calls.push({ op, args: { ...args } });
+    return {
+      ...detail,
+      board: { ...detail.board, head_seq: 2 },
+      events: [{ seq: 2, kind: "post", op_id: "owner-note:2", body: args.body }],
+    };
+  });
+  await openBoard();
+  const submit = { dataset: { boardAction: "comment" } };
+  pane.querySelector = selector => selector === '[data-board-action="comment"]' ? submit : null;
+  const type = value => listeners.input({ target: { dataset: { boardComment: "one" }, value } });
+  const send = () => click(selector => selector === "[data-board-action]" ? submit : null);
+  type("   ");
+  assert.equal(submit.disabled, true);
+  await send();
+  assert.equal(calls.length, 0);
+
+  type("  Check the diff  ");
+  assert.equal(submit.disabled, false);
+  await send();
+  assert.deepEqual(calls, [{ op: "board_comment", args: { board_id: "one", body: "Check the diff" } }]);
+  assert.match(writes.at(-1), /id="board-seq-2"[\s\S]*Check the diff/);
+  assert.match(writes.at(-1), /<textarea[^>]*data-board-comment="one"[^>]*><\/textarea>/);
+});
+
 for (const trigger of ["resize", "poll"]) {
   test(`a narrowed post becomes expandable on ${trigger} without replacing the row`, async (t) => {
     const content = { scrollHeight: 180, clientHeight: 220 };
@@ -412,7 +478,7 @@ test("archive toggle text aligns with group headings in both states", () => {
   assert.match(toggle, /(?:^|;)\s*border:\s*0;/);
 });
 
-test("renderBoardDetailHtml renders progress, stall & pending banners, tasks with conflict/live/open info, waiting edges, and #seq timeline without any post box", () => {
+test("renderBoardDetailHtml renders progress, banners, tasks, waiting edges, #seq timeline and comments on unarchived boards", () => {
   const mod = loadBoardContext("zh");
   const now = 1_750_000_000_000;
   const detail = {
@@ -565,13 +631,44 @@ test("renderBoardDetailHtml renders progress, stall & pending banners, tasks wit
   assert.equal(mod.taskOpenUrl(detail.tasks[1]), "starling://messages/MSG-OPEN-1");
   assert.equal(mod.taskOpenUrl(detail.tasks[2]), null);
 
-  // #seq timeline, clickable #seq refs, highlighted target, attachment file name, no post box
+  // #seq timeline, clickable #seq refs, highlighted target, attachment file name
   assert.match(html, /id="board-seq-1"/);
   assert.match(html, /id="board-seq-2"/);
   assert.match(html, /board-event-row is-target" id="board-seq-2"/);
   assert.match(html, /<button[^>]*data-board-seq="1"[^>]*>#1<\/button>/);
   assert.match(html, /schema\.sql/);
-  assert.doesNotMatch(html, /<textarea|<input|<form/i);
+  assert.match(html, /<textarea[^>]*data-board-comment="b-1"/);
+  assert.match(html, /data-board-action="comment"[^>]*>发送</);
+  assert.match(html, /发送后立即写入黑板/);
+  const archived = mod.renderBoardDetailHtml({ ...detail, board: { ...detail.board, state: "archived" } });
+  assert.doesNotMatch(archived, /data-board-comment|data-board-action="comment"/);
+});
+
+test("workflow comment copy queues running stages even when stalled and sends immediately when idle or awaiting a decision", () => {
+  const mod = loadBoardContext("zh");
+  const detail = { board: { board_id: "one", state: "active" }, workflow: {}, has_running_stage: false };
+  for (const stalled of [false, true]) {
+    const running = mod.renderBoardDetailHtml({ ...detail, has_running_stage: true, stalled });
+    if (stalled) assert.match(running, /data-board-banner="stall"/);
+    assert.match(running, /data-board-action="comment"[^>]*>排队发送</);
+    assert.match(running, /立即写入黑板，本阶段结束后交给调度者/);
+  }
+
+  const idle = mod.renderBoardDetailHtml(detail);
+  assert.match(idle, /data-board-action="comment"[^>]*>发送</);
+  assert.match(idle, /发送后立即交给调度者/);
+
+  const pending = mod.renderBoardDetailHtml({
+    ...detail,
+    pending_decision: {
+      seq: 7,
+      items: [{ id: "q-1", title: "选择方案", options: [{ id: "a", label: "方案 A" }] }],
+    },
+  });
+  assert.match(pending, /data-board-decision="1"/);
+  assert.match(pending, /<textarea[^>]*data-board-comment="one"/);
+  assert.match(pending, /data-board-action="comment"[^>]*>发送</);
+  assert.match(pending, /立即交给调度者答疑，保留上方决策卡/);
 });
 
 for (const inputSeqs of [[1, 2, 10], [2, 10, 1]]) {
