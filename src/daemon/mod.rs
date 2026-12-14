@@ -1163,6 +1163,7 @@ impl Daemon {
                 json!(self.board_start(project, workflow_id, title, goal, stages, files).await?)
             }
             Request::BoardAdvance { board_id, action } => json!(self.board_advance(board_id, action)?),
+            Request::BoardComment { board_id, body } => json!(self.board_comment(&board_id, &body)?),
             Request::BoardDecide {
                 board_id,
                 decision_seq,

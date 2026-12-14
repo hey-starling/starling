@@ -581,6 +581,11 @@ pub enum Request {
         #[serde(default)]
         action: String,
     },
+    /// Add an owner note from the desktop without changing tasks or answering a decision.
+    BoardComment {
+        board_id: String,
+        body: String,
+    },
     /// Submit an owner decision from the desktop board decision card and wake the board's Lead Agent.
     BoardDecide {
         board_id: String,
@@ -2005,6 +2010,9 @@ pub struct BoardAuthError {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardDetail {
     pub board: BoardSummary,
+    /// Derived from the complete event log, including when the requested page only shows a few posts.
+    #[serde(default)]
+    pub has_running_stage: bool,
     #[serde(default)]
     pub tasks: Vec<BoardTaskView>,
     #[serde(default)]
