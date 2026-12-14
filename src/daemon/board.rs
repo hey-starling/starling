@@ -7307,7 +7307,7 @@ mod tests {
     #[tokio::test]
     async fn inbox_handoff_of_offline_board_stage_reuses_shared_worktree_inherits_ownership_and_routes_next_round() {
         use crate::daemon::placed;
-        use crate::daemon::spawn::tests::{ANNOUNCE, THREAD, codex, ended, lab, ran_with};
+        use crate::daemon::spawn::tests::{ANNOUNCE, codex, ended, lab, ran_with};
         use crate::proto::{MessageFilter, MessageOpening, Tier};
         use crate::store::Remembered;
 
@@ -7554,7 +7554,7 @@ mod tests {
 
         // 2. Replacement session inherits task ownership, marks stage-1 done, and wakes the Lead Agent.
         let standin_name = standin_addr.split_once('/').unwrap().1;
-        let standin_key = format!("codex:{THREAD}");
+        let standin_key = d.started_with(&d.lock_inner(), &dispatch_msg_id).expect("started stand-in").key;
         reg(&d, &standin_key, standin_name, &shared_wt, "codex");
         let done_ev: BoardEvent = serde_json::from_value(
             d.board_action(
