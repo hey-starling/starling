@@ -1175,7 +1175,7 @@ mod tests {
         let daemon_bin_dir = root.join("managed-bin");
         std::fs::create_dir_all(&daemon_bin_dir).unwrap();
         let codex_exe = daemon_bin_dir.join("codex");
-        std::fs::copy(std::env::current_exe().unwrap(), &codex_exe).unwrap();
+        crate::util::copy_test_exe(&std::env::current_exe().unwrap(), &codex_exe);
         let managed = ChildGuard(
             std::process::Command::new(&codex_exe)
                 .args(["--ignored", "--exact", "util::tests::runs_until_killed"])

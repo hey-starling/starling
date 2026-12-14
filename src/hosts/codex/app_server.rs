@@ -371,8 +371,7 @@ read l
 "#
         );
         let bin = dir.join("codex");
-        std::fs::write(&bin, script).unwrap();
-        crate::util::chmod(&bin, 0o755).unwrap();
+        crate::util::write_test_executable(&bin, &script);
         bin
     }
 
@@ -450,9 +449,9 @@ read l
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("codex");
         let record = dir.join("sent").display().to_string();
-        std::fs::write(
+        crate::util::write_test_executable(
             &bin,
-            format!(
+            &format!(
                 r#"#!/bin/sh
 read l; printf '%s\n' "$l" >> {record}
 echo '{{"id":0,"result":{{"userAgent":"reason_network/0.164.0"}}}}'
@@ -460,9 +459,7 @@ read l; printf '%s\n' "$l" >> {record}
 read l; printf '%s\n' "$l" >> {record}
 "#
             ),
-        )
-        .unwrap();
-        crate::util::chmod(&bin, 0o755).unwrap();
+        );
         let cwd = dir.display().to_string();
         let t = Turn {
             cwd: &cwd,
@@ -503,8 +500,7 @@ done
 "#
         );
         let bin = dir.join("codex");
-        std::fs::write(&bin, script).unwrap();
-        crate::util::chmod(&bin, 0o755).unwrap();
+        crate::util::write_test_executable(&bin, &script);
         bin
     }
 
@@ -679,8 +675,7 @@ done
 "#
         );
         let bin = dir.join("codex");
-        std::fs::write(&bin, script).unwrap();
-        crate::util::chmod(&bin, 0o755).unwrap();
+        crate::util::write_test_executable(&bin, &script);
         bin
     }
 
@@ -827,9 +822,10 @@ done
         std::fs::create_dir_all(&dir).unwrap();
         let argv_file = dir.join("argv.txt");
         let bin = dir.join("codex");
-        std::fs::write(&bin, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nexit 0\n", argv_file.display()))
-            .unwrap();
-        crate::util::chmod(&bin, 0o755).unwrap();
+        crate::util::write_test_executable(
+            &bin,
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nexit 0\n", argv_file.display()),
+        );
         let cwd = dir.display().to_string();
         let t = Turn {
             cwd: &cwd,

@@ -360,18 +360,8 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// Writes an executable test script through a child process so this process never holds a writable fd on it
-    /// (avoids Linux `ETXTBSY` when another parallel test thread forks concurrently).
     fn write_script(path: &Path, body: &str) {
-        use std::io::Write;
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "--"])
-            .arg(path)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
-        assert!(child.wait().unwrap().success());
+        util::write_test_executable(path, body);
     }
 
     fn temp_script(name: &str, body: &str) -> (PathBuf, PathBuf) {

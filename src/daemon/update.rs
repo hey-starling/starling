@@ -1048,10 +1048,8 @@ mod tests {
     /// still runs the parse tests above plus `missing_gh_skips`.
     #[cfg(unix)]
     fn fake_gh(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("gh");
-        std::fs::write(&path, format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_test_executable(&path, &format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n{body}\n"));
         super::super::first_run(&path, "--warm");
         path
     }
@@ -1237,12 +1235,11 @@ exit 1"#,
             return;
         }
 
-        use std::os::unix::fs::PermissionsExt;
         let dir = Scratch::new("peerly-check");
         let app = dir.0.join("Starling.app");
         let engine = app.join("Contents/Resources/starling");
         std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
-        std::fs::copy(std::env::current_exe().unwrap(), &engine).unwrap();
+        crate::util::copy_test_exe(&std::env::current_exe().unwrap(), &engine);
         std::fs::write(
             app.join("Contents/Info.plist"),
             "<plist><dict><key>CFBundleIdentifier</key><string>com.starling.app</string></dict></plist>",
@@ -1273,16 +1270,13 @@ exit 1"#
             ),
         );
         let codesign = dir.0.join("codesign");
-        std::fs::write(&codesign, "#!/bin/sh\necho 'TeamIdentifier=TESTTEAM' >&2\n").unwrap();
-        std::fs::set_permissions(&codesign, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_test_executable(&codesign, "#!/bin/sh\necho 'TeamIdentifier=TESTTEAM' >&2\n");
         let ditto = dir.0.join("ditto");
-        std::fs::write(
+        crate::util::write_test_executable(
             &ditto,
             "#!/bin/sh\nroot=$(dirname \"$0\")\ntouch \"$root/install-started\"\n\
              until [ -f \"$root/finish-install\" ]; do sleep 0.02; done\nexit 9\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&ditto, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let out = std::process::Command::new(&engine)
             .args(["--exact", "daemon::update::tests::automatic_peerly_updates_use_the_app_installer", "--nocapture"])
             .env(CHILD, &dir.0)

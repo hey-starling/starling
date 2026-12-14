@@ -3103,8 +3103,7 @@ pub(in crate::daemon) mod tests {
         let script = format!(
             "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\nwhile ! mkdir {r}/lock 2>/dev/null; do sleep 0.01; done\nn=$(ls {r} | grep -c '^args')\nprintf '%s\\n' \"$@\" > {r}/args$n\nrmdir {r}/lock\npwd > {r}/cwd$n\nprev=\nfor a; do case \"$prev\" in --instructions|--append-system-prompt-file) cp \"$a\" {r}/told$n;; esac; prev=$a; done\ncat > {r}/.prompt$n\nmv {r}/.prompt$n {r}/prompt$n\n{then}\n"
         );
-        std::fs::write(&bin, script).unwrap();
-        util::chmod(&bin, 0o755).unwrap();
+        crate::util::write_test_executable(&bin, &script);
         super::super::first_run(&bin, "--warm");
         (project, runs, bin)
     }
