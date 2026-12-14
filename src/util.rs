@@ -728,28 +728,21 @@ pub fn running_child() -> std::process::Child {
         .unwrap()
 }
 
-/// Writes an executable test script through a child process on Unix so this multi-threaded test runner never holds a
-/// writable file descriptor on `path` (preventing Linux/macOS `ETXTBSY` when another parallel test thread forks).
-#[cfg(test)]
+/// Writes an executable test script through a child process so this multi-threaded test runner never holds a writable
+/// file descriptor on `path` (preventing Linux/macOS `ETXTBSY` when another parallel test thread forks).
+#[cfg(all(test, unix))]
 pub fn write_test_executable(path: &std::path::Path, body: &str) {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-            .arg(path)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
-        assert!(child.wait().unwrap().success(), "failed to write executable {}", path.display());
-    }
-    #[cfg(windows)]
-    {
-        std::fs::write(path, body).unwrap();
-    }
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success(), "failed to write executable {}", path.display());
 }
 
 /// Copies an executable binary for a test through a child process on Unix so this multi-threaded test runner never
