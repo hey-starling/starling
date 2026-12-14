@@ -25,17 +25,18 @@ thread_local! {
 /// Runs `f` with `data_dirs()` returning `dirs` on the current thread so unit tests never inspect `~/.gemini`.
 #[cfg(test)]
 pub(crate) fn with_data_dirs<T>(dirs: &[PathBuf], f: impl FnOnce() -> T) -> T {
-    TEST_DIRS.with(|slot| {
-        let prev = slot.replace(Some(dirs.to_vec()));
-        let guard = DataDirsGuard(prev);
-        let out = f();
-        drop(guard);
-        out
-    })
+    let _guard = set_test_data_dirs(dirs);
+    f()
+}
+
+/// Holds `data_dirs()` override on the current thread until dropped (useful in single-threaded `#[tokio::test]`).
+#[cfg(test)]
+pub(crate) fn set_test_data_dirs(dirs: &[PathBuf]) -> DataDirsGuard {
+    TEST_DIRS.with(|slot| DataDirsGuard(slot.replace(Some(dirs.to_vec()))))
 }
 
 #[cfg(test)]
-struct DataDirsGuard(Option<Vec<PathBuf>>);
+pub(crate) struct DataDirsGuard(Option<Vec<PathBuf>>);
 
 #[cfg(test)]
 impl Drop for DataDirsGuard {
@@ -269,6 +270,16 @@ pub(crate) fn owned_by_cli(id: &str) -> bool {
 
 pub(crate) fn owned_by_cli_in(dirs: &[PathBuf], id: &str) -> bool {
     uuid(id) && owned_by_non_desktop(dirs, id)
+}
+
+/// Whether `id`'s local state files live in the Antigravity desktop app root (`dirs[0]`, `~/.gemini/antigravity`),
+/// meaning `agy` CLI (`~/.gemini/antigravity-cli`) cannot resume it via `--conversation <id>`.
+pub(crate) fn owned_by_desktop(id: &str) -> bool {
+    owned_by_desktop_in(&data_dirs(), id)
+}
+
+pub(crate) fn owned_by_desktop_in(dirs: &[PathBuf], id: &str) -> bool {
+    uuid(id) && dirs.first().is_some_and(|desktop_dir| has_state_files(desktop_dir, id))
 }
 
 /// Path to Antigravity's transcript for conversation `id` (`transcript_full.jsonl`, else `transcript.jsonl`).
@@ -685,6 +696,7 @@ mod tests {
         assert!(!in_desktop_app_in(&dirs, cli_id));
         assert!(!pushable_in_desktop_in(&dirs, cli_id));
         assert!(owned_by_cli_in(&dirs, cli_id));
+        assert!(!owned_by_desktop_in(&dirs, cli_id));
         assert!(!killed_in(&dirs, cli_id));
         assert_eq!(title_in(&dirs, cli_id).as_deref(), Some("CLI work"));
         assert_eq!(folder_in(&dirs, cli_id).as_deref().map(Path::new), Some(cli_repo.as_path()));
@@ -692,6 +704,7 @@ mod tests {
         assert!(in_desktop_app_in(&dirs, desk_id));
         assert!(pushable_in_desktop_in(&dirs, desk_id));
         assert!(!owned_by_cli_in(&dirs, desk_id));
+        assert!(owned_by_desktop_in(&dirs, desk_id));
 
         assert!(is_subagent_in(&dirs, sub_id));
         assert!(!is_subagent_in(&dirs, cli_id));

@@ -39,6 +39,16 @@ pub(super) fn queued_into(key: &str) -> bool {
 }
 
 impl Daemon {
+    /// Whether an offline session `key` (user-started or daemon-started alike) is resumed through `to_offline`
+    /// (`codex queue --resume` or Antigravity desktop sidecar push) rather than spawning a CLI subprocess in `run_later`.
+    pub(super) fn resumes_via_offline(&self, g: &Inner, key: &str) -> bool {
+        queued_into(key)
+            || (!self.headless
+                && key
+                    .strip_prefix(&format!("{}:", agent::AGY))
+                    .is_some_and(|id| self.agy_desktop_pushable(g, id, false).is_some()))
+    }
+
     /// Where `msg`, kept already in the mailbox of the session `r` here, which is offline, goes: sent it by name, as an
     /// answer to what it sent, or more in the exchange it was started for. A Codex thread (`queued_into`) is resumed for
     /// it (`wake_offline`); an FYI, or mail for any other agent's session, waits for it to be back. Returns the state
@@ -1217,5 +1227,82 @@ mod tests {
 
         drop(managed);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn daemon_started_offline_desktop_agy_session_resumes_via_sidecar_and_never_via_cli() {
+        use crate::proto::Event;
+
+        let (project, runs, bin) = lab(ANNOUNCE_AGY);
+        let (d, bob) = daemon(&project, agy(&bin));
+        let desk_id = "33333333-3333-4333-8333-333333333333";
+        let dirs = agy_cli_roots(project.parent().unwrap(), THREAD, false, 0, Some(desk_id));
+        let _dirs_guard = crate::hosts::agy::set_test_data_dirs(&dirs);
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        d.conns.lock().unwrap().insert(99, tx);
+        d.register_agy_sidecar(99);
+
+        // 1. Daemon starts a new AGY session via desktop sidecar (`Event::AgyStart` -> `finish_agy_start`).
+        let first = from_bob("draft stage-1 design", None);
+        d.receive(bob.public(), first.clone()).unwrap();
+        let start_frame = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        let Event::AgyStart { req_id, .. } = serde_json::from_str(&start_frame).unwrap() else {
+            panic!("expected Event::AgyStart, got {start_frame}");
+        };
+        d.finish_agy_start(&req_id, Some(desk_id.into()), None);
+        let first_rec = once(&d, &first.id, |r| r.status == "handed_to_session").await;
+        ended(&d).await;
+        let desk_addr = first_rec.delivered_session.clone().expect("delivered desktop agy session");
+        let desk_name = desk_addr.split_once('/').unwrap().1.to_string();
+        let desk_key = format!("{}:{desk_id}", super::agent::AGY);
+        assert!(d.is_started(&d.lock_inner(), &desk_key));
+        assert!(runs_with(&runs).is_empty(), "desktop start must not spawn agy CLI");
+
+        // 2. Simulate the desktop conversation going offline (idle pruning removes it from `live`, keeping `sessions`).
+        {
+            let mut g = d.lock_inner();
+            let l = g.live.remove(&desk_key).expect("was live");
+            let r = super::super::sessions::remembered(&l, util::now_ms());
+            g.store.upsert_session(&r).unwrap();
+        }
+
+        // 3. With sidecar connected, a direct stage revision message to the offline daemon-started Desktop AGY session
+        //    must wake it via `Event::AgyDeliver` rather than spawning `agy --conversation <desk_id>`.
+        let rev1 = from("bob", &desk_name, "revise stage-1 after decision", None);
+        d.receive(bob.public(), rev1.clone()).unwrap();
+        let deliver_frame = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        let Event::AgyDeliver { conversation_id, ids, text, .. } = serde_json::from_str(&deliver_frame).unwrap() else {
+            panic!("expected Event::AgyDeliver, got {deliver_frame}");
+        };
+        assert_eq!(conversation_id, desk_id);
+        assert_eq!(ids, std::slice::from_ref(&rev1.id));
+        assert!(text.contains("revise stage-1 after decision"), "{text}");
+        assert!(runs_with(&runs).is_empty(), "offline desktop AGY resume must not spawn agy CLI");
+
+        // 4. With sidecar disconnected, a follow-up to the offline Desktop-owned AGY session lands cleanly in `inbox`
+        //    without spawning `agy --conversation <desk_id>`, and manual `inbox_start` starts a fresh CLI session.
+        {
+            let mut g = d.lock_inner();
+            g.live.remove(&desk_key);
+            g.agy_sidecar = None;
+        }
+        d.conns.lock().unwrap().remove(&99);
+
+        let rev2 = from("bob", &desk_name, "revise while desktop is closed", Some(&first.id));
+        d.receive(bob.public(), rev2.clone()).unwrap();
+        let in_inbox = once(&d, &rev2.id, |r| r.status == "inbox").await;
+        assert_eq!(in_inbox.route_reason_code.as_deref(), Some("session_resume_failed"));
+        assert!(runs_with(&runs).is_empty(), "disconnected desktop AGY must not spawn doomed CLI resume");
+
+        d.inbox_start(&rev2.id).await.unwrap();
+        let handed = once(&d, &rev2.id, |r| r.status == "handed_to_session").await;
+        ended(&d).await;
+        assert_eq!(handed.route_reason_code.as_deref(), Some("manual_new_session"));
+        let cli_runs = runs_with(&runs);
+        assert_eq!(cli_runs.len(), 1);
+        assert!(!cli_runs[0].iter().any(|a| a == "--conversation"), "must start fresh CLI session: {cli_runs:?}");
+
+        let _ = std::fs::remove_dir_all(project.parent().unwrap());
     }
 }
