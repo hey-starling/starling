@@ -2056,3 +2056,65 @@ test("savedCustomSkill recognizes legacy pre-decision generated loop skill so ca
   assert.match(payload.skill, /pr_checks 等待 CI 全绿/);
   assert.doesNotMatch(payload.skill, /ask_user/);
 });
+
+test("decision panel anchors header badge to decision floor and falls back to decision summary when single-item context is empty", () => {
+  const mod = loadBoardContext("zh");
+  const detail = {
+    board: { board_id: "b-self-contained", title: "输入框任务", state: "active" },
+    tasks: [{ task_id: "stage-2", title: "方案 Review", state: "blocked" }],
+    events: [
+      {
+        seq: 7,
+        author_addr: "chunlin/agy-1",
+        kind: "task_upsert",
+        body: "6800 字方案全文",
+        created_at: 1000,
+      },
+      {
+        seq: 9,
+        author_addr: "chunlin/codex-rev",
+        kind: "decision",
+        body: "1. 运行中输入框提示文案需确认\n2. 待拍板时新提问是否置顶需确认\n---\n逐行源码分析细节不应进入决策卡",
+        control: {
+          ref_seq: 7,
+          task_id: "stage-2",
+          items: [
+            {
+              id: "q-ux",
+              title: "阶段运行中提交补充提问时如何提示？",
+              context: "",
+              options: [
+                { id: "opt-1", label: "底部轻提示已排队", description: "阶段结束后自动转交", recommended: true },
+                { id: "opt-2", label: "输入框旁常驻排队条数", description: "实时显示待处理条数", recommended: false },
+              ],
+            },
+          ],
+        },
+        created_at: 2000,
+      },
+    ],
+    pending_decision: {
+      seq: 9,
+      ref_seq: 7,
+      task_id: "stage-2",
+      items: [
+        {
+          id: "q-ux",
+          title: "阶段运行中提交补充提问时如何提示？",
+          context: "",
+          options: [
+            { id: "opt-1", label: "底部轻提示已排队", description: "阶段结束后自动转交", recommended: true },
+            { id: "opt-2", label: "输入框旁常驻排队条数", description: "实时显示待处理条数", recommended: false },
+          ],
+        },
+      ],
+    },
+  };
+
+  const html = mod.renderBoardDetailHtml(detail);
+  const panel = html.match(/<section[^>]*data-board-decision="1"[\s\S]*?<\/section>/)?.[0] || "";
+  assert.match(panel, /class="board-seq-anchor board-decision-ref"[^>]*data-board-seq="9"/);
+  assert.doesNotMatch(panel, /class="board-seq-anchor board-decision-ref"[^>]*data-board-seq="7"/);
+  assert.match(panel, /<ol class="board-md-list"><li>运行中输入框提示文案需确认<\/li><li>待拍板时新提问是否置顶需确认<\/li><\/ol>/);
+  assert.doesNotMatch(panel, /逐行源码分析细节不应进入决策卡/);
+});

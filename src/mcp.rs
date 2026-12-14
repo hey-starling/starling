@@ -183,12 +183,15 @@ pub struct BoardDecisionItemArg {
     /// Optional stable item id (e.g. "q-1"); auto-assigned if omitted.
     #[serde(default)]
     pub id: Option<String>,
-    /// Concise title of the specific review issue / decision point (never a meta-question like "continue review?").
+    /// Self-contained, plain-language title naming the specific product/UX choice or unresolved user-facing blocker
+    /// (never use back-references like "these two fixes", "the issues above", or "as in #7", and never expose internal
+    /// code identifiers).
     pub title: String,
-    /// Brief context explaining what is blocked or conflicting for this specific issue.
+    /// Self-contained, plain-language explanation of the concrete situation and why owner input is needed, written so
+    /// the owner can decide from this card alone without opening any `#seq` floor or reading code symbols.
     #[serde(default)]
     pub context: Option<String>,
-    /// Selectable resolution options tailored to this specific issue (typically 2, with one recommended).
+    /// Selectable resolution options tailored to this specific issue in plain language (typically 2, with one recommended).
     pub options: Vec<BoardDecisionOptionArg>,
 }
 
@@ -198,7 +201,9 @@ pub struct BoardDecisionArg {
     /// Optional overall summary; if omitted, derived from `items`.
     #[serde(default)]
     pub question: Option<String>,
-    /// Per-issue decision cards shown step-by-step on the desktop board (always break each concrete review issue into its own item).
+    /// Per-issue decision cards shown step-by-step on the desktop board. Only post a decision card for product/UX/scope
+    /// trade-offs, explicit confirmation gates, or genuine convergence deadlocks — never for unambiguous engineering
+    /// fixes that have a single clear code path. Each item must be completely self-contained in plain everyday language.
     #[serde(default)]
     pub items: Option<Vec<BoardDecisionItemArg>>,
     /// Shorthand options for a single-question decision when `items` is omitted.

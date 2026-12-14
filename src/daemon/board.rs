@@ -38,6 +38,8 @@ const BOARD_LEAD_CODEX_MODEL: &str = "gpt-6.2-sol";
 const BOARD_MAX_AUTO_BOUNCE_ROUNDS: usize = 2;
 /// Maximum character length of the core summary embedded in a Lead wakeup message.
 const BOARD_WAKE_SUMMARY_MAX_CHARS: usize = 1600;
+/// Shared rule enforcing self-contained, plain-language owner decision cards without back-references or code jargon.
+const DECISION_CARD_PLAIN_RULE: &str = "凡发布 `decision` 决策卡，主人在界面上只看卡片本身、不会回翻历史楼层：每道题的 `title`、`context` 与 `options` 必须完全自包含且只用直白人话写清具体业务/交互问题、卡点原因与各选项实际效果，**严禁**出现「这两处修正」「上述问题」「按第 #X 楼原文」「详见 #X」等指代词，也**严禁**出现函数名、字段名等底层代码黑话。";
 
 struct CallerIdentity {
     author_addr: String,
@@ -481,8 +483,8 @@ fn build_board_lead_prompt(
         2. 始终以原始需求（上方的任务标题与目标）作为唯一验收基准，不要把评审轮次里新增的需求外要求累积成下一阶段的验收条件。\n\
         3. 派发后请直接结束本轮回复进入休眠——不要轮询等待。每当执行 Agent 把任务标为 `done` 或未自带决策卡的 `blocked` 时，系统会自动唤醒你并附带本阶段核心结论摘要（若评审 Agent 已直接在同次提交附带 `decision` 决策卡，系统会直接停下等主人拍板后再唤醒你）。\n\
         4. 你只负责调度，**只允许调用 `board`（`dispatch` / `post`）**：严禁调用 `ask_user`，严禁调用 `board(read)` 拉取历史全文，严禁执行任何 shell 命令、严禁调用 `spawn_agent`、严禁自己跑测试或查 GitHub，也**不要**用 `send_message` 给任何工作会话或 `terminal` 发回信。\n\
-        5. 评审阶段返回未带 `decision` 的 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的直接调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话按评审给出的源码路径修改（你未读代码，**严禁**自行编造底层代码实现方案考主人）；若某阻塞项明显要求超出原始需求的产品/交互范围扩展，不要自动打回、也**不要**调用 `ask_user`，仅针对该产品范围分叉调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"items\": [...]}})` 请主人拍板（不连坐拆分其余纯工程修复项）；若同一评审阶段在本轮已连续自动打回超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次仍未带 `decision`，不要再自动打回、也**不要**调用 `ask_user`，只发布 1 道流向收敛 `decision`（推荐「携带该楼层修正约束直接进入下一阶段落实」，备选「退回上一阶段再修改一轮」）后结束本轮休眠。\n\
-        6. 如流程要求人工确认需要主人决策，同样调用 `board(action: \"post\", ..., decision: {{\"items\": [...]}})` 在看板呈现决策卡片（标一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
+        5. 评审阶段返回未带 `decision` 的 `blocked` 时，仅根据唤醒消息附带的摘要核对阻塞项是否属于原始需求范围（本次改动引入的 bug、未满足原始需求、或需要删减多余扩展）：属于范围内的纯工程或方案问题直接调用 `board(action: \"dispatch\", ...)` 发回上一阶段原会话按评审给出的源码路径修改（你未读代码，**严禁**把工程实现细节或流程流向编成选择题打扰主人；重派方案评审时，若阶段打回次数已用尽且仅剩明确的底层实现修正，要求评审直接标 `done` 并在结论列出修正清单交下一阶段实现落实）；若某阻塞项明显要求超出原始需求的产品/交互范围扩展，不要自动打回、也**不要**调用 `ask_user`，仅针对该产品范围分叉调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": <关联楼层号>, \"task_id\": \"<阶段id>\", \"items\": [...]}})` 请主人拍板（不连坐拆分其余纯工程修复项）；若同一评审阶段在本轮已连续自动打回超过 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次仍未带 `decision`，不要再自动打回、也**不要**调用 `ask_user`，从摘要提炼具体卡住的实际问题，发布 1 道自包含直白的收敛 `decision` 后结束本轮休眠。{DECISION_CARD_PLAIN_RULE}\n\
+        6. 如流程要求人工确认需要主人决策，同样调用 `board(action: \"post\", ..., decision: {{\"items\": [...]}})` 在看板呈现自包含直白的决策卡片（在 `context` 中直接用人话概括本阶段产出了什么，标一个 `recommended: true`）后休眠，绝不调用 `ask_user`。\n\
         7. 全部阶段完成后，在黑板贴一条总结即可结束。\n\n"
     ));
     if let Some(update) = initial_update.map(str::trim).filter(|s| !s.is_empty()) {
@@ -730,15 +732,15 @@ fn build_board_worker_prompt(
         - 所有阶段都以「原始需求」为准，只做需求里写明的事，不自行新增需求之外的状态、交互流程或顺手重构。\n\
         - 验证只跑与本次改动直接相关的测试和检查，不要在沙箱里重复跑无关的本地全量测试；提交 PR 阶段直接引用前面已通过的本地验证，全量测试由 GitHub Actions CI 执行（若阶段职责要求等待 CI 全绿，通过 `board(action: \"pr_checks\", board_id: \"{board_id}\")` 跟踪确认）。\n\
         - 若本阶段是评审/检查节点，先对照真实源码将问题分成两类：\n\
-          1. 必须修（本次改动引入的 bug、未满足原始需求、多余状态/流程需删减，或存在需拍板的分叉）：若是多余扩展，要求删掉而不是补全。处理时由读了源码的你直接给出方案：\n\
-             - 无分叉的客观硬伤（代码库只有唯一正确做法且未达自动打回上限）：只设为 `\"blocked\"`（不带 `decision`），并在 `body` 中**直接指明你在源码中核实过的可复用函数、结构或正确代码路径**，交后台自动打回原会话一次改对，不要弹卡打扰主人；\n\
-             - 存在产品交互/多条可行技术路线分叉，或自动打回已满上限：由你在同一次提交中直接附上经源码核实可行的候选方案——调用 `board(action: \"post\", board_id: \"{board_id}\", body: \"<核心结论>\", task: {{\"task_id\": \"{task_id}\", \"state\": \"blocked\"}}, decision: {{\"items\": [{{\"id\": \"q-1\", \"title\": \"<具体分叉问题>\", \"context\": \"<1-2 句源码事实与卡点>\", \"options\": [{{\"id\": \"opt-1\", \"label\": \"<推荐方案>\", \"description\": \"<经源码验证可行的具体做法与影响>\", \"recommended\": true}}, {{\"id\": \"opt-2\", \"label\": \"<备选方案>\", \"description\": \"<经源码验证可行的备选做法与影响>\"}}]}}]}})` 直接呈给主人拍板（严禁调用 `ask_user`）。\n\
+          1. 必须修（本次改动引入的 bug、未满足原始需求、多余状态/流程需删减，或存在需主人拍板的产品/交互分叉）：若是多余扩展，要求删掉而不是补全。处理时由读了源码的你直接给出方案：\n\
+             - 无产品/交互分叉的纯工程问题（代码库只有唯一正确做法）：**严禁弹 `decision` 决策卡打扰主人**。若未达本阶段或自动打回上限，只设为 `\"blocked\"`（不带 `decision`），并在 `body` 中**直接指明你在源码中核实过的可复用函数、结构或正确代码路径**，交后台自动打回原会话改对；若本阶段打回次数已用尽且属于方案/设计评审（后续有开发实现阶段），核心需求与交互已通过、仅剩明确代码改法的工程细节修正，直接设为 `\"done\"` 并在 `body` 顶部列清「下一阶段实现必须一并落地的修正清单」交调度者带入实现，不要弹流程确认卡；\n\
+             - 存在产品/交互取舍分叉，或当前已是无后续实现阶段的代码/CI 节点且自动打回已满上限仍卡死无法收敛：由你在同一次提交中直接附上候选方案——调用 `board(action: \"post\", board_id: \"{board_id}\", body: \"<核心结论>\", task: {{\"task_id\": \"{task_id}\", \"state\": \"blocked\"}}, decision: {{\"items\": [{{\"id\": \"q-1\", \"title\": \"<自包含直白问题标题>\", \"context\": \"<用人话直接把具体问题、影响与为什么需决定说完整>\", \"options\": [{{\"id\": \"opt-1\", \"label\": \"<推荐做法>\", \"description\": \"<选这项实际会怎么做及效果>\", \"recommended\": true}}, {{\"id\": \"opt-2\", \"label\": \"<备选做法>\", \"description\": \"<选这项实际会怎么做及效果>\"}}]}}]}})` 直接呈给主人拍板（严禁调用 `ask_user`）。{DECISION_CARD_PLAIN_RULE}\n\
           2. 建议另开任务（原版已有的老问题、需求之外的增强、细枝末节或纯理论边界）：只记录在清单里，不作为 `\"blocked\"` 理由。\n\
           没有「必须修」项时直接设为 `\"done\"`。\n"
     ));
     if prior_bounces >= BOARD_MAX_AUTO_BOUNCE_ROUNDS {
         worker_body.push_str(&format!(
-            "        - 收敛提醒：本阶段在当前轮次已连续自动打回 {prior_bounces} 次（已达上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。若核心需求已满足且无明显新 bug 请直接标 `\"done\"`；若仍需阻塞，**不要**再只标 `\"blocked\"` 空转，必须在同一次 `board(post)` 中附带经源码核实的 `decision` 请主人拍板（若仅剩可在下一阶段直接落地的工程约束，提供「携带上述修正约束直接进入下一阶段落实（推荐）」与「退回上一阶段再改一轮」选项）。\n"
+            "        - 收敛提醒：本阶段在当前轮次已连续自动打回 {prior_bounces} 次（已达上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）。若核心需求已满足且无明显新 bug，或属于方案评审且仅剩无产品分歧、可在下一阶段直接落地的明确工程修正，请直接标 `\"done\"`（把需顺带落地的工程修正列在 `body` 顶部交下一阶段执行，**不要**弹卡打扰主人）；仅当仍存在产品/交互分叉，或当前已是最终代码/CI 阶段仍未修通无法自动推进时，才标 `\"blocked\"` 并在同一次 `board(post)` 附带自包含、讲人话的 `decision` 请主人拍板（**不要**再只标 `\"blocked\"` 空转）。\n"
         ));
     }
     worker_body
@@ -845,11 +847,11 @@ fn build_board_lead_wake_prompt(
     if state_label == "blocked" {
         if blocked_count > BOARD_MAX_AUTO_BOUNCE_ROUNDS {
             out.push_str(&format!(
-                "\n\n`{task_id}` 在本轮已连续第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）且未自带决策卡。请**不要**再自动打回，也**不要**调用 `ask_user`，你未读源码**严禁**凭摘要自行编造底层代码方案题；请直接调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [{{\"id\": \"converge\", \"title\": \"阶段 `{task_id}` 连续评审未收敛，请选择下一步流向\", \"context\": \"详细评审意见见 #{event_seq}。\", \"options\": [{{\"id\": \"advance-with-notes\", \"label\": \"携带 #{event_seq} 的修正约束直接进入下一阶段落实\", \"description\": \"不再反复重审当前阶段，将 #{event_seq} 的修正要求带入下一阶段执行\", \"recommended\": true}}, {{\"id\": \"bounce-once-more\", \"label\": \"退回上一阶段按 #{event_seq} 再修改一轮\", \"description\": \"发回上一阶段原会话继续修订\"}}]}}]}})` 发布单题收敛决策卡后直接结束本轮休眠。"
+                "\n\n`{task_id}` 在本轮已连续第 {blocked_count} 次标为 `blocked`（超过自动打回上限 {BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次）且未自带决策卡。请**不要**再自动打回，也**不要**调用 `ask_user`，你未读源码**严禁**凭摘要自行编造底层代码方案题；请根据上方核心结论摘要，用直白人话直接概括当前仍未解决的具体实际问题与影响，调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [{{\"id\": \"converge\", \"title\": \"<用一句话直白点明当前仍未解决的具体问题与下一步处理方式>\", \"context\": \"<直接用人话写清上方摘要里具体哪几项实际效果或检查未通过，禁止只写见 #{event_seq} 或这两处修正>\", \"options\": [{{\"id\": \"advance-with-notes\", \"label\": \"<携带具体修正要求直接进入下一阶段或收尾的做法>\", \"description\": \"<用人话说明将顺带落实的具体修正点>\", \"recommended\": true}}, {{\"id\": \"bounce-once-more\", \"label\": \"退回上一阶段继续修改一轮\", \"description\": \"<用人话说明退回要修好的具体问题>\"}}]}}]}})` 发布单题自包含收敛决策卡后直接结束本轮休眠。{DECISION_CARD_PLAIN_RULE}"
             ));
         } else {
             out.push_str(&format!(
-                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为本轮第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：属于范围内的代码或方案问题直接调用 `board(action: \"dispatch\")` 发回上一阶段原会话按评审给出的源码路径修改（你未读代码，**严禁**把工程实现问题拆成选择题考主人）；仅当阻塞项明显要求超出原始需求的产品/交互扩展时，请不要自动打回、也不要调用 `ask_user`，只针对该产品范围分叉调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 发布精简决策卡后休眠。"
+                "\n\n请仅根据上方摘要核对阻塞项是否属于原始需求范围（当前为本轮第 {blocked_count}/{BOARD_MAX_AUTO_BOUNCE_ROUNDS} 次打回）：属于范围内的代码或方案问题直接调用 `board(action: \"dispatch\")` 发回上一阶段原会话按评审给出的源码路径修改（你未读代码，**严禁**把工程实现问题拆成选择题考主人）；仅当阻塞项明显要求超出原始需求的产品/交互扩展时，请不要自动打回、也不要调用 `ask_user`，只针对该产品范围分叉调用 `board(action: \"post\", board_id: \"{board_id}\", decision: {{\"ref_seq\": {event_seq}, \"task_id\": \"{task_id}\", \"items\": [...]}})` 发布精简决策卡后休眠。{DECISION_CARD_PLAIN_RULE}"
             ));
         }
     } else {
@@ -5712,6 +5714,27 @@ mod tests {
         assert!(wake_limit.contains("超过自动打回上限 2 次"));
         assert!(wake_limit.contains("ask_user"));
         assert!(wake_limit.contains("不要**再自动打回"));
+        assert!(!wake_limit.contains("详细评审意见见 #9"));
+        assert!(wake_limit.contains("完全自包含"));
+        assert!(lead.contains("完全自包含"));
+        assert!(worker.contains("严禁弹 `decision` 决策卡打扰主人"));
+        assert!(worker.contains("完全自包含"));
+
+        let worker_capped = build_board_worker_prompt(
+            "01BOARD",
+            "stage-2",
+            "补充输入框需求",
+            "",
+            "方案 Review",
+            None,
+            None,
+            "复核方案",
+            &[],
+            BOARD_MAX_AUTO_BOUNCE_ROUNDS,
+            WorkerStageMode::Standard,
+        );
+        assert!(worker_capped.contains("不要**弹卡打扰主人"));
+        assert!(!worker_capped.contains("携带上述修正约束"));
     }
 
     #[test]
