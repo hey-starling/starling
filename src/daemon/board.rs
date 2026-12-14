@@ -70,33 +70,109 @@ fn canonical_cwd(cwd: &str) -> String {
         .to_string()
 }
 
-/// Maps `(stand_in_addr -> Vec<original_addr>)` and `(original_addr -> latest_stand_in_addr)` from `session_instead`
-/// message records.
+fn normalize_session_addr(addr: &str) -> Option<String> {
+    let addr = addr.trim();
+    if addr.is_empty() || addr == "*" || addr.starts_with("repo:") {
+        return None;
+    }
+    let (person_part, name_part) = addr.split_once('/')?;
+    let person = person_part.split('@').next().unwrap_or(person_part).trim();
+    let name = name_part.split('@').next().unwrap_or(name_part).trim();
+    if person.is_empty() || name.is_empty() || name == "-lead" || name == "*" || name.contains(':') {
+        return None;
+    }
+    Some(format!("{person}/{name}"))
+}
+
+fn session_target_addr(addr: &str, recipient_project: Option<&str>) -> Option<String> {
+    let norm = normalize_session_addr(addr)?;
+    let (_, name) = norm.split_once('/')?;
+    if recipient_project.is_some_and(|p| p == name) {
+        return None;
+    }
+    Some(norm)
+}
+
+/// Maps `(stand_in_addr -> Vec<original_addr>)` and `(original_addr -> latest_stand_in_addr)` from board message
+/// records where a message addressed to a named session was handed off to another session (automatic `session_instead`
+/// / `picked_instead` stand-in, archive fallback, or owner handoff from the inbox).
 fn stand_in_maps(messages: &[MessageRecord]) -> (HashMap<String, Vec<String>>, HashMap<String, String>) {
-    let mut stand_in_for: HashMap<String, Vec<String>> = HashMap::new();
-    let mut latest_stand_in: HashMap<String, String> = HashMap::new();
+    let mut direct_for: HashMap<String, Vec<String>> = HashMap::new();
+    let mut direct_latest: HashMap<String, String> = HashMap::new();
     for r in messages {
-        let is_instead = r.route_reason_code.as_deref() == Some("session_instead")
-            || r.timeline.iter().any(|ev| ev.evidence_kind.as_deref() == Some("session_instead"));
-        if !is_instead {
-            continue;
-        }
-        let Some(stand_in) = r.delivered_session.as_deref().filter(|s| !s.is_empty()) else {
+        let Some(stand_in) = r.delivered_session.as_deref().and_then(normalize_session_addr) else {
             continue;
         };
-        let orig = if !r.requested_recipient.is_empty() && r.requested_recipient != stand_in {
-            r.requested_recipient.as_str()
-        } else {
-            r.message.to.as_str()
-        };
-        if orig.is_empty() || orig == stand_in {
+        // Once `stand_in` receives a newer message directly, any earlier replacement of `stand_in` is superseded.
+        direct_latest.remove(&stand_in);
+        let is_instead = matches!(r.route_reason_code.as_deref(), Some("session_instead" | "picked_instead"))
+            || r.timeline
+                .iter()
+                .any(|ev| matches!(ev.evidence_kind.as_deref(), Some("session_instead" | "picked_instead")));
+        let is_inbox_or_fallback = matches!(
+            r.route_reason_code.as_deref(),
+            Some("manual_new_session" | "manual_resumed" | "manual" | "new_session")
+        ) || matches!(r.selection.as_deref(), Some("stand_in" | "manual" | "new_session"))
+            || r.timeline.iter().any(|ev| ev.status == "inbox");
+        if !is_instead && !is_inbox_or_fallback {
             continue;
         }
-        let entry = stand_in_for.entry(stand_in.to_string()).or_default();
-        if !entry.iter().any(|a| a == orig) {
-            entry.push(orig.to_string());
+        let project = r.recipient.project.as_deref();
+        let orig = session_target_addr(&r.requested_recipient, project)
+            .filter(|o| o != &stand_in)
+            .or_else(|| session_target_addr(&r.message.to, project).filter(|o| o != &stand_in));
+        let Some(orig) = orig else {
+            continue;
+        };
+        if orig.split_once('/').map(|(p, _)| p) != stand_in.split_once('/').map(|(p, _)| p) {
+            continue;
         }
-        latest_stand_in.insert(orig.to_string(), stand_in.to_string());
+        let entry = direct_for.entry(stand_in.clone()).or_default();
+        if !entry.iter().any(|a| a == &orig) {
+            entry.push(orig.clone());
+        }
+        direct_latest.insert(orig, stand_in);
+    }
+
+    let mut stand_in_for: HashMap<String, Vec<String>> = HashMap::new();
+    for stand_in in direct_for.keys() {
+        let mut queue: Vec<String> = direct_for.get(stand_in).cloned().unwrap_or_default();
+        let mut visited: Vec<String> = Vec::new();
+        let mut idx = 0;
+        while idx < queue.len() {
+            let cur = queue[idx].clone();
+            idx += 1;
+            if cur == *stand_in || visited.iter().any(|v| v == &cur) {
+                continue;
+            }
+            if let Some(prevs) = direct_for.get(&cur) {
+                for p in prevs {
+                    if p != stand_in && !queue.iter().any(|q| q == p) {
+                        queue.push(p.clone());
+                    }
+                }
+            }
+            visited.push(cur);
+        }
+        if !visited.is_empty() {
+            stand_in_for.insert(stand_in.clone(), visited);
+        }
+    }
+
+    let mut latest_stand_in: HashMap<String, String> = HashMap::new();
+    for orig in direct_latest.keys() {
+        let mut cur = orig.as_str();
+        let mut seen: HashSet<&str> = HashSet::new();
+        seen.insert(cur);
+        while let Some(next) = direct_latest.get(cur) {
+            if !seen.insert(next.as_str()) {
+                break;
+            }
+            cur = next.as_str();
+        }
+        if cur != orig {
+            latest_stand_in.insert(orig.clone(), cur.to_string());
+        }
     }
     (stand_in_for, latest_stand_in)
 }
@@ -1816,9 +1892,47 @@ impl Daemon {
     }
 
     pub(super) fn is_board_lead(&self, g: &Inner, board_id: &str, session_name: &str) -> bool {
-        self.load_workflow_run(g, board_id)
-            .and_then(|r| r.lead_session)
-            .is_some_and(|lead| lead == self.addr(session_name))
+        self.is_board_lead_addr(g, board_id, &self.addr(session_name))
+    }
+
+    fn is_board_lead_addr(&self, g: &Inner, board_id: &str, addr: &str) -> bool {
+        let Some(lead) = self.load_workflow_run(g, board_id).and_then(|r| r.lead_session).filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        if lead == addr {
+            return true;
+        }
+        g.store
+            .board_messages(board_id)
+            .ok()
+            .is_some_and(|msgs| stand_in_maps(&msgs).0.get(addr).is_some_and(|origs| origs.contains(&lead)))
+    }
+
+    /// Shared worktree for a board worker session launched for `msgs` (including stand-ins and sessions started from
+    /// the inbox), or `None` when `msgs` is not for a board worker.
+    pub(super) fn board_stage_worktree(
+        &self,
+        g: &Inner,
+        msgs: &[Message],
+        expected: &crate::config::Project,
+    ) -> Option<String> {
+        let first = msgs.first()?;
+        let board_id = msgs.iter().find_map(|m| m.board_id.as_deref())?;
+        let run = self.load_workflow_run(g, board_id)?;
+        let req = g
+            .store
+            .record_by_id(&first.id)
+            .ok()
+            .flatten()
+            .map(|r| r.requested_recipient)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| first.to.clone());
+        let req_norm = normalize_session_addr(&req).unwrap_or(req);
+        if self.is_board_lead_addr(g, board_id, &req_norm) {
+            return None;
+        }
+        run.worktree.filter(|wt| !wt.trim().is_empty() && Path::new(wt).is_dir() && self.holds_project(expected, wt))
     }
 
     /// Directly dispatches stage-1 at `board_start` without waiting for a hidden Lead Agent cold-start round-trip.
@@ -1967,6 +2081,7 @@ impl Daemon {
                 .clone());
         }
         let tasks = g.store.board_tasks(bid)?;
+        let (_, latest_stand_in) = g.store.board_messages(bid).map(|m| stand_in_maps(&m)).unwrap_or_default();
         let batch = format!("{}{}", group.prefix(), Ulid::generate());
         let mut prepared = Vec::new();
         for (i, stage) in group.stages.iter().enumerate() {
@@ -1975,7 +2090,8 @@ impl Daemon {
                 .iter()
                 .find(|t| t.task_id == id && !t.assignee.is_empty())
                 .map(|t| t.assignee.clone())
-                .or_else(|| previous.as_ref().and_then(|r| self.dispatched_assignee(g, &r.starts[i])));
+                .or_else(|| previous.as_ref().and_then(|r| self.dispatched_assignee(g, &r.starts[i])))
+                .map(|t| latest_stand_in.get(&t).cloned().unwrap_or(t));
             let launch = if target.is_none() {
                 match self.launch_for_board(project, &stage.agent, stage.model.clone(), run.worktree.as_deref()) {
                     Ok(launch) => Some(launch),
@@ -2406,7 +2522,9 @@ impl Daemon {
             parallel_group: None,
             confirm_before_next: false,
         };
-        let existing_assignee = g
+        let board_msgs = g.store.board_messages(board_id).unwrap_or_default();
+        let (_, latest_stand_in) = stand_in_maps(&board_msgs);
+        let raw_assignee = g
             .store
             .board_tasks(board_id)?
             .into_iter()
@@ -2414,15 +2532,15 @@ impl Daemon {
             .map(|t| t.assignee)
             .or_else(|| {
                 let needle = format!("\"task_id\": \"{task_id}\"");
-                g.store
-                    .board_messages(board_id)
-                    .ok()?
-                    .into_iter()
+                board_msgs
+                    .iter()
                     .rev()
                     .find(|r| r.message.body.contains(&needle))
-                    .and_then(|r| r.delivered_session)
+                    .and_then(|r| r.delivered_session.clone())
                     .filter(|s| !s.trim().is_empty())
             });
+        let existing_assignee =
+            raw_assignee.as_ref().map(|orig| latest_stand_in.get(orig).cloned().unwrap_or_else(|| orig.clone()));
         let note = stage_label(&p.name(), &stage_view);
         let event_body = if existing_assignee.is_some() {
             lang.pick(
@@ -2438,7 +2556,14 @@ impl Daemon {
             .to_string()
         };
         let mut dispatch_aliases = caller.aliases.clone();
-        if let Some(ref target) = existing_assignee {
+        if let Some(ref orig) = raw_assignee
+            && !dispatch_aliases.contains(orig)
+        {
+            dispatch_aliases.push(orig.clone());
+        }
+        if let Some(ref target) = existing_assignee
+            && !dispatch_aliases.contains(target)
+        {
             dispatch_aliases.push(target.clone());
         }
         let launch = if existing_assignee.is_none() {
@@ -2530,7 +2655,15 @@ impl Daemon {
         wake_body: String,
         wake_summary: String,
     ) {
-        if let Some(lead_addr) = run.lead_session.clone().filter(|s| !s.is_empty()) {
+        if let Some(raw_lead) = run.lead_session.clone().filter(|s| !s.is_empty()) {
+            let lead_addr = {
+                let g = self.lock_inner();
+                g.store
+                    .board_messages(board_id)
+                    .ok()
+                    .and_then(|msgs| stand_in_maps(&msgs).1.get(&raw_lead).cloned())
+                    .unwrap_or(raw_lead)
+            };
             let this = self.clone();
             let bid = board_id.to_string();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2626,7 +2759,7 @@ impl Daemon {
             let Some(run) = self.load_workflow_run(&g, board_id) else {
                 return;
             };
-            if run.lead_session.as_deref() == Some(caller_addr) {
+            if self.is_board_lead_addr(&g, board_id, caller_addr) {
                 return;
             }
             // Single-stage default workflow with no custom workflow config finishes immediately without needing a Lead.
@@ -7168,5 +7301,339 @@ mod tests {
         assert!(failed.contains("assertion failed: left == right"), "expected failed log tail, got:\n{failed}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inbox_handoff_of_offline_board_stage_reuses_shared_worktree_inherits_ownership_and_routes_next_round() {
+        use crate::daemon::placed;
+        use crate::daemon::spawn::tests::{ANNOUNCE, codex, ended, lab, ran_with};
+        use crate::proto::{MessageFilter, MessageOpening, Tier};
+        use crate::store::Remembered;
+
+        let (project_dir, runs, bin) = lab(ANNOUNCE);
+        let git_in = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git_in(&project_dir, &["init", "-b", "main"]);
+        std::fs::write(project_dir.join("README.md"), "init\n").unwrap();
+        git_in(&project_dir, &["add", "README.md"]);
+        git_in(&project_dir, &["commit", "-m", "init"]);
+
+        let mut p = crate::config::Project::at(project_dir.display().to_string());
+        p.name = Some("api".into());
+        p.workflows = vec![crate::config::ProjectWorkflow {
+            id: "dev-flow".into(),
+            name: "常规开发流程".into(),
+            stages: vec![
+                crate::config::WorkflowStage {
+                    name: "出方案".into(),
+                    agent: "agy".into(),
+                    model: None,
+                    instructions: "产出方案".into(),
+                    skills: Vec::new(),
+                    parallel_group: None,
+                    confirm_before_next: false,
+                },
+                crate::config::WorkflowStage {
+                    name: "方案 Review".into(),
+                    agent: "codex".into(),
+                    model: None,
+                    instructions: "评审方案".into(),
+                    skills: Vec::new(),
+                    parallel_group: None,
+                    confirm_before_next: false,
+                },
+            ],
+            skill: Some("# 工作流\n1. 出方案\n2. 方案 Review".into()),
+            layout: None,
+        }];
+        let cfg =
+            Config { person: Some("alex".into()), projects: vec![p], new_session: codex(&bin), ..Default::default() };
+        let (d, state_dir) = test_workflow_daemon(cfg);
+        let d = Arc::new(d);
+        let _bob = crate::daemon::test_team(&d);
+
+        let (shared_wt, shared_br) = super::super::spawn::prepare_board_worktree(
+            &project_dir.display().to_string(),
+            "01M9S9NAMDT94B8XV4D6G8QQ88",
+        )
+        .expect("shared board worktree");
+
+        reg(&d, "codex:lead", "lead", &project_dir.display().to_string(), "codex");
+        reg(&d, "codex:reviewer", "reviewer", &shared_wt, "codex");
+
+        let orig_agy_name = "d6g8qq88-agy";
+        let orig_agy_addr = d.addr(orig_agy_name);
+        {
+            let g = d.lock_inner();
+            g.store
+                .upsert_session(&Remembered {
+                    name: orig_agy_name.into(),
+                    key: "agy:11111111-1111-4111-8111-111111111111".into(),
+                    agent: "agy".into(),
+                    cwd: shared_wt.clone(),
+                    repo: None,
+                    branch: Some(shared_br.clone()),
+                    doing: None,
+                    tier: Tier::Pull,
+                    last_seen: util::now_ms(),
+                    dirs: Vec::new(),
+                })
+                .unwrap();
+        }
+
+        let created: BoardDetail = serde_json::from_value(
+            d.board_action(
+                "codex:lead".into(),
+                BoardRequestAction::Create {
+                    title: "看板补充输入框方案".into(),
+                    goal: String::new(),
+                    tasks: vec![
+                        BoardTaskUpdate {
+                            task_id: "stage-1".into(),
+                            title: Some("出方案".into()),
+                            assignee: Some(orig_agy_addr.clone()),
+                            state: Some(BoardTaskState::Done),
+                            note: Some("AGY".into()),
+                        },
+                        BoardTaskUpdate {
+                            task_id: "stage-2".into(),
+                            title: Some("方案 Review".into()),
+                            assignee: Some(d.addr("reviewer")),
+                            state: Some(BoardTaskState::Active),
+                            note: Some("Codex".into()),
+                        },
+                    ],
+                    op_id: None,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let bid = created.board.board_id.clone();
+        {
+            let g = d.lock_inner();
+            let wf = d.resolve_project("api").unwrap().workflows[0].clone();
+            d.save_workflow_run(
+                &g,
+                &bid,
+                &BoardWorkflowRun {
+                    project: "api".into(),
+                    workflow_id: Some(wf.id),
+                    workflow_name: wf.name,
+                    stages: wf.stages,
+                    current_stage: 1,
+                    awaiting_confirm: false,
+                    bounce_rounds: 1,
+                    lead_session: Some(d.addr("lead")),
+                    worktree: Some(shared_wt.clone()),
+                    branch: Some(shared_br),
+                    skill_md: wf.skill,
+                },
+            )
+            .unwrap();
+        }
+
+        // Reviewer posts a decision card (#9), owner decides (#10), and Lead dispatches stage-1 back to `orig_agy` (#11).
+        let dec_ev: BoardEvent = serde_json::from_value(
+            d.board_action(
+                "codex:reviewer".into(),
+                BoardRequestAction::Post {
+                    board_id: bid.clone(),
+                    op_id: None,
+                    body: "请主人确认消息记录复用方式".into(),
+                    task: Some(BoardTaskUpdate {
+                        task_id: "stage-2".into(),
+                        title: None,
+                        assignee: None,
+                        state: Some(BoardTaskState::Blocked),
+                        note: None,
+                    }),
+                    meta: None,
+                    decision: Some(Box::new(BoardDecision {
+                        question: "如何确认补充投递？".into(),
+                        options: vec![BoardDecisionOption {
+                            id: "existing-records".into(),
+                            label: "复用已有消息记录".into(),
+                            description: String::new(),
+                            recommended: true,
+                        }],
+                        items: Vec::new(),
+                        ref_seq: None,
+                        task_id: Some("stage-2".into()),
+                    })),
+                    files: Vec::new(),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        d.board_decide(
+            bid.clone(),
+            Some(dec_ev.seq),
+            None,
+            Vec::new(),
+            Some("existing-records".into()),
+            Some("复用已有消息记录".into()),
+            String::new(),
+        )
+        .unwrap();
+
+        d.board_action(
+            "codex:lead".into(),
+            BoardRequestAction::Dispatch {
+                board_id: bid.clone(),
+                task_id: "stage-1".into(),
+                title: Some("出方案".into()),
+                agent: "agy".into(),
+                model: None,
+                body: "按主人决定修订方案".into(),
+            },
+        )
+        .unwrap();
+
+        let dispatch_msg_id = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(id) = d
+                    .lock_inner()
+                    .store
+                    .board_messages(&bid)
+                    .unwrap()
+                    .into_iter()
+                    .rev()
+                    .find(|r| r.requested_recipient == orig_agy_addr)
+                    .map(|r| r.message.id)
+                {
+                    break id;
+                }
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for stage-1 loop-back message");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+
+        // Simulate offline resume failure moving the stage-1 dispatch message into the owner's inbox.
+        {
+            let g = d.lock_inner();
+            let team = g.team.as_ref().map(|t| t.id.as_str());
+            let moved = g
+                .store
+                .unread_to_inbox(
+                    &orig_agy_addr,
+                    team,
+                    Some("api"),
+                    &Why::new("session_resume_failed", "desktop session unreachable"),
+                )
+                .unwrap();
+            assert!(moved.contains(&dispatch_msg_id), "expected {dispatch_msg_id} moved to inbox, got {moved:?}");
+        }
+
+        // Owner clicks the board pending banner (`starling://messages/<id>` -> `message_open`), handing off to Codex.
+        assert_eq!(d.message_open(&dispatch_msg_id, None, true).await.unwrap(), MessageOpening::Starting);
+        ran_with(&runs, 0).await;
+        let handed = placed(&d, &dispatch_msg_id).await;
+        ended(&d).await;
+        let standin_addr = handed.delivered_session.clone().expect("delivered to stand-in session");
+        assert_ne!(standin_addr, orig_agy_addr);
+
+        // 1. New session must run in the board's shared worktree, not a separate `~/.starling/worktrees/...` checkout.
+        let launched_cwd = std::fs::read_to_string(runs.join("cwd0")).unwrap();
+        assert_eq!(
+            crate::config::real(Path::new(launched_cwd.trim())),
+            crate::config::real(Path::new(&shared_wt)),
+            "inbox-handed board worker must reuse board shared worktree"
+        );
+
+        // 2. Replacement session inherits task ownership, marks stage-1 done, and wakes the Lead Agent.
+        let standin_name = standin_addr.split_once('/').unwrap().1;
+        let standin_key = d.started_with(&d.lock_inner(), &dispatch_msg_id).expect("started stand-in").key;
+        reg(&d, &standin_key, standin_name, &shared_wt, "codex");
+        let done_ev: BoardEvent = serde_json::from_value(
+            d.board_action(
+                standin_key.clone(),
+                BoardRequestAction::Post {
+                    board_id: bid.clone(),
+                    op_id: None,
+                    body: "修订方案已提交".into(),
+                    task: Some(BoardTaskUpdate {
+                        task_id: "stage-1".into(),
+                        title: None,
+                        assignee: None,
+                        state: Some(BoardTaskState::Done),
+                        note: None,
+                    }),
+                    meta: None,
+                    decision: None,
+                    files: Vec::new(),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(done_ev.kind, BoardEventKind::TaskUpsert);
+
+        let after_done = d.board_detail(&bid).unwrap();
+        let t1 = after_done.tasks.iter().find(|t| t.task.task_id == "stage-1").unwrap();
+        assert_eq!(t1.task.state, BoardTaskState::Done);
+        assert_eq!(t1.stand_in.as_deref(), Some(standin_addr.as_str()));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let woke_lead = d.lock_inner().store.messages(&MessageFilter::default()).unwrap().iter().any(|r| {
+                r.message.board_id.as_deref() == Some(bid.as_str())
+                    && r.message.to == d.addr("lead")
+                    && r.message.body.contains("stage-1")
+                    && r.message.body.contains("修订方案已提交")
+            });
+            if woke_lead {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected Lead Agent wakeup after stand-in marked stage-1 done"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // 3. A subsequent stage-1 loop-back routes directly to `standin_addr` instead of the dead original session.
+        let before_count = d.lock_inner().store.board_messages(&bid).unwrap().len();
+        d.board_action(
+            "codex:lead".into(),
+            BoardRequestAction::Dispatch {
+                board_id: bid.clone(),
+                task_id: "stage-1".into(),
+                title: Some("出方案".into()),
+                agent: "agy".into(),
+                model: None,
+                body: "补充一条细节".into(),
+            },
+        )
+        .unwrap();
+        let next_target = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let msgs = d.lock_inner().store.board_messages(&bid).unwrap();
+                if msgs.len() > before_count
+                    && let Some(last) = msgs.last()
+                    && last.message.body.contains("补充一条细节")
+                {
+                    break last.requested_recipient.clone();
+                }
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for round-3 stage-1 message");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        assert_eq!(next_target, standin_addr);
+
+        let _ = std::fs::remove_dir_all(project_dir.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&state_dir);
     }
 }

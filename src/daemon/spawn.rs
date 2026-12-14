@@ -345,8 +345,9 @@ impl Daemon {
                     .with("waiting", "starting"),
             );
         }
-        // A Codex thread goes as mail for any offline one does (`to_offline`), whoever started it.
-        if offline::queued_into(&s.key)
+        // A session resumed via queue or desktop sidecar goes as mail for any offline one does (`to_offline`),
+        // whoever started it.
+        if self.resumes_via_offline(g, &s.key)
             && let Some(r) = self.kept(g, s)
         {
             let text = format!("more in the exchange {} was started for, which is offline", r.name);
@@ -487,6 +488,15 @@ impl Daemon {
     ) -> Result<Launch, Option<Why>> {
         let cwd = match resume {
             Some(s) => {
+                if let Some(id) = s.key.strip_prefix(&format!("{}:", agent::AGY))
+                    && crate::hosts::agy::owned_by_desktop(id)
+                    && self.agy_desktop_pushable(g, id, false).is_none()
+                {
+                    return Err(Some(Why::new(
+                        "session_resume_failed",
+                        format!("{} runs in Antigravity Desktop, which is not connected", s.name),
+                    )));
+                }
                 let why = || {
                     Some(Why::new(
                         "session_resume_failed",
@@ -785,7 +795,13 @@ impl Daemon {
         let agent = target
             .or_else(|| previous.as_ref().and_then(|s| Agent::named(&s.agent)))
             .or_else(|| self.agent_for(project, None).ok().map(|(agent, _)| agent))?;
-        let resume = previous.filter(|s| Agent::named(&s.agent) == Some(agent) && !self.archived(g, msg, s));
+        let resume = previous.filter(|s| {
+            Agent::named(&s.agent) == Some(agent)
+                && !self.archived(g, msg, s)
+                && !s.key.strip_prefix(&format!("{}:", agent::AGY)).is_some_and(|id| {
+                    crate::hosts::agy::owned_by_desktop(id) && self.agy_desktop_pushable(g, id, false).is_none()
+                })
+        });
         let blocked = self.agent_for(project, Some(agent)).err().map(|_| self.agent_block_reason(agent));
         Some(PersonStart { agent, resume, blocked })
     }
@@ -929,7 +945,7 @@ impl Daemon {
         .with("because", because)
         .with("agent", start.agent.cli())
         .with("project", project);
-        if let Some(s) = resume.as_ref().filter(|s| offline::queued_into(&s.key)) {
+        if let Some(s) = resume.as_ref().filter(|s| self.resumes_via_offline(g, &s.key)) {
             return self.resume_by_person(g, &msgs, project, s, reason);
         }
         let launch = match self.launch_in(g, &p, resume.as_ref(), Some(start.agent)) {
@@ -1351,6 +1367,22 @@ impl Daemon {
             })
         });
         let headless = checked.launch.headless || is_board_lead_resume;
+        let board_wt = if !headless && checked.launch.resume.is_none() && checked.launch.conversation.is_none() {
+            let g = self.lock_inner();
+            self.board_stage_worktree(&g, &checked.msgs, &expected)
+        } else {
+            None
+        };
+        if let Some(ref wt) = board_wt
+            && checked.launch.cwd != *wt
+        {
+            checked.launch.cwd = wt.clone();
+            checked.launch.dirs = writable_dirs(&expected, wt);
+            let mut g = self.lock_inner();
+            if let Some(s) = g.starting.get_mut(held) {
+                s.cwd = Some(wt.clone());
+            }
+        }
         let use_agy_desktop = !headless
             && checked.launch.agent == Agent::Agy
             && checked.launch.resume.is_none()
@@ -1363,6 +1395,7 @@ impl Daemon {
             && checked.launch.resume.is_none()
             && checked.launch.conversation.is_none()
             && !expected.is_no_project()
+            && board_wt.is_none()
             && !is_isolated_worktree(&checked.launch.cwd)
         {
             let state_home = self.state.home.clone();

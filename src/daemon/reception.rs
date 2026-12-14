@@ -13,7 +13,7 @@
 //! start, or failed before it answered.
 
 use super::{
-    Daemon, Inner, log, offline,
+    Daemon, Inner, log,
     route::Route,
     spawn::{Prompt, held_for},
 };
@@ -1016,8 +1016,8 @@ impl Daemon {
         .with("because", because)
         .with("agent", start.agent.cli())
         .with("project", &name);
-        // A Codex thread is resumed as any offline one is (`resume_by_person`): its conversation back with it.
-        if let Some(s) = resume.as_ref().filter(|s| offline::queued_into(&s.key)) {
+        // A queue- or sidecar-resumable session is resumed as any offline one is (`resume_by_person`): its conversation back with it.
+        if let Some(s) = resume.as_ref().filter(|s| self.resumes_via_offline(g, &s.key)) {
             if !self.conversation_to(g, &conv.id, &[ConvState::Inbox], ConvState::Bound, Some(&reason)) {
                 bail!("这个对话刚刚有了变化，请刷新后重试");
             }
