@@ -217,14 +217,7 @@ mod tests {
                 "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\necho \"$*\" >> '{}'\ncase \" $* \" in *' --fields '*) echo '{narrow_err}' >&2; exit 1;; esac\n{plain}\n",
                 calls.display()
             );
-            // Written by a child: a file this process has open for writing, which a test forking at that moment
-            // holds open until its exec, can't be run (ETXTBSY).
-            let written = std::process::Command::new("sh")
-                .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script])
-                .arg(&bin)
-                .status()
-                .unwrap();
-            assert!(written.success());
+            crate::util::write_test_executable(&bin, &script);
             super::super::first_run(&bin, "--warm");
             Stub { dir, bin, calls }
         }

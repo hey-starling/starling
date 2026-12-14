@@ -161,8 +161,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rn-nav-{}", ulid::Ulid::generate()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-open");
-        std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n").unwrap();
-        crate::util::chmod(&bin, 0o755).unwrap();
+        crate::util::write_test_executable(&bin, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n");
         open_desktop_link_using(
             &bin,
             DesktopLink { bundle: "com.google.antigravity", url: String::new() },

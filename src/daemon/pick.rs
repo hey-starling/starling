@@ -1818,7 +1818,6 @@ pub(super) mod tests {
     /// and answers with `answer` (`-o` for Codex, stdout for Claude) after `script`.
     #[cfg(unix)]
     pub(in crate::daemon) fn fake(cli: Cli, script: &str, answer: &Value) -> (Runner, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("reason-network-fake-{}", ulid::Ulid::generate()));
         std::fs::create_dir_all(&dir).unwrap();
         let keep = dir.display();
@@ -1841,8 +1840,7 @@ pub(super) mod tests {
             cli.name()
         );
         let bin = dir.join(cli.name());
-        std::fs::write(&bin, body).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_test_executable(&bin, &body);
         super::super::first_run(&bin, "--version");
         let runner = Runner {
             cli,
@@ -1954,13 +1952,13 @@ pub(super) mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_clis_version_is_read_once_it_exits_whatever_else_holds_its_output_open() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("reason-network-version-{}", ulid::Ulid::generate()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("codex");
-        std::fs::write(&bin, "#!/bin/sh\n[ \"$1\" = --version ] || exit 0\necho 'codex-cli 9.9.9'\nsleep 30 &\n")
-            .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_test_executable(
+            &bin,
+            "#!/bin/sh\n[ \"$1\" = --version ] || exit 0\necho 'codex-cli 9.9.9'\nsleep 30 &\n",
+        );
         super::super::first_run(&bin, "warm");
         let started = std::time::Instant::now();
         let c = client(&bin).await;
