@@ -219,34 +219,146 @@ fn build_alias_groups(
     map
 }
 
-/// Whether all work on a board has actually finished so historical unanswered side-edges no longer count as stalled.
-///
-/// On a multi-stage workflow board where future stages are created on demand, having every *so-far dispatched* stage
-/// in `Done` (e.g. `2/2` after `stage-2` on a 5-stage workflow) does NOT mean the board is complete — the workflow is
-/// only complete once every defined stage task has completed, or the Lead orchestrator has posted its closing summary
-/// after the last task update.
-fn is_board_work_complete(
+/// Stages are dispatched on demand. If some were skipped, only the Lead's first closing post
+/// after the last task update ends the workflow. Later answers must not move that boundary.
+fn board_completion_seq(
     tasks: &[BoardTask],
     events: &[BoardEvent],
     workflow: Option<&BoardWorkflowRun>,
     alias_groups: &HashMap<String, HashSet<String>>,
-) -> bool {
+) -> Option<i64> {
     if tasks.is_empty() || !tasks.iter().all(|t| t.state == BoardTaskState::Done) {
-        return false;
+        return None;
     }
-    let Some(run) = workflow.filter(|r| r.stages.len() > 1) else {
-        return true;
-    };
     let last_task_seq =
         events.iter().rev().find(|ev| ev.kind == BoardEventKind::TaskUpsert).map(|ev| ev.seq).unwrap_or(0);
-    let lead_closed = run.lead_session.as_deref().filter(|s| !s.is_empty()).is_some_and(|lead| {
-        events.iter().any(|ev| {
+    let Some(run) = workflow.filter(|r| tasks.len() < r.stages.len()) else {
+        return Some(last_task_seq);
+    };
+    let lead = run.lead_session.as_deref().filter(|s| !s.is_empty())?;
+    events
+        .iter()
+        .find(|ev| {
             ev.seq > last_task_seq
                 && ev.kind == BoardEventKind::Post
                 && addr_matches(&ev.author_addr, lead, alias_groups)
         })
-    });
-    lead_closed || tasks.len() >= run.stages.len()
+        .map(|ev| ev.seq)
+}
+
+fn message_target(r: &MessageRecord) -> &str {
+    r.delivered_session.as_deref().filter(|s| !s.is_empty()).unwrap_or(&r.message.to)
+}
+
+fn message_resolved(r: &MessageRecord, replied_ids: &HashSet<&str>) -> bool {
+    replied_ids.contains(r.message.id.as_str())
+        || matches!(r.status.as_str(), "replied" | "ignored" | "rejected" | "expired")
+        || matches!(r.stage.as_str(), "replied" | "ignored")
+        || r.timeline.iter().any(|ev| matches!(ev.status.as_str(), "replied" | "ignored"))
+}
+
+/// Each post-completion note can reach the Lead in its startup prompt or via a recorded wake.
+/// Keep the handoff even if the Lead later posts an answer to a different note.
+fn follow_up_messages<'a>(
+    messages: &'a [MessageRecord],
+    events: &[BoardEvent],
+    tasks: &[BoardTask],
+    run: &BoardWorkflowRun,
+    alias_groups: &HashMap<String, HashSet<String>>,
+    replied_ids: &HashSet<&str>,
+) -> (Vec<&'a MessageRecord>, bool) {
+    let lead = run.lead_session.as_deref().filter(|s| !s.is_empty());
+    let is_lead = |addr: &str| lead.is_some_and(|s| addr_matches(addr, s, alias_groups));
+    let mut notes = events.iter().enumerate().filter(|(_, ev)| is_owner_note(ev)).peekable();
+    let mut requests = Vec::new();
+    let mut awaiting_delivery = false;
+    let mut next_wake = 0;
+    let mut next_handoff = 0;
+    while let Some((i, note)) = notes.next() {
+        // A failed Lead launch is reported by the terminal in a plain post.
+        let answer = events[i + 1..].iter().find(|ev| {
+            ev.kind == BoardEventKind::Post
+                && !is_owner_note(ev)
+                && (is_lead(&ev.author_addr) || ev.author_addr == note.author_addr)
+        });
+        let start = messages.partition_point(|r| r.message.sent_at < note.created_at);
+        let mut candidates = messages
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(_, r)| answer.is_none_or(|ev| r.message.sent_at < ev.created_at))
+            .filter(|(_, r)| r.message.wake && r.message.reply_to.is_none());
+
+        // A startup prompt has no wake record. Never borrow the next note's wake for it.
+        // board_messages preserves insertion order for sends in the same millisecond.
+        let next_note = notes.peek().map(|(_, ev)| ev.created_at).filter(|at| *at > note.created_at);
+        let wake = candidates.clone().take_while(|(_, r)| next_note.is_none_or(|at| r.message.sent_at < at)).find(
+            |(idx, r)| {
+                *idx >= next_wake
+                    && is_lead(message_target(r))
+                    && addr_matches(&r.message.from, &note.author_addr, alias_groups)
+            },
+        );
+        if let Some((idx, r)) = wake {
+            next_wake = idx + 1;
+            if message_resolved(r, replied_ids) {
+                continue;
+            }
+            next_handoff = next_handoff.max(next_wake);
+        }
+        let handoff = candidates.find(|(idx, r)| {
+            let target = message_target(r);
+            *idx >= next_handoff
+                && is_lead(&r.message.from)
+                && !is_lead(target)
+                && tasks.iter().any(|t| !t.assignee.is_empty() && addr_matches(&t.assignee, target, alias_groups))
+        });
+        if let Some((idx, r)) = handoff {
+            next_handoff = idx + 1;
+            requests.push(r);
+        } else if let Some((_, r)) = wake {
+            requests.push(r);
+        } else if answer.is_none() {
+            awaiting_delivery = true;
+        }
+    }
+    (requests, awaiting_delivery)
+}
+
+/// List and detail use the full log for both the original stages and any subsequent owner questions.
+fn update_board_progress(
+    board: &mut BoardSummary,
+    messages: &[MessageRecord],
+    events: &[BoardEvent],
+    tasks: &[BoardTask],
+    workflow: Option<&BoardWorkflowRun>,
+    alias_groups: &HashMap<String, HashSet<String>>,
+    now: i64,
+) -> (Vec<BoardWaitingEdge>, Option<i64>, Option<BoardAuthError>) {
+    let completion = board_completion_seq(tasks, events, workflow, alias_groups);
+    let stages = workflow.map_or(&[][..], |run| run.stages.as_slice());
+    board.steps = summarize_board_steps(tasks, stages, completion.is_some());
+    // A reply can clear a request without itself being a workflow wake.
+    let replied_ids = messages.iter().filter_map(|r| r.message.reply_to.as_deref()).collect();
+    let (requests, awaiting_delivery) = match (completion, workflow) {
+        (None, _) => (messages.iter().collect(), false),
+        (Some(seq), Some(run)) => {
+            let after = &events[events.partition_point(|ev| ev.seq <= seq)..];
+            follow_up_messages(messages, after, tasks, run, alias_groups, &replied_ids)
+        }
+        (Some(_), None) => (Vec::new(), false),
+    };
+    let waiting = waiting_edges(&requests, &replied_ids, events, tasks, alias_groups, now);
+    let stall_since = waiting.iter().filter(|w| w.stalled).map(|w| w.sent_at).min();
+    board.stalled = stall_since.is_some();
+    board.work_complete = completion.is_some() && !awaiting_delivery && waiting.is_empty();
+    let auth_error = if board.state == BoardState::Active {
+        detect_board_auth_error(requests, events, board.work_complete)
+    } else {
+        None
+    };
+    board.auth_error = auth_error.is_some();
+    (waiting, stall_since, auth_error)
 }
 
 /// Single shared waiting-edge and 10-minute stall detector used by both `Boards` and `BoardDetail`.
@@ -255,21 +367,17 @@ fn is_board_work_complete(
 /// (a) B replied or ignored it (or it reached a terminal status: replied / ignored / rejected / expired),
 /// (b) B posted to the same board after the message (`ev.created_at > sent_at`), or
 /// (c) B's assigned task state changed after the message.
-pub(crate) fn compute_waiting_and_stall(
-    messages: &[MessageRecord],
+fn waiting_edges(
+    requests: &[&MessageRecord],
+    replied_ids: &HashSet<&str>,
     events: &[BoardEvent],
     tasks: &[BoardTask],
-    work_complete: bool,
     alias_groups: &HashMap<String, HashSet<String>>,
     now: i64,
-) -> (Vec<BoardWaitingEdge>, bool, Option<i64>) {
-    // Once all work on the board is complete, never flag historical edges as stalled.
-    if work_complete {
-        return (Vec::new(), false, None);
+) -> Vec<BoardWaitingEdge> {
+    if requests.is_empty() {
+        return Vec::new();
     }
-    // Track which message IDs already have a reply in `messages`.
-    let replied_ids: HashSet<&str> = messages.iter().filter_map(|r| r.message.reply_to.as_deref()).collect();
-
     // Precompute task state transitions in `#seq` order: (task_id, assignee, created_at) whenever `state` changed.
     let mut task_states: HashMap<String, (String, String)> = HashMap::new();
     let mut state_changes: Vec<(String, i64)> = Vec::new();
@@ -299,20 +407,11 @@ pub(crate) fn compute_waiting_and_stall(
         tasks.iter().filter(|t| !t.assignee.is_empty()).map(|t| (t.task_id.as_str(), t.assignee.as_str())).collect();
 
     let mut waiting = Vec::new();
-    for r in messages {
-        // FYI messages (`wake == false`) never create waiting edges.
-        if !r.message.wake {
+    for r in requests {
+        if !r.message.wake || message_resolved(r, replied_ids) {
             continue;
         }
-        // (a) Replied, ignored, or terminal failure.
-        if replied_ids.contains(r.message.id.as_str())
-            || matches!(r.status.as_str(), "replied" | "ignored" | "rejected" | "expired")
-            || matches!(r.stage.as_str(), "replied" | "ignored")
-            || r.timeline.iter().any(|ev| matches!(ev.status.as_str(), "replied" | "ignored"))
-        {
-            continue;
-        }
-        let target = r.delivered_session.as_deref().filter(|s| !s.is_empty()).unwrap_or(&r.message.to);
+        let target = message_target(r);
         let sent_at = r.message.sent_at;
 
         // (b) B posted to the same board after the message.
@@ -351,16 +450,14 @@ pub(crate) fn compute_waiting_and_stall(
         });
     }
 
-    let stalled = waiting.iter().any(|w| w.stalled);
-    let stall_since = waiting.iter().filter(|w| w.stalled).map(|w| w.sent_at).min();
-    (waiting, stalled, stall_since)
+    waiting
 }
 
 /// Detects an unresolved Codex authentication failure (e.g. `unauthorized` / stale managed-daemon token)
-/// on an active board by scanning its message timelines. Returns `None` once every task is done or a newer
+/// on an active board by scanning its message timelines. Returns `None` once all work is complete or a newer
 /// progress event has landed after the failure. An owner's question is not evidence of recovery.
-fn detect_board_auth_error(
-    messages: &[MessageRecord],
+fn detect_board_auth_error<'a>(
+    messages: impl IntoIterator<Item = &'a MessageRecord>,
     events: &[BoardEvent],
     work_complete: bool,
 ) -> Option<BoardAuthError> {
@@ -370,15 +467,14 @@ fn detect_board_auth_error(
     board_auth_error_at(messages, events, i64::MAX)
 }
 
-fn board_auth_error_at(messages: &[MessageRecord], events: &[BoardEvent], through: i64) -> Option<BoardAuthError> {
+fn board_auth_error_at<'a>(
+    messages: impl IntoIterator<Item = &'a MessageRecord>,
+    events: &[BoardEvent],
+    through: i64,
+) -> Option<BoardAuthError> {
     let mut latest: Option<BoardAuthError> = None;
     for r in messages {
-        let session = r
-            .delivered_session
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| (!r.message.to.is_empty()).then_some(r.message.to.as_str()))
-            .map(String::from);
+        let target = message_target(r);
         for ev in &r.timeline {
             let reason = ev
                 .evidence_args
@@ -393,7 +489,7 @@ fn board_auth_error_at(messages: &[MessageRecord], events: &[BoardEvent], throug
                 latest = Some(BoardAuthError {
                     agent: "codex".into(),
                     message: util::one_line(reason, 200),
-                    session: session.clone(),
+                    session: (!target.is_empty()).then(|| target.to_owned()),
                     at: ev.at,
                 });
             }
@@ -1552,9 +1648,7 @@ impl Daemon {
             let tasks = g.store.board_tasks(&b.board_id).unwrap_or_default();
             let workflow = self.load_workflow_run(&g, &b.board_id);
             let alias_groups = build_alias_groups(&messages, &extra_aliases);
-            b.work_complete = is_board_work_complete(&tasks, &events, workflow.as_ref(), &alias_groups);
-            let (_, stalled, _) =
-                compute_waiting_and_stall(&messages, &events, &tasks, b.work_complete, &alias_groups, now);
+            update_board_progress(b, &messages, &events, &tasks, workflow.as_ref(), &alias_groups, now);
             let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
             let decision = active_pending_decision(b.state, &events);
             let has_pending_decision = decision.is_some();
@@ -1563,18 +1657,9 @@ impl Daemon {
                     as u32
                     + u32::from(has_pending_decision);
             let last_at = last_activity_at(b, &messages);
-            let auth_error = if b.state == BoardState::Active {
-                detect_board_auth_error(&messages, &events, b.work_complete).is_some()
-            } else {
-                false
-            };
-            b.stalled = stalled;
-            b.auth_error = auth_error;
             b.pending_count = pending_count;
             b.has_pending_decision = has_pending_decision;
             b.pending_decision_task_id = decision.and_then(|d| d.decision.task_id);
-            let stages = workflow.as_ref().map_or(&[][..], |run| run.stages.as_slice());
-            b.steps = summarize_board_steps(&tasks, stages, b.work_complete);
             if let Some(run) = workflow {
                 b.project = Some(run.project);
                 b.workflow_name = Some(run.workflow_name);
@@ -1634,9 +1719,15 @@ impl Daemon {
         let (_, latest_stand_in) = stand_in_maps(&messages);
 
         let workflow = self.load_workflow_run(&g, board_id);
-        let work_complete = is_board_work_complete(&raw_tasks, &all_events, workflow.as_ref(), &alias_groups);
-        let (waiting, stalled, stall_since) =
-            compute_waiting_and_stall(&messages, &all_events, &raw_tasks, work_complete, &alias_groups, now);
+        let (waiting, stall_since, auth_error) = update_board_progress(
+            &mut board,
+            &messages,
+            &all_events,
+            &raw_tasks,
+            workflow.as_ref(),
+            &alias_groups,
+            now,
+        );
 
         let msg_ids: HashSet<&str> = messages.iter().map(|m| m.message.id.as_str()).collect();
         let pending_items: Vec<AttentionItem> = attention
@@ -1648,13 +1739,6 @@ impl Daemon {
         let has_pending_decision = pending_decision.is_some();
         let pending_count = pending_items.len() as u32 + u32::from(has_pending_decision);
         let last_at = last_activity_at(&board, &messages);
-        let auth_error = if board.state == BoardState::Active {
-            detect_board_auth_error(&messages, &all_events, work_complete)
-        } else {
-            None
-        };
-        board.stalled = stalled;
-        board.auth_error = auth_error.is_some();
         board.pending_count = pending_count;
         board.has_pending_decision = has_pending_decision;
         board.inactive =
@@ -1713,12 +1797,12 @@ impl Daemon {
         }
 
         Ok(BoardDetail {
+            stalled: board.stalled,
             board,
             has_running_stage,
             tasks,
             events,
             waiting,
-            stalled,
             stall_since,
             pending_items,
             pending_decision,
@@ -4646,6 +4730,18 @@ mod tests {
         assert!(!detail.stalled);
         let list = d.boards_at(false, t0 + STALL_MS + 5000).unwrap();
         assert!(!list[0].stalled);
+
+        // An ordinary board keeps the original wait when the recipient consults a third session.
+        let at = t0 + STALL_MS + 6000;
+        record_board_msg(&d, "ask", &d.addr("lead"), &d.addr("api"), &bid, at, true, None);
+        record_board_msg(&d, "consult", &d.addr("api"), &d.addr("ops"), &bid, at + 1, true, None);
+        let detail = d.board_detail_with(&bid, None, None, None, at + 2).unwrap();
+        assert_eq!(detail.waiting.len(), 2);
+        record_board_msg(&d, "answer", &d.addr("ops"), &d.addr("api"), &bid, at + 3, false, Some("consult"));
+        let detail = d.board_detail_with(&bid, None, None, None, at + STALL_MS).unwrap();
+        assert_eq!(detail.waiting.len(), 1);
+        assert_eq!(detail.waiting[0].message_id, "ask");
+        assert_eq!(detail.stall_since, Some(at));
     }
 
     #[test]
@@ -5325,6 +5421,159 @@ mod tests {
             let summary = self.d.boards(false).unwrap().pop().unwrap();
             assert_eq!((summary.done_tasks, summary.total_tasks), (5, 5));
             assert!(summary.work_complete);
+        }
+
+        fn post_at(&self, author: &str, op: &str, now: i64) {
+            self.d
+                .lock_inner()
+                .store
+                .append_board_event(&BoardEventInput {
+                    board_id: &self.id,
+                    op_id: op,
+                    author_addr: &self.d.addr(author),
+                    author_key: &self.d.own_key(),
+                    caller_aliases: &[],
+                    is_local_owner: author == "terminal",
+                    kind: BoardEventKind::Post,
+                    body: op,
+                    task: None,
+                    meta: None,
+                    decision: None,
+                    decision_reply: None,
+                    archived: None,
+                    files: &[],
+                    now,
+                })
+                .unwrap();
+        }
+
+        fn check_follow_up(&self, now: i64, complete: bool, expected: &[&str]) -> BoardDetail {
+            let summary = self.d.boards_at(false, now).unwrap().pop().unwrap();
+            // Even when reading just the first floor, progress must reflect the full board.
+            let detail = self.d.board_detail_with(&self.id, None, None, Some(&[1]), now).unwrap();
+            assert_eq!(summary.work_complete, complete);
+            assert_eq!(detail.board.work_complete, complete);
+            assert_eq!(summary.stalled, detail.stalled);
+            assert_eq!(summary.auth_error, detail.auth_error.is_some());
+            assert_eq!(summary.steps, detail.board.steps);
+            assert_eq!(summary.steps.len(), summary.done_tasks as usize);
+            assert!(summary.steps.iter().all(|s| s.state == BoardTaskState::Done && !s.current));
+            assert_eq!(detail.waiting.iter().map(|w| w.message_id.as_str()).collect::<Vec<_>>(), expected);
+            detail
+        }
+    }
+
+    #[test]
+    fn completed_workflow_keeps_each_follow_up_until_its_recipient_answers() {
+        for lead_first in [false, true] {
+            let b = ReleaseBoard::new(test_daemon(Config::default()), &["", "", "", "", ""], 2);
+            b.post(1, BoardTaskState::Done, false, "done-1").unwrap();
+            b.post(2, BoardTaskState::Done, false, "done-2").unwrap();
+            let at = util::now_ms() + 100;
+            let owner = b.d.addr("terminal");
+            let lead = b.d.addr("lead");
+            let worker = b.d.addr("stage-2");
+            record_board_msg(&b.d, "old", &owner, &lead, &b.id, at, true, None);
+            record_board_msg(&b.d, "consult", &lead, &worker, &b.id, at + 1, true, None);
+            let unfinished = b.d.board_detail_with(&b.id, None, None, None, at + 2).unwrap();
+            assert_eq!(unfinished.waiting.len(), 2);
+            b.post_at("lead", "close", at + 3);
+            b.check_follow_up(at + 3, true, &[]);
+
+            b.post_at("terminal", "owner-note:one", at + 4);
+            record_board_msg(&b.d, "before-wake", &lead, &worker, &b.id, at + 5, true, None);
+            record_board_msg(&b.d, "one", &owner, &lead, &b.id, at + 5, true, None);
+            record_board_msg(&b.d, "elsewhere", &lead, "other/session", &b.id, at + 6, true, None);
+            record_board_msg(&b.d, "other", "other/session", &worker, &b.id, at + 6, true, None);
+            record_board_msg(&b.d, "fyi", &lead, &worker, &b.id, at + 6, false, None);
+            let why = Why::new("turn_failed", "unauthorized: token_expired");
+            b.d.lock_inner().store.status("elsewhere", "turn_failed", at + 6, &why).unwrap();
+            assert!(b.check_follow_up(at + 6, false, &["one"]).auth_error.is_none());
+            record_board_msg(&b.d, "handoff", &lead, &worker, &b.id, at + 7, true, None);
+            b.check_follow_up(at + 7, false, &["handoff"]);
+            b.post_at("terminal", "owner-note:two", at + 7);
+            record_board_msg(&b.d, "two", &owner, &lead, &b.id, at + 7, true, None);
+            b.check_follow_up(at + 8, false, &["handoff", "two"]);
+
+            let (first, pending, last) =
+                if lead_first { ("lead", "handoff", "stage-2") } else { ("stage-2", "two", "lead") };
+            b.post_at(first, "answer-first", at + 9);
+            b.check_follow_up(at + 9, false, &[pending]);
+            b.post_at(last, "answer-last", at + 10);
+            b.check_follow_up(at + 10, true, &[]);
+        }
+    }
+
+    #[test]
+    fn completed_workflow_stalls_only_on_the_current_follow_up() {
+        let b = ReleaseBoard::new(test_daemon(Config::default()), &[""], 1);
+        b.post(1, BoardTaskState::Done, false, "done").unwrap();
+        let owner = b.d.addr("terminal");
+        let lead = b.d.addr("lead");
+        let worker = b.d.addr("stage-1");
+        let at = util::now_ms() + 100;
+        b.post_at("terminal", "owner-note:one", at);
+        b.check_follow_up(at, false, &[]);
+        record_board_msg(&b.d, "wake", &owner, &lead, &b.id, at, true, None);
+        record_board_msg(&b.d, "handoff", &lead, &worker, &b.id, at + 10, true, None);
+        let why = Why::new("turn_failed", "unauthorized: token_expired");
+        b.d.lock_inner().store.status("handoff", "turn_failed", at + 20, &why).unwrap();
+        let before = b.check_follow_up(at + STALL_MS + 9, false, &["handoff"]);
+        assert!(!before.stalled && before.auth_error.is_some());
+        let stalled = b.check_follow_up(at + STALL_MS + 10, false, &["handoff"]);
+        assert_eq!(stalled.stall_since, Some(at + 10));
+        b.post_at("stage-1", "answer", at + STALL_MS + 11);
+        let done = b.check_follow_up(at + STALL_MS + 11, true, &[]);
+        assert!(!done.stalled && done.auth_error.is_none());
+
+        let later = at + STALL_MS + 11 + 15 * 60 * 1000;
+        record_board_msg(&b.d, "unrelated", &lead, &worker, &b.id, later - STALL_MS, true, None);
+        b.post_at("terminal", "owner-note:two", later);
+        record_board_msg(&b.d, "two", &owner, &lead, &b.id, later, true, None);
+        assert!(!b.check_follow_up(later, false, &["two"]).stalled);
+        record_board_msg(&b.d, "direct", &lead, &owner, &b.id, later + 1, true, Some("two"));
+        b.check_follow_up(later + 1, true, &[]);
+        b.post_at("terminal", "owner-note:three", later + 2);
+        record_board_msg(&b.d, "three", &owner, &lead, &b.id, later + 2, true, None);
+        record_board_msg(&b.d, "forward", &lead, &worker, &b.id, later + 3, true, None);
+        b.check_follow_up(later + 3, false, &["forward"]);
+        b.post_at("stage-1", "answer-three", later + 4);
+        b.check_follow_up(later + 4, true, &[]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn first_follow_up_in_lead_startup_prompt_can_be_answered_or_handed_off() {
+        use crate::daemon::spawn::tests::{claude, daemon, ended, given, lab};
+        for forward in [false, true] {
+            let (project, runs, bin) = lab("");
+            let (d, _) = daemon(&project, claude(&bin));
+            let started =
+                d.board_start("api".into(), None, "Review".into(), String::new(), None, vec![]).await.unwrap();
+            let b = ReleaseBoard { d, id: started.board.board_id };
+            let start = started.events.iter().find(|e| dispatch_batch(e).is_some()).unwrap();
+            ended(&b.d).await;
+            let worker = b.d.started_with(&b.d.lock_inner(), start.op_id.rsplit_once(':').unwrap().1).unwrap();
+            b.d.board_action(worker.key, review_post(&b.id, Some("stage-1"), BoardTaskState::Done, false, "done"))
+                .unwrap();
+            b.check_follow_up(util::now_ms(), true, &[]);
+
+            let note = b.d.board_comment(&b.id, "first-follow-up").unwrap();
+            assert!(!note.board.work_complete);
+            ended(&b.d).await;
+            assert!(given(&runs, 1).contains("first-follow-up"));
+            assert!(b.d.lock_inner().store.board_messages(&b.id).unwrap().is_empty());
+            let at = util::now_ms();
+            let lead = b.check_follow_up(at, false, &[]).workflow.unwrap().lead_session.unwrap();
+            if forward {
+                record_board_msg(&b.d, "handoff", &lead, &b.d.addr(&worker.name), &b.id, at, true, None);
+                b.check_follow_up(at, false, &["handoff"]);
+                b.post_at(&worker.name, "answer", at + 1);
+            } else {
+                b.post_at(lead.split_once('/').unwrap().1, "answer", at + 1);
+            }
+            b.check_follow_up(at + 1, true, &[]);
+            std::fs::remove_dir_all(project.parent().unwrap()).unwrap();
         }
     }
 
